@@ -280,6 +280,7 @@ class Settings {
             show_enable_switch: true,
         });
         this.openWithRow.add_prefix(new Gtk.Image({icon_name: 'ding-open-with-symbolic'}));
+        this.#switchAfterArrow(this.openWithRow);
         this.customMenuLabel = this.#entry('Menu Entry Label', 'Shown as "Open with <label>".');
         this.customMenuCommand = this.#entry('Menu Entry Command', 'Command plus arguments; the file path is appended.');
         this.openWithRow.add_row(this.customMenuLabel);
@@ -393,6 +394,28 @@ class Settings {
         const store = new Gtk.StringList();
         items.forEach(i => store.append(i));
         return new Adw.ComboRow({title, subtitle, model: store});
+    }
+
+    // Adw.ExpanderRow puts its enable switch before the arrow, so it does not
+    // line up with the switches of the plain rows. Move it after the arrow.
+    // Internal layout (libadwaita 1.x): the switch and the arrow are siblings
+    // in the header's suffix box. If that changes, leave the row as it is.
+    #switchAfterArrow(row) {
+        const find = (w, test) => {
+            for (let c = w.get_first_child(); c; c = c.get_next_sibling()) {
+                if (test(c))
+                    return c;
+                const hit = find(c, test);
+                if (hit)
+                    return hit;
+            }
+            return null;
+        };
+        const arrow = find(row, w => w.has_css_class('expander-row-arrow'));
+        const box = arrow?.get_parent();
+        const sw = box && find(box, w => w instanceof Gtk.Switch);
+        if (box instanceof Gtk.Box && sw?.get_parent() === box)
+            box.reorder_child_after(sw, arrow);
     }
 
     #entry(title, subtitle) {
