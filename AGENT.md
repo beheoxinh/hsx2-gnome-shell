@@ -33,7 +33,7 @@ alienware-hsx2coder-gnome@hsx2coder.github.com/
 | `alienware-topbar@hsx2coder` | **top bar & panel**: layout, clock, quick settings, panel items, multi-monitor clone, clipboard + command menu widgets | `…extensions.alienware-topbar` |
 | `alienware-system-monitor@hsx2coder` *(thư mục: `alienware-monitor`)* | đồ thị hệ thống trong panel | `…extensions.system-monitor-next-applet` — **chưa có trong `modules/` (không nằm trong `modules.js`)** |
 | `alienware-indicators@hsx2coder` | tray icons, capsnum, touchpad | `…extensions.indicators-appindicator`, `…capsnum-touchpad` — **chưa có trong `modules/` (không nằm trong `modules.js`)** |
-| `alienware-gnome-customizer-manager@hsx2coder` | theme, workspace, overview, OSD, window preview | `…extensions.gnome-customizer-manager` |
+| `alienware-gnome-customizer-manager@hsx2coder` | theme, lock screen, workspace, overview, OSD, window preview | `…extensions.gnome-customizer-manager` |
 | `alienware-advanced-media-controller@hsx2coder` | MPRIS now-playing | `…extensions.advanced-media-controller` — **chưa có trong `modules/` (không nằm trong `modules.js`)** |
 | `alienware-advanced-alt-tab@hsx2coder` | window switcher | `…extensions.advanced-alt-tab-window-switcher` |
 | `alienware-notification-configurator@hsx2coder` | MessageTray + notification daemon | `…extensions.notification-configurator` — **chưa có trong `modules/` (không nằm trong `modules.js`)** |

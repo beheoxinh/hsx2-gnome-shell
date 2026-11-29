@@ -165,6 +165,15 @@ const PAGES = [
                 ],
             },
             {
+                title: 'Lock screen',
+                description: 'Blurred desktop wallpaper, clock sized to the screen, large avatar. Full look needs the hsx2-square-dark shell theme. Lock with Super+L to see changes.',
+                rows: [
+                    ['lock-screen-style', 'Styled lock screen', 'Off gives GNOME\'s own lock screen back', 'b'],
+                    ['lock-screen-clock-size', 'Clock size', 'Percent of the screen height (13 = about 140 px at 1080p)', 'spin:6:24', 'lock-screen-style'],
+                    ['lock-screen-blur', 'Background blur', 'Blur radius while the password prompt shows (0 = sharp)', 'spin:0:100', 'lock-screen-style'],
+                ],
+            },
+            {
                 title: 'Animation',
                 rows: [
                     ['animation', 'Animation speed', 'Off lasts for this session only; the system "Animations" setting is not changed', 'combo:animation'],
@@ -292,7 +301,10 @@ function buildPage(settings, def, moduleDir) {
             }
             continue;
         }
-        const pg = new Adw.PreferencesGroup({title: _(group.title)});
+        const pg = new Adw.PreferencesGroup({
+            title: _(group.title),
+            description: group.description ? _(group.description) : '',
+        });
         for (const [key, title, subtitle, kind, dependsOn] of group.rows) {
             const [row, prop] = makeRow(title, subtitle, kind);
             settings.bind(key, row, prop, FLAGS);

@@ -206,6 +206,27 @@
         <summary>Double Super To App Grid</summary>
         <description>Double Super To App Grid Status</description>
     </key>
+    <!-- Lock screen (subsystems/lock-screen) -->
+    <key name="lock-screen-style" type="b">
+      <default>true</default>
+      <summary>Styled lock screen</summary>
+      <description>Blurred desktop wallpaper behind the unlock dialog, clock sized from the screen height, large avatar, "Back" on its own row and intro animations. The hsx2-* CSS classes come from the hsx2-square-dark shell theme.</description>
+    </key>
+
+    <key name="lock-screen-clock-size" type="i">
+      <default>13</default>
+      <range min="6" max="24"/>
+      <summary>Lock screen clock size</summary>
+      <description>Height of the time, in percent of the primary monitor's logical height (clamped to 48-260 px).</description>
+    </key>
+
+    <key name="lock-screen-blur" type="i">
+      <default>40</default>
+      <range min="0" max="100"/>
+      <summary>Lock screen blur</summary>
+      <description>Wallpaper blur radius (logical px) once the password prompt shows; the clock view starts unblurred.</description>
+    </key>
+
     <key type="b" name="ripple-box">
         <default>true</default>
         <summary>Ripple Box</summary>

@@ -1,5 +1,5 @@
 {
-    "description": "Customizes GNOME Shell's own components — appearance & animation, windows, overview & workspaces, OSD, screenshot UI, clock & calendar, quick settings, notifications",
+    "description": "Customizes GNOME Shell's own components — appearance & animation, lock screen, windows, overview & workspaces, OSD, screenshot UI, clock & calendar, quick settings, notifications",
     "name": "Gnome Customizer Manager",
     "settings-schema": "org.gnome.shell.extensions.gnome-customizer-manager",
     "shell-version": [

@@ -3,7 +3,7 @@
  *
  * Everything here changes something GNOME ships (animations, windows, OSD,
  * overview & workspaces, the top bar's date menu and quick settings, shell
- * theme, screenshot UI, notifications); panel geometry and panel items belong
+ * theme, lock screen, screenshot UI, notifications); panel geometry and panel items belong
  * to alienware-topbar, Alt+Tab to alienware-advanced-alt-tab, the dash to
  * alienware-dash-to-panel.
  *
@@ -35,6 +35,7 @@ import {UserShellThemeSubsystem} from './subsystems/user-shell-theme/subsystem.j
 import {NotificationConfiguratorSubsystem} from './subsystems/notification-configurator/subsystem.js';
 import {QuickSettingsCustomizer} from './subsystems/panel-menus/quick-settings.js';
 import {DateMenuCustomizer} from './subsystems/panel-menus/date-menu.js';
+import {LockScreenSubsystem} from './subsystems/lock-screen/subsystem.js';
 
 /**
  * slow_down_factor for animation values 2..8 (0 = off, 1 = GNOME default).
@@ -50,6 +51,7 @@ export default class GnomeCustomizerManagerExtension extends Extension {
     #shellTheme = null;
     #quickSettings = null;
     #dateMenu = null;
+    #lockScreen = null;
 
     enable() {
         const shellVersion = Number.parseInt(
@@ -95,6 +97,13 @@ export default class GnomeCustomizerManagerExtension extends Extension {
         }
 
         try {
+            this.#lockScreen = new LockScreenSubsystem(settings);
+            this.#lockScreen.start();
+        } catch (e) {
+            logError(e, '[GCM] lock screen start failed');
+        }
+
+        try {
             const notifSettings = this.getSettings('org.gnome.shell.extensions.notification-configurator');
             this.#notifications = new NotificationConfiguratorSubsystem(notifSettings);
             this.#notifications.start();
@@ -117,13 +126,14 @@ export default class GnomeCustomizerManagerExtension extends Extension {
         }
         this.#notifications = null;
 
-        for (const [name, part] of [['date menu', this.#dateMenu], ['quick settings', this.#quickSettings]]) {
+        for (const [name, part] of [['lock screen', this.#lockScreen], ['date menu', this.#dateMenu], ['quick settings', this.#quickSettings]]) {
             try {
                 part?.stop();
             } catch (e) {
                 logError(e, `[GCM] ${name} stop failed`);
             }
         }
+        this.#lockScreen = null;
         this.#dateMenu = null;
         this.#quickSettings = null;
 
