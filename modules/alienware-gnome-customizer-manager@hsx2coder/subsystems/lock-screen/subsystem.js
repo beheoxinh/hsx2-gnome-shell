@@ -1,7 +1,10 @@
 /**
- * Lock screen style: the unlock dialog drawn over the blurred desktop
- * wallpaper, a clock sized from the screen height (time above date), a large
- * avatar, the "Back" button on its own row and short intro animations.
+ * Lock screen style "đường mảnh" (thin lines): the unlock dialog over a blurred
+ * wallpaper (the desktop one, or a lock-only image from lock-screen-background),
+ * an LED dot-matrix clock (Doto, with the ":" and AM/PM in Bitcount Single), the
+ * date in capitals, a bottom status strip (music · weather · battery), and on the
+ * password page an avatar in a thin frame, an underline-only entry with a focus
+ * line, a sweep while verifying and a shake on a wrong password.
  *
  * The suite only runs in the 'user' session mode, yet this still works: the
  * shell builds the UnlockDialog (ScreenShield._ensureUnlockDialog) *before* it
@@ -12,10 +15,18 @@
  *
  * The matching CSS (classes hsx2-*) ships with the hsx2-square-dark shell theme,
  * because the suite's own stylesheets are unloaded on lock along with the suite.
+ * The AuthPrompt part is mirrored in hsx2theme's GDM extension (hsx2-lockscreen),
+ * so the login screen behaves the same; keep the two in step.
  */
 
+import Cairo from 'cairo';
 import Clutter from 'gi://Clutter';
+import GDesktopEnums from 'gi://GDesktopEnums';
+import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
+import GObject from 'gi://GObject';
+import Meta from 'gi://Meta';
+import Pango from 'gi://Pango';
 import Shell from 'gi://Shell';
 import St from 'gi://St';
 
@@ -24,34 +35,138 @@ import * as Background from 'resource:///org/gnome/shell/ui/background.js';
 import {UnlockDialog} from 'resource:///org/gnome/shell/ui/unlockDialog.js';
 import {AuthPrompt} from 'resource:///org/gnome/shell/gdm/authPrompt.js';
 import {InjectionManager} from 'resource:///org/gnome/shell/extensions/extension.js';
+import {formatDateWithCFormatString} from 'resource:///org/gnome/shell/misc/dateUtils.js';
+
+import {LockStatusStrip, StatusSources} from './strip.js';
 
 const M = Clutter.AnimationMode;
 const KEY_ENABLED = 'lock-screen-style';
 const KEY_CLOCK = 'lock-screen-clock-size';
 const KEY_BLUR = 'lock-screen-blur';
+const KEY_BACKGROUND = 'lock-screen-background';
+const KEY_STRIP = 'lock-screen-status-bar';
 const STATE = '__alienwareLockScreen';
 
-const DIM = [0.95, 0.74];     // background brightness: [clock, password prompt]
-const BG_ZOOM = 0.035;        // extra background zoom while the prompt shows
+// Background per page, [clock, password prompt]. Blur is in CSS px at 1080p
+// (the prompt value comes from lock-screen-blur); contrast is Clutter's
+// BrightnessContrastEffect value, where tan((c + 1)·π/4) is the CSS contrast()
+// factor: 0.037 ≈ 1.06, 0.072 ≈ 1.12.
+const BLUR_CLOCK = 3;
+const DIM = [0.92, 0.72];
+const CONTRAST = [0.037, 0.072];
+const BG_ZOOM = 0.05;         // background zooms to 1.05 while the prompt shows
 const INTRO_ZOOM = 1.09;      // background settles from this scale to 1 on open
-const WELL_SHIFT = 46;        // logical px: spinner sits inside the entry, next to its icon
+// Shell.BlurEffect radius per CSS blur px. [Calibrated by eye against the demo]
+const BLUR_K = 2;
+const WELL_SHIFT = 46;        // 1080p px: spinner sits inside the entry, left of the eye icon
+const SHAKE = [-20, 16, -10, 6, -2, 0];
 const BACK_LABEL = (GLib.get_language_names()[0] ?? '').startsWith('vi') ? 'Quay lại' : 'Back';
+const COLON = '<span font_family="Bitcount Single" font_weight="400">:</span>';
 
 const sf = () => St.ThemeContext.get_for_stage(global.stage).scale_factor;
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 const lerp = (a, b, t) => a + (b - a) * t;
+
+// Label text with letter spacing in CSS px (Pango units are 1/1024 device px).
+// Pango ellipsizes a letter-spaced line laid out at exactly its own natural
+// width, so these labels never ellipsize (they are short and centred).
+function spaced(label, text, spacingPx) {
+    label.clutter_text.ellipsize = Pango.EllipsizeMode.NONE;
+    const units = Math.round((spacingPx ?? 0) * sf() * 1024);
+    label.clutter_text.set_markup(
+        `<span letter_spacing="${units}">${GLib.markup_escape_text(text, -1)}</span>`);
+}
+
+// Avatar size that survives the theme: on every style change GNOME's Avatar
+// reads icon-size from the theme (128px for the prompt) and resizes itself, and
+// its update() replaces the inline style, so re-apply the size after it.
+// size 0 restores GNOME's own size.
+function avatarSize(av, size, owner) {
+    if (!av)
+        return;
+    av.disconnectObject(owner);
+    if (!size) {
+        if (av._hsx2Icon) {
+            av._iconSize = av._hsx2Icon;
+            delete av._hsx2Icon;
+            av.update();
+        }
+        return;
+    }
+    av._hsx2Icon ??= av._iconSize;
+    const apply = () => {
+        const s = size * sf();
+        av._iconSize = size;
+        av.set_size(s, s);
+        if (av.child instanceof St.Icon)
+            av.child.icon_size = size;
+    };
+    // after the class handler (Avatar.vfunc_style_changed), which resets the size
+    av.connectObject('style-changed', apply, GObject.ConnectFlags.AFTER, owner);
+    apply();
+}
+
+// St gives the placeholder its natural width at the start of the text area;
+// the design centres it in the entry.
+// The hint actor is created when hint_text is first set (AuthPrompt.setQuestion),
+// so follow notify::hint-actor too.
+function centreHint(entry, owner, on = true) {
+    if (!entry)
+        return;
+    entry.disconnectObject(owner);
+    const hint = entry.hint_actor;
+    hint?.disconnectObject(owner);
+    if (hint)
+        hint.translation_x = 0;
+    if (!on)
+        return;
+    entry.connectObject('notify::hint-actor', () => centreHint(entry, owner), owner);
+    if (!hint)
+        return;
+    const sync = () => {
+        const b = hint.get_allocation_box();
+        hint.translation_x = Math.round(entry.width / 2 - (b.x1 + b.x2) / 2);
+    };
+    hint.connectObject('notify::allocation', sync, owner);
+    sync();
+}
 
 function enter(actor, {delay = 0, dy = 24, scale = 1, duration = 700, bounce = false} = {}) {
     if (!actor)
         return;
     actor.remove_all_transitions();
     actor.set_pivot_point(0.5, 0.5);
-    actor.set({opacity: 0, translation_y: dy * sf(), scale_x: scale, scale_y: scale});
+    // _hsx2Y: resting offset the actor eases back to (the lock clock is lifted)
+    const y0 = actor._hsx2Y ?? 0;
+    actor.set({opacity: 0, translation_y: y0 + dy * sf(), scale_x: scale, scale_y: scale});
     actor.ease({opacity: 255, delay, duration: Math.round(duration * 0.6), mode: M.EASE_OUT_QUAD});
     actor.ease({
-        translation_y: 0, scale_x: 1, scale_y: 1, delay, duration,
+        translation_y: y0, scale_x: 1, scale_y: 1, delay, duration,
         mode: bounce ? M.EASE_OUT_BACK : M.EASE_OUT_EXPO,
     });
+}
+
+// Radial gradient on an ellipse, like CSS radial-gradient(RX RY at CX CY, stops).
+// St's own radial gradient has only two stops, too few for a soft vignette.
+function radialArea({rx, ry, cx, cy, stops}) {
+    const area = new St.DrawingArea({x_expand: true, y_expand: true});
+    area.connect('repaint', a => {
+        const cr = a.get_context();
+        const [w, h] = a.get_surface_size();
+        cr.setOperator(Cairo.Operator.CLEAR);
+        cr.paint();
+        cr.setOperator(Cairo.Operator.OVER);
+        const pat = new Cairo.RadialGradient(0, 0, 0, 0, 0, 1);
+        for (const [o, r, g, b, al] of stops)
+            pat.addColorStopRGBA(o, r, g, b, al);
+        cr.translate(w * cx, h * cy);
+        cr.scale(Math.max(1, w * rx), Math.max(1, h * ry));
+        cr.setSource(pat);
+        cr.identityMatrix();
+        cr.paint();
+        cr.$dispose();
+    });
+    return area;
 }
 
 class LockScreenStyle {
@@ -60,6 +175,7 @@ class LockScreenStyle {
         this._im = new InjectionManager();
         this._timeouts = new Set();
         this._prompts = new Set();
+        this._sources = null;
         this._inject();
         this.refresh();
     }
@@ -70,39 +186,45 @@ class LockScreenStyle {
             GLib.source_remove(id);
         this._timeouts.clear();
         for (const p of this._prompts)
-            this._restoreBackRow(p);
+            this._restorePrompt(p);
         this._prompts.clear();
         this._destroyed = true;
         this.refresh();
+        this._sources?.destroy();
+        this._sources = null;
     }
 
-    // Sizes follow the primary monitor's logical height, so 720p and 4K look alike.
+    // Sizes follow the primary monitor's logical height, so 720p and 4K look alike;
+    // k scales the 1080p design values.
     _sizes() {
         const m = Main.layoutManager.primaryMonitor;
         const h = m ? m.height / sf() : 1080;
+        const k = clamp(h / 1080, 0.6, 2.4);
         const pct = this.settings.get_int(KEY_CLOCK) / 100;
         return {
-            time: Math.round(clamp(h * pct, 48, 260)),
-            date: Math.round(clamp(h * 0.024, 15, 30)),
-            avatar: Math.round(clamp(h * 0.22, 150, 280)),
+            h, k,
+            time: Math.round(clamp(h * pct, 48, 300)),
+            date: Math.round(21 * k),
+            avatar: Math.round(200 * k),
         };
     }
 
     _blur(p) {
-        return Math.max(1, Math.round(lerp(0, this.settings.get_int(KEY_BLUR), p) * sf()));
+        const css = lerp(BLUR_CLOCK, this.settings.get_int(KEY_BLUR), p);
+        return Math.max(0, Math.round(css * BLUR_K * this._sizes().k * sf()));
     }
 
     _inject() {
         const self = this;
         const U = UnlockDialog.prototype;
         this._im.overrideMethod(U, '_createBackground', () => function (monitorIndex) {
-            const p = this._hsx2Progress ?? 0;
-            const [widget, bgManager] = self._makeBackground(monitorIndex, self._blur(p), lerp(DIM[0], DIM[1], p));
+            const [holder, bgManager] = self._makeBackground(monitorIndex);
             this._bgManagers.push(bgManager);   // GNOME's _updateBackgrounds() destroys it
-            this._backgroundGroup.add_child(widget);
+            this._backgroundGroup.add_child(holder);
         });
         this._im.overrideMethod(U, '_updateBackgroundEffects', () => function () {
             self._lockBackground(this);
+            self._syncOverlay(this);
         });
         this._im.overrideMethod(U, '_setTransitionProgress', orig => function (progress) {
             orig.call(this, progress);
@@ -113,6 +235,7 @@ class LockScreenStyle {
             const wasVisible = this.visible;
             const ret = orig.apply(this, args);
             self._clockStyle(this);
+            self._syncOverlay(this);
             if (!wasVisible)
                 self._intro(this);
             return ret;
@@ -123,6 +246,7 @@ class LockScreenStyle {
             self._backRow(this);
             const prev = this._hsx2User;
             const ret = orig.call(this, user);
+            self._promptStyle(this);
             this._hsx2User = user;
             if (user && prev !== user)
                 self._promptIntro(this);
@@ -139,7 +263,7 @@ class LockScreenStyle {
         });
         this._im.overrideMethod(A, '_onVerificationFailed', orig => function (...args) {
             const ret = orig.apply(this, args);
-            self._flashError(this._entry);
+            self._flashError(this);
             return ret;
         });
     }
@@ -151,66 +275,237 @@ class LockScreenStyle {
             return;
         try {
             dialog._updateBackgrounds();
-            if (!this._destroyed)
+            if (!this._destroyed) {
                 this._clockStyle(dialog);
-            else
+                this._syncOverlay(dialog, true);
+            } else {
                 this._clearClockStyle(dialog);
+            }
         } catch (e) {
             logError(e, '[GCM] lock screen refresh failed');
         }
     }
 
-    // One background per monitor: the desktop wallpaper through GNOME's own
-    // BackgroundManager (jxl, xml slideshows, light/dark variants), blur effect 'blur'.
-    _makeBackground(monitorIndex, radius, brightness) {
+    // ---------- background ----------
+
+    // lock-screen-background: a path or URI; empty or missing = the desktop wallpaper
+    _customFile() {
+        const s = this.settings.get_string(KEY_BACKGROUND).trim();
+        if (!s)
+            return null;
+        const file = s.includes('://') ? Gio.File.new_for_uri(s) : Gio.File.new_for_path(s);
+        return file.query_exists(null) ? file : null;
+    }
+
+    // One holder per monitor: the picture (blur 'blur' + contrast 'contrast', zooms with
+    // the prompt), then unblurred layers on top: dark bands, accent glow, vignette.
+    _makeBackground(monitorIndex) {
         const monitor = Main.layoutManager.monitors[monitorIndex];
-        const widget = new St.Widget({
+        const {width, height} = monitor;
+        const holder = new Clutter.Actor({x: monitor.x, y: monitor.y, width, height, clip_to_allocation: true});
+        const bg = new St.Widget({
             style: 'background-color: #10121a;',
-            x: monitor.x, y: monitor.y, width: monitor.width, height: monitor.height,
-            effect: new Shell.BlurEffect({name: 'blur', radius, brightness}),
+            width, height,
+            effect: new Shell.BlurEffect({name: 'blur', radius: this._blur(0), brightness: DIM[0]}),
         });
-        widget.set_pivot_point(0.5, 0.5);
-        const bgManager = new Background.BackgroundManager({container: widget, monitorIndex, controlPosition: false});
-        // dark bands top and bottom keep the clock and the top bar readable
-        const band = Math.round(monitor.height * 0.32);
-        const scrims = [
-            new St.Widget({style_class: 'hsx2-scrim-top', width: monitor.width, height: band}),
-            new St.Widget({style_class: 'hsx2-scrim-bottom', y: monitor.height - band, width: monitor.width, height: band}),
-        ];
-        scrims.forEach(c => widget.add_child(c));
-        // a wallpaper change adds the new actor on top; push the bands back up
-        bgManager.connect('changed', () => scrims.forEach(c => widget.set_child_above_sibling(c, null)));
-        return [widget, bgManager];
+        const contrast = new Clutter.BrightnessContrastEffect();
+        contrast.set_contrast(CONTRAST[0]);
+        bg.add_effect_with_name('contrast', contrast);
+        bg.set_pivot_point(0.5, 0.5);
+        holder.add_child(bg);
+
+        let bgManager;
+        const file = this._customFile();
+        if (file) {
+            const background = new Meta.Background({meta_display: global.display});
+            background.set_file(file, GDesktopEnums.BackgroundStyle.ZOOM);
+            const actor = new Meta.BackgroundActor({meta_display: global.display, monitor: monitorIndex, width, height});
+            actor.content.set({background, vignette: false});
+            bg.add_child(actor);
+            bgManager = {destroy() {}};   // the actor goes with the holder
+        } else {
+            // GNOME's BackgroundManager: jxl, xml slideshows, light/dark variants
+            bgManager = new Background.BackgroundManager({container: bg, monitorIndex, controlPosition: false});
+        }
+
+        // dark bands top and bottom keep the clock, top bar and strip readable
+        const band = Math.round(height * 0.32);
+        holder.add_child(new St.Widget({style_class: 'hsx2-scrim-top', width, height: band}));
+        holder.add_child(new St.Widget({style_class: 'hsx2-scrim-bottom', y: height - band, width, height: band}));
+        // accent glow behind the avatar (prompt only): CSS radial-gradient(38% 50% at 50% 46%)
+        const glow = radialArea({
+            rx: 0.38, ry: 0.5, cx: 0.5, cy: 0.46,
+            stops: [[0, 0.32, 0.58, 0.886, 0.20], [0.55, 0.32, 0.58, 0.886, 0.06], [0.75, 0.32, 0.58, 0.886, 0]],
+        });
+        glow.set({width, height, opacity: 0});
+        holder.add_child(glow);
+        // vignette: CSS radial-gradient(75% 80% at 50% 48%, transparent 55%, rgba(0,0,0,.55))
+        const vignette = radialArea({
+            rx: 0.75, ry: 0.8, cx: 0.5, cy: 0.48,
+            stops: [[0.55, 0, 0, 0, 0], [1, 0, 0, 0, 0.55]],
+        });
+        vignette.set({width, height});
+        holder.add_child(vignette);
+
+        holder._hsx2 = {bg, glow};
+        return [holder, bgManager];
     }
 
     _lockBackground(dialog) {
         const p = clamp(dialog._hsx2Progress ?? 0, 0, 1);
-        for (const w of dialog._backgroundGroup) {
-            w.get_effect('blur')?.set({radius: this._blur(p), brightness: lerp(DIM[0], DIM[1], p)});
-            w.set_pivot_point(0.5, 0.5);
-            w.scale_x = w.scale_y = 1 + BG_ZOOM * p;
+        for (const holder of dialog._backgroundGroup) {
+            const parts = holder._hsx2;
+            if (!parts)
+                continue;
+            parts.bg.get_effect('blur')?.set({radius: this._blur(p), brightness: lerp(DIM[0], DIM[1], p)});
+            parts.bg.get_effect('contrast')?.set_contrast(lerp(CONTRAST[0], CONTRAST[1], p));
+            parts.bg.scale_x = parts.bg.scale_y = 1 + BG_ZOOM * p;
+            parts.glow.opacity = Math.round(255 * p);
         }
+        if (dialog._hsx2Overlay)
+            dialog._hsx2Overlay.opacity = Math.round(255 * (1 - p));
     }
+
+    // ---------- clock page ----------
 
     _clockStyle(dialog) {
         const clock = dialog._clock;
-        if (!clock?._time)
+        if (!clock?._time || this._destroyed)
             return;
         const z = this._sizes();
+        if (!clock._hsx2) {
+            // [time][AM/PM] on one row: AM/PM small, top right of the digits
+            const row = new St.BoxLayout({x_align: Clutter.ActorAlign.CENTER});
+            const ap = new St.Label({style_class: 'hsx2-clock-ap', y_align: Clutter.ActorAlign.START});
+            clock.remove_child(clock._time);
+            row.add_child(clock._time);
+            row.add_child(ap);
+            clock.insert_child_at_index(row, 0);
+            clock._time.add_style_class_name('hsx2-clock-time');
+            // runs after GNOME's own _updateClock (connected first), then re-formats
+            const id = clock._wallClock.connect('notify::clock', () => this._formatClock(clock));
+            clock._hsx2 = {row, ap, id};
+        }
+        const ap = Math.round(z.time * 0.22);
         clock._time.set_style(`font-size: ${z.time}px;`);
-        clock._date.set_style(`font-size: ${z.date}px; margin-top: ${Math.round(z.time * 0.1)}px;`);
-        if (clock.get_child_at_index(0) !== clock._time)
-            clock.set_child_below_sibling(clock._time, clock._date);
+        // Doto has a tall ascent: drop AM/PM to just above the top of the digits
+        clock._hsx2.ap.set_style(`font-size: ${ap}px; margin: ${Math.round(z.time * 0.43)}px 0 0 ${Math.round(ap * 0.35)}px;`);
+        clock._date.set_style(`font-size: ${z.date}px; margin-top: ${Math.round(22 * z.k)}px;`);
+        // Letter spacing goes through Pango markup: St's CSS letter-spacing is left
+        // out of the label's natural width, so the text ended in "…".
+        clock._hsx2.apSpacing = ap * 0.08;
+        clock._hsx2.dateSpacing = z.date * 0.18;
+        // GNOME puts the stack at a third of the height and Doto has a tall ascent;
+        // lift the digits and date so the glyphs start at ~38% like the design.
+        const lift = -Math.round(z.h * 0.029 * sf());
+        for (const a of [clock._hsx2.row, clock._date]) {
+            a._hsx2Y = lift;
+            a.translation_y = lift;
+        }
+        this._formatClock(clock);
+    }
+
+    _formatClock(clock) {
+        const raw = clock._wallClock.clock.trim();
+        // "14:24", "2∶24 PM" (GNOME uses U+2236 in 12h mode), optional seconds
+        const m = raw.match(/^(\d{1,2})\s*[:∶]\s*(\d{2})(?:\s*[:∶]\s*(\d{2}))?\s*(.*)$/u);
+        if (m) {
+            clock._time.clutter_text.set_markup(`${m[1]}${COLON}${m[2]}${m[3] ? COLON + m[3] : ''}`);
+            spaced(clock._hsx2.ap, m[4], clock._hsx2.apSpacing);
+            clock._hsx2.ap.visible = !!m[4];
+        } else {
+            clock._time.text = raw;
+            clock._hsx2.ap.visible = false;
+        }
+        const date = formatDateWithCFormatString(new Date(), '%A · %-d %B');
+        spaced(clock._date, date.toLocaleUpperCase(), clock._hsx2.dateSpacing);
     }
 
     _clearClockStyle(dialog) {
+        this._dropOverlay(dialog);
         const clock = dialog._clock;
         if (!clock?._time)
             return;
+        const h = clock._hsx2;
+        if (h) {
+            clock._wallClock.disconnect(h.id);
+            h.row.remove_child(clock._time);
+            clock.insert_child_at_index(clock._time, 0);
+            h.row.destroy();
+            delete clock._hsx2;
+        }
+        clock._time.remove_style_class_name('hsx2-clock-time');
         clock._time.set_style(null);
         clock._date.set_style(null);
-        if (clock.get_child_at_index(0) === clock._time)
-            clock.set_child_above_sibling(clock._time, clock._date);
+        clock._date.translation_y = 0;
+        delete clock._date._hsx2Y;
+        clock._date.clutter_text.use_markup = false;
+        clock._date.clutter_text.ellipsize = Pango.EllipsizeMode.END;
+        clock.set_style(null);
+        clock._time.clutter_text.use_markup = false;
+        clock._updateClock?.();
+    }
+
+    // Overlay on the primary monitor, above the background and below the dialog:
+    // the unlock hint and the status strip. It fades out with the clock.
+    _syncOverlay(dialog, force = false) {
+        if (this._destroyed || !dialog._clock?._hint)
+            return;
+        const mon = Main.layoutManager.primaryMonitor;
+        if (!mon)
+            return;
+        const strip = this.settings.get_boolean(KEY_STRIP);
+        const key = [mon.x, mon.y, mon.width, mon.height, sf(), strip].join();
+        if (!force && dialog._hsx2Overlay?._hsx2Key === key)
+            return;
+        this._dropOverlay(dialog);
+
+        const {k} = this._sizes();
+        const px = n => Math.round(n * k);
+        const ov = new St.Widget({
+            layout_manager: new Clutter.BinLayout(),
+            x: mon.x, y: mon.y, width: mon.width, height: mon.height,
+        });
+        ov._hsx2Key = key;
+
+        const hint = dialog._clock._hint;
+        dialog._clock.remove_child(hint);
+        hint.set_style(`margin-top: 0; font-size: ${px(13)}px;`);
+        const hintBin = new St.Bin({
+            child: hint,
+            x_expand: true, y_expand: true,
+            y_align: Clutter.ActorAlign.END,
+            style: `margin-bottom: ${px(strip ? 170 : 72)}px;`,
+        });
+        ov.add_child(hintBin);
+        ov._hsx2Hint = hintBin;
+
+        if (strip) {
+            this._sources ??= new StatusSources();
+            ov._hsx2Strip = new LockStatusStrip(this._sources, k);
+            ov.add_child(ov._hsx2Strip.actor);
+            // notifications sit at the bottom of GNOME's column: keep them above the strip
+            dialog._notificationsBox?.set_style(`padding-bottom: ${px(144)}px;`);
+        }
+
+        dialog.insert_child_above(ov, dialog._backgroundGroup);
+        ov.opacity = Math.round(255 * (1 - clamp(dialog._hsx2Progress ?? 0, 0, 1)));
+        dialog._hsx2Overlay = ov;
+    }
+
+    _dropOverlay(dialog) {
+        const ov = dialog._hsx2Overlay;
+        if (!ov)
+            return;
+        delete dialog._hsx2Overlay;
+        const hint = dialog._clock?._hint;
+        if (hint && ov._hsx2Hint && hint.get_parent() === ov._hsx2Hint) {
+            ov._hsx2Hint.set_child(null);
+            hint.set_style(null);
+            dialog._clock.add_child(hint);
+        }
+        ov.destroy();
+        dialog._notificationsBox?.set_style(null);
     }
 
     _intro(dialog) {
@@ -219,16 +514,110 @@ class LockScreenStyle {
         g.set_pivot_point(0.5, 0.5);
         g.set({scale_x: INTRO_ZOOM, scale_y: INTRO_ZOOM});
         g.ease({scale_x: 1, scale_y: 1, duration: 1800, mode: M.EASE_OUT_EXPO});
-        enter(dialog._clock?._time, {delay: 250, dy: -30, scale: 0.94, duration: 1200});
+        enter(dialog._clock?._hsx2?.row ?? dialog._clock?._time, {delay: 250, dy: -30, scale: 0.94, duration: 1200});
         enter(dialog._clock?._date, {delay: 420, dy: 18, duration: 1000});
+        dialog._hsx2Overlay?._hsx2Strip?.intro();
+    }
+
+    // ---------- password page (mirrored in the GDM extension) ----------
+
+    _promptStyle(prompt) {
+        if (this._destroyed || !prompt?._inputWell)
+            return;
+        const {k, avatar} = this._sizes();
+        const px = n => Math.round(n * k);
+        this._underline(prompt);
+
+        const w = prompt._userWell?.child;
+        if (w?._avatar && !w._hsx2Frame) {
+            // thin frame 10px around the picture
+            const av = w._avatar;
+            const frame = new St.Bin({
+                style_class: 'hsx2-avatar-frame',
+                style: `padding: ${px(10)}px;`,
+                x_align: Clutter.ActorAlign.CENTER,
+            });
+            w.remove_child(av);
+            frame.set_child(av);
+            w.insert_child_at_index(frame, 0);
+            w._hsx2Frame = frame;
+        }
+        if (w) {
+            avatarSize(w._avatar, avatar, this);
+            w.set_style(`spacing: ${px(26)}px;`);
+            const labels = w._label instanceof St.Label ? [w._label]
+                : [w._label?._realNameLabel, w._label?._userNameLabel];
+            labels.forEach(l => l?.set_style(`font-size: ${px(30)}px; margin: 0; padding: 0;`));
+        }
+
+        // GNOME pads both prompt layouts (24px top, 12px bottom): the design has none
+        prompt.set_style(`width: ${px(380)}px; spacing: ${px(30)}px; padding: 0;`);
+        prompt._inputWell.set_style(`width: ${px(380)}px; padding: 0;`);
+        for (const e of [prompt._passwordEntry, prompt._textEntry]) {
+            if (!e)
+                continue;
+            // 48px left, 14px + eye icon right: the text area is centred in the column
+            e.set_style(`font-size: ${px(17)}px; min-height: ${px(30)}px; padding: ${px(10)}px ${px(14)}px ${px(10)}px ${px(48)}px;`);
+            e.clutter_text.x_align = Clutter.ActorAlign.CENTER;
+            centreHint(e, this);
+        }
+        if (prompt._defaultButtonWell && prompt._hsx2Back)
+            prompt._defaultButtonWell.translation_x = -WELL_SHIFT * k * sf();
+    }
+
+    // Underline under the entry: 1px base, an accent line that opens from the centre
+    // on focus, and a short accent bar that sweeps back and forth while verifying.
+    _underline(prompt) {
+        if (prompt._hsx2Line || !prompt._mainBox)
+            return;
+        const line = new St.Widget({style_class: 'hsx2-line', layout_manager: new Clutter.BinLayout(), x_expand: true});
+        const base = new St.Widget({style_class: 'hsx2-line-base', x_expand: true, y_expand: true, y_align: Clutter.ActorAlign.END});
+        const fill = new St.Widget({style_class: 'hsx2-line-fill', x_expand: true, y_expand: true, scale_x: 0});
+        const sweep = new St.Widget({style_class: 'hsx2-line-sweep', x_align: Clutter.ActorAlign.START, y_expand: true, opacity: 0});
+        fill.set_pivot_point(0.5, 0.5);
+        line.add_child(base);
+        line.add_child(fill);
+        line.add_child(sweep);
+        line.connect('notify::width', () => (sweep.width = Math.round(line.width * 0.28)));
+        const idx = prompt._inputWell.get_children().indexOf(prompt._mainBox);
+        prompt._inputWell.insert_child_at_index(line, idx + 1);
+        prompt._hsx2Line = {line, fill, sweep};
+        for (const e of [prompt._passwordEntry, prompt._textEntry]) {
+            e?.clutter_text.connectObject(
+                'key-focus-in', () => this._focusLine(prompt),
+                'key-focus-out', () => this._focusLine(prompt), this);
+        }
+        this._track(prompt);
+        this._focusLine(prompt, true);
+    }
+
+    _hasFocus(prompt) {
+        const f = global.stage.key_focus;
+        return !!f && (f === prompt._passwordEntry?.clutter_text || f === prompt._textEntry?.clutter_text);
+    }
+
+    _focusLine(prompt, instant = false) {
+        const L = prompt._hsx2Line;
+        if (!L || prompt._hsx2Verifying || prompt._hsx2Error)
+            return;
+        const scale = this._hasFocus(prompt) ? 1 : 0;
+        if (instant)
+            L.fill.scale_x = scale;
+        else
+            L.fill.ease({scale_x: scale, duration: 500, mode: M.EASE_OUT_EXPO});
+    }
+
+    _track(prompt) {
+        if (this._prompts.has(prompt))
+            return;
+        this._prompts.add(prompt);
+        prompt.connectObject('destroy', () => this._prompts.delete(prompt), this);
     }
 
     _promptIntro(prompt) {
         const w = prompt._userWell?.child;
         if (w) {
-            const avatar = w._avatar;
-            avatar?.set_style(`icon-size: ${this._sizes().avatar}px;`);
-            enter(avatar ?? w, {dy: 0, scale: 0.8, duration: 700, bounce: true});
+            enter(w._hsx2Frame ?? w._avatar ?? w, {dy: 0, scale: 0.8, duration: 700, bounce: true});
             enter(w._label, {delay: 110, dy: 14, duration: 700});
         }
         enter(prompt._inputWell, {delay: 210, dy: 18, duration: 750});
@@ -255,12 +644,39 @@ class LockScreenStyle {
         prompt._inputWell.add_child(btn);
         if (well) {
             well.clear_constraints();
-            well.set({width: 0, translation_x: -WELL_SHIFT * sf()});
+            well.set({width: 0, translation_x: -WELL_SHIFT * this._sizes().k * sf()});
         }
         prompt._mainBox.add_style_class_name('hsx2-input-row');
         prompt._hsx2Back = btn;
-        this._prompts.add(prompt);
-        prompt.connectObject('destroy', () => this._prompts.delete(prompt), this);
+        this._track(prompt);
+    }
+
+    _restorePrompt(prompt) {
+        try {
+            prompt.disconnectObject(this);
+            for (const e of [prompt._passwordEntry, prompt._textEntry])
+                e?.clutter_text.disconnectObject(this);
+            prompt._hsx2Line?.line.destroy();
+            delete prompt._hsx2Line;
+            const w = prompt._userWell?.child, frame = w?._hsx2Frame;
+            if (frame && w._avatar) {
+                frame.set_child(null);
+                w.insert_child_at_index(w._avatar, 0);
+                frame.destroy();
+                delete w._hsx2Frame;
+            }
+            avatarSize(w?._avatar, 0, this);
+            w?.set_style(null);
+            prompt.set_style(null);
+            prompt._inputWell?.set_style(null);
+            [prompt._passwordEntry, prompt._textEntry].forEach(e => {
+                e?.set_style(null);
+                centreHint(e, this, false);
+            });
+        } catch (e) {
+            logError(e, '[GCM] lock screen restore failed');
+        }
+        this._restoreBackRow(prompt);
     }
 
     _restoreBackRow(prompt) {
@@ -268,7 +684,6 @@ class LockScreenStyle {
         if (!btn || !o)
             return;
         try {
-            prompt.disconnectObject(this);
             prompt._inputWell.remove_child(btn);
             prompt._mainBox.insert_child_at_index(btn, 0);
             btn.set({style_class: o.styleClass, x_align: o.xAlign});
@@ -288,28 +703,73 @@ class LockScreenStyle {
         delete prompt._hsx2Orig;
     }
 
+    // Verifying: accent frame + ring, the focus line gives way to a sweeping bar.
     _verifying(prompt, on) {
-        const avatar = prompt._userWell?.child?._avatar;
-        if (!avatar)
-            return;
+        const frame = prompt._userWell?.child?._hsx2Frame;
         if (on)
-            avatar.add_style_class_name('hsx2-verifying');
+            frame?.add_style_class_name('hsx2-verifying');
         else
-            avatar.remove_style_class_name('hsx2-verifying');
+            frame?.remove_style_class_name('hsx2-verifying');
+        const L = prompt._hsx2Line;
+        if (!L || !!prompt._hsx2Verifying === on)
+            return;
+        prompt._hsx2Verifying = on;
+        L.sweep.remove_all_transitions();
+        if (on) {
+            L.fill.ease({scale_x: 0, duration: 200, mode: M.EASE_OUT_QUAD});
+            L.sweep.set({translation_x: 0, opacity: 255});
+            L.sweep.ease({
+                translation_x: Math.max(0, L.line.width - L.sweep.width),
+                duration: 1100, mode: M.EASE_IN_OUT_QUAD, repeatCount: -1, autoReverse: true,
+            });
+        } else {
+            L.sweep.set({opacity: 0, translation_x: 0});
+            this._focusLine(prompt);
+        }
     }
 
-    _flashError(entry) {
-        if (!entry || this._destroyed)
+    // Wrong password: frame and underline turn red, the column shakes hard.
+    _flashError(prompt) {
+        if (!prompt || this._destroyed)
             return;
-        entry.add_style_class_name('hsx2-error');
+        this._verifying(prompt, false);
+        const frame = prompt._userWell?.child?._hsx2Frame;
+        const L = prompt._hsx2Line;
+        frame?.add_style_class_name('hsx2-error');
+        prompt._hsx2Error = true;
+        if (L) {
+            L.fill.remove_all_transitions();
+            L.fill.add_style_class_name('hsx2-error');
+            L.fill.scale_x = 1;
+        }
+        this._shake(prompt);
         const id = GLib.timeout_add(GLib.PRIORITY_DEFAULT, 1100, () => {
             this._timeouts.delete(id);
             try {
-                entry.remove_style_class_name('hsx2-error');
+                prompt._hsx2Error = false;
+                prompt._userWell?.child?._hsx2Frame?.remove_style_class_name('hsx2-error');
+                prompt._hsx2Line?.fill.remove_style_class_name('hsx2-error');
+                this._focusLine(prompt);
             } catch {}
             return GLib.SOURCE_REMOVE;
         });
         this._timeouts.add(id);
+    }
+
+    _shake(actor) {
+        const s = this._sizes().k * sf();
+        actor.remove_transition('translation-x');
+        const step = i => {
+            if (i >= SHAKE.length)
+                return;
+            actor.ease({
+                translation_x: SHAKE[i] * s,
+                duration: i === 0 ? 80 : 95,
+                mode: M.EASE_OUT_QUAD,
+                onStopped: finished => finished && step(i + 1),
+            });
+        };
+        step(0);
     }
 }
 
@@ -325,10 +785,13 @@ export class LockScreenSubsystem {
         const style = globalThis[STATE];
         if (style)
             style.settings = this.#settings;
+        const refresh = () => globalThis[STATE]?.refresh();
         this.#settings.connectObject(
             `changed::${KEY_ENABLED}`, () => this.#sync(),
-            `changed::${KEY_CLOCK}`, () => globalThis[STATE]?.refresh(),
-            `changed::${KEY_BLUR}`, () => globalThis[STATE]?.refresh(),
+            `changed::${KEY_CLOCK}`, refresh,
+            `changed::${KEY_BLUR}`, refresh,
+            `changed::${KEY_BACKGROUND}`, refresh,
+            `changed::${KEY_STRIP}`, refresh,
             this);
         this.#sync();
     }

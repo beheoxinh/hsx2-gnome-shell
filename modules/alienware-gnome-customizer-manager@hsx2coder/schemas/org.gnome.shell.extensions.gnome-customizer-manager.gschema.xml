@@ -210,7 +210,7 @@
     <key name="lock-screen-style" type="b">
       <default>true</default>
       <summary>Styled lock screen</summary>
-      <description>Blurred desktop wallpaper behind the unlock dialog, clock sized from the screen height, large avatar, "Back" on its own row and intro animations. The hsx2-* CSS classes come from the hsx2-square-dark shell theme.</description>
+      <description>"Thin lines" lock screen: blurred wallpaper (lock-screen-background or the desktop one), LED dot-matrix clock sized from the screen height, date in capitals, bottom status strip (music, weather, battery), framed avatar, underline-only password entry with verify/error effects, "Back" on its own row and intro animations. The hsx2-* CSS classes and the Doto / Bitcount Single fonts come from the hsx2-square-dark shell theme.</description>
     </key>
 
     <key name="lock-screen-clock-size" type="i">
@@ -221,10 +221,22 @@
     </key>
 
     <key name="lock-screen-blur" type="i">
-      <default>40</default>
+      <default>32</default>
       <range min="0" max="100"/>
       <summary>Lock screen blur</summary>
-      <description>Wallpaper blur radius (logical px) once the password prompt shows; the clock view starts unblurred.</description>
+      <description>Wallpaper blur once the password prompt shows, in CSS blur px at 1080p (scaled with the screen height); the clock view uses a light 3 px blur.</description>
+    </key>
+
+    <key name="lock-screen-background" type="s">
+      <default>''</default>
+      <summary>Lock screen background</summary>
+      <description>Image (path or URI) behind the lock screen only; empty uses the desktop wallpaper. hsx2theme's GDM sync also uses it for the login screen.</description>
+    </key>
+
+    <key name="lock-screen-status-bar" type="b">
+      <default>true</default>
+      <summary>Lock screen status strip</summary>
+      <description>Strip along the bottom of the lock clock with the playing track, the weather and the battery; items without data hide.</description>
     </key>
 
     <key type="b" name="ripple-box">

@@ -148,9 +148,10 @@ const OSD_POSITIONS = ['GNOME default', 'Top left', 'Top center', 'Top right',
     'Bottom left', 'Bottom center', 'Bottom right', 'Center left', 'Center', 'Center right'];
 
 /**
- * [key, title, subtitle, kind]; kind is 'b', 'spin:<min>:<max>' or
- * 'combo:<choices>' (index stored in an int key). `special` groups are built
- * by code instead (the shell theme picker reads another schema).
+ * [key, title, subtitle, kind]; kind is 'b', 'spin:<min>:<max>',
+ * 'combo:<choices>' (index stored in an int key) or 'file' (an image path in a
+ * string key, empty = none). `special` groups are built by code instead (the
+ * shell theme picker reads another schema).
  */
 const PAGES = [
     {
@@ -166,11 +167,13 @@ const PAGES = [
             },
             {
                 title: 'Lock screen',
-                description: 'Blurred desktop wallpaper, clock sized to the screen, large avatar. Full look needs the hsx2-square-dark shell theme. Lock with Super+L to see changes.',
+                description: 'Thin-line lock screen: LED clock, status strip, framed avatar, underline password entry. Full look needs the hsx2-square-dark shell theme. Lock with Super+L to see changes.',
                 rows: [
                     ['lock-screen-style', 'Styled lock screen', 'Off gives GNOME\'s own lock screen back', 'b'],
+                    ['lock-screen-background', 'Background image', 'Lock screen only; empty uses the desktop wallpaper', 'file', 'lock-screen-style'],
                     ['lock-screen-clock-size', 'Clock size', 'Percent of the screen height (13 = about 140 px at 1080p)', 'spin:6:24', 'lock-screen-style'],
-                    ['lock-screen-blur', 'Background blur', 'Blur radius while the password prompt shows (0 = sharp)', 'spin:0:100', 'lock-screen-style'],
+                    ['lock-screen-blur', 'Background blur', 'Blur while the password prompt shows, px at 1080p (0 = sharp, 32 = default)', 'spin:0:100', 'lock-screen-style'],
+                    ['lock-screen-status-bar', 'Status strip', 'Music, weather and battery along the bottom of the clock', 'b', 'lock-screen-style'],
                 ],
             },
             {
@@ -288,6 +291,49 @@ function makeRow(title, subtitle, kind) {
     return [new Adw.ComboRow({...props, model: stringList(choices)}), 'selected'];
 }
 
+// Image picker bound to a string key: shows the file name, a chooser and a clear button.
+function makeFileRow(settings, key, title, subtitle) {
+    const row = new Adw.ActionRow({title: _(title), subtitle: subtitle ? _(subtitle) : ''});
+    const name = new Gtk.Label({css_classes: ['dim-label'], ellipsize: 3 /* END */, max_width_chars: 24});
+    const pick = new Gtk.Button({icon_name: 'document-open-symbolic', valign: Gtk.Align.CENTER, tooltip_text: _('Choose image')});
+    const clear = new Gtk.Button({icon_name: 'edit-clear-symbolic', valign: Gtk.Align.CENTER, tooltip_text: _('Use the desktop wallpaper')});
+    pick.add_css_class('flat');
+    clear.add_css_class('flat');
+    row.add_suffix(name);
+    row.add_suffix(pick);
+    row.add_suffix(clear);
+    row.activatable_widget = pick;
+
+    const sync = () => {
+        const value = settings.get_string(key);
+        const file = value.includes('://') ? Gio.File.new_for_uri(value) : Gio.File.new_for_path(value);
+        name.label = value ? file.get_basename() : _('Desktop wallpaper');
+        clear.sensitive = !!value;
+    };
+    settings.connect(`changed::${key}`, sync);
+    sync();
+
+    pick.connect('clicked', () => {
+        const filter = new Gtk.FileFilter({name: _('Images')});
+        filter.add_pixbuf_formats();
+        const filters = new Gio.ListStore({item_type: Gtk.FileFilter});
+        filters.append(filter);
+        const dialog = new Gtk.FileDialog({title: _(title), modal: true, filters, default_filter: filter});
+        const current = settings.get_string(key);
+        if (current && !current.includes('://'))
+            dialog.initial_file = Gio.File.new_for_path(current);
+        dialog.open(row.get_root(), null, (d, res) => {
+            try {
+                const file = d.open_finish(res);
+                if (file)
+                    settings.set_string(key, file.get_path() ?? file.get_uri());
+            } catch {}  // cancelled
+        });
+    });
+    clear.connect('clicked', () => settings.reset(key));
+    return row;
+}
+
 function buildPage(settings, def, moduleDir) {
     const page = new Adw.PreferencesPage({title: _(def.title), icon_name: def.icon});
     for (const group of def.groups) {
@@ -306,8 +352,14 @@ function buildPage(settings, def, moduleDir) {
             description: group.description ? _(group.description) : '',
         });
         for (const [key, title, subtitle, kind, dependsOn] of group.rows) {
-            const [row, prop] = makeRow(title, subtitle, kind);
-            settings.bind(key, row, prop, FLAGS);
+            let row;
+            if (kind === 'file') {
+                row = makeFileRow(settings, key, title, subtitle);
+            } else {
+                let prop;
+                [row, prop] = makeRow(title, subtitle, kind);
+                settings.bind(key, row, prop, FLAGS);
+            }
             if (dependsOn)
                 settings.bind(dependsOn, row, 'sensitive', Gio.SettingsBindFlags.GET);
             pg.add(row);

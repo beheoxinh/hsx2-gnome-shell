@@ -94,7 +94,8 @@ for base, dirs, files in os.walk('.'):
 for path in js_files:
     text = open(path, encoding='utf-8', errors='replace').read()
     for spec in IMPORT.findall(text):
-        if spec.startswith(('gi://', 'resource://', 'file://')) or spec in ('system',):
+        # bare specifiers GJS resolves itself (built-in modules), not files
+        if spec.startswith(('gi://', 'resource://', 'file://')) or spec in ('system', 'cairo', 'gettext', 'console'):
             continue
         target = os.path.normpath(os.path.join(os.path.dirname(path), spec))
         if not os.path.isfile(target):
