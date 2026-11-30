@@ -11,7 +11,7 @@
 
 .file-item {
     padding: 2px;
-    border-radius: 10px;
+    border-radius: 0;
     border-style: solid;
     border-width: 3px;
     border-color: rgba(0, 0, 0, 0);
@@ -48,7 +48,7 @@ window.testwindow {
 .ding-transfer-pill {
     background-color: #1e1e22;
     border: 1px solid rgba(255, 255, 255, 0.14);
-    border-radius: 12px;
+    border-radius: 0;
     min-width: 300px;
     transition: opacity 150ms ease-out;
 }
@@ -83,14 +83,14 @@ window.testwindow {
 
 .ding-transfer-bar trough {
     border: none;
-    border-radius: 2px;
+    border-radius: 0;
     background-color: rgba(255, 255, 255, 0.18);
     min-height: 4px;
 }
 
 .ding-transfer-bar trough progress {
     border: none;
-    border-radius: 2px;
+    border-radius: 0;
     background-color: @theme_selected_bg_color;
     min-height: 4px;
 }
@@ -102,7 +102,7 @@ button.ding-transfer-stop {
     color: rgba(255, 255, 255, 0.9);
     background-color: rgba(255, 255, 255, 0.08);
     border: 1px solid rgba(255, 255, 255, 0.12);
-    border-radius: 16px;
+    border-radius: 0;
 }
 
 button.ding-transfer-stop:hover {

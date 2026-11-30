@@ -6,7 +6,7 @@
     font-weight: bold;
     color: #ffffff;
     background-color: rgba(10,10,10,0.7);
-    border-radius: 6px;
+    border-radius: 0;
     font-size:2em;
     padding:.5em;
     width:400px;
@@ -86,14 +86,14 @@
     font-size: 0.8em;
     color: rgba(255, 255, 255, 0.6);
     background-color: rgba(255, 255, 255, 0.1);
-    border-radius: 4px;
+    border-radius: 0;
     padding: 1px 6px;
     margin: 0 6px;
 }
 
 .ci-edit-textbox {
     background-color: rgba(255, 255, 255, 0.1);
-    border-radius: 4px;
+    border-radius: 0;
     padding: 8px;
     min-width: 384px;
 }
@@ -124,7 +124,7 @@
 .sm-tip-hero {
     margin: 12px 0 12px 0;
     padding: 9px 12px;
-    border-radius: 12px;
+    border-radius: 0;
     background-color: rgba(255, 255, 255, 0.04);
 }
 
@@ -167,17 +167,17 @@
 }
 
 .sm-tip-dot {
-    border-radius: 4px;
+    border-radius: 0;
 }
 
 .sm-tip-track {
     background-color: rgba(255, 255, 255, 0.07);
-    border-radius: 3px;
+    border-radius: 0;
     margin-bottom: 2px;
 }
 
 .sm-tip-fill {
-    border-radius: 3px;
+    border-radius: 0;
 }
 
 /* the menu box is only a holder: the card above is the one visible surface */
@@ -186,7 +186,7 @@
     background-color: rgba(18, 20, 26, 0.94);
     background-image: none;
     border: 1px solid rgba(255, 255, 255, 0.08);
-    border-radius: 18px;
+    border-radius: 0;
     box-shadow: 0 14px 34px rgba(0, 0, 0, 0.5);
     padding: 0;
     margin: 0;
@@ -196,6 +196,6 @@
 .popup-menu-content.sm-main-menu {
     background-color: rgba(18, 20, 26, 0.92);
     border: 1px solid rgba(255, 255, 255, 0.08);
-    border-radius: 18px;
+    border-radius: 0;
     box-shadow: 0 14px 34px rgba(0, 0, 0, 0.5);
 }

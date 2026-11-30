@@ -6,7 +6,7 @@
   padding-left: 0.4em;
   padding-right: 0.4em;
   border-width: 1px;
-  border-radius: 4px;
+  border-radius: 0;
   border: 1px;
 }
 
@@ -106,7 +106,7 @@
 }
 
 .caption-label-dark, .caption-label-light {
-  border-radius: 14px;
+  border-radius: 0;
   padding: 0.3em;
   padding-left: 0.7em;
   padding-right: 0.7em;
@@ -128,7 +128,7 @@
   padding: 2px;
   box-shadow: 2px 2px 5px rgba(0, 0, 0, 0.2);
   border: 0px;
-  border-radius: 35px;
+  border-radius: 0;
 }
 
 .window-close-hover {
@@ -174,7 +174,7 @@
   margin-top: 6px; /* can be overridden in code - position top */
   margin-bottom: 6px; /* can be overridden in code - position bottom */
   /*padding: 8px;
-  border-radius: 24px;*/
+  border-radius: 0;*/
 }
 
 .switcher-list-all {

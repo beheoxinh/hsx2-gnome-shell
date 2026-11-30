@@ -945,23 +945,13 @@ export const Preview = GObject.registerClass(
       let closeButton = this._closeButtonBin.get_first_child()
       let closeButtonHeight = closeButton.height
       let maxCloseButtonSize = MAX_CLOSE_BUTTON_SIZE * scaleFactor
-      let closeButtonBorderRadius = ''
 
       if (closeButtonHeight > maxCloseButtonSize) {
         closeButtonHeight = maxCloseButtonSize
         closeButton.set_size(closeButtonHeight, closeButtonHeight)
       }
 
-      if (!headerHeight) {
-        closeButtonBorderRadius = 'border-radius: '
-
-        if (isTopHeader) {
-          closeButtonBorderRadius += isLeftButtons ? '0 0 4px 0;' : '0 0 0 4px;'
-        } else {
-          closeButtonBorderRadius += isLeftButtons ? '0 4px 0 0;' : '4px 0 0 0;'
-        }
-      }
-
+      // hsx2: góc vuông — nút đóng không bo góc
       setStyle(
         this._closeButtonBin,
         'padding: ' +
@@ -975,7 +965,7 @@ export const Preview = GObject.registerClass(
             HEADER_COLOR_OFFSET,
             headerHeight ? 1 : 0.6,
           ) +
-          closeButtonBorderRadius,
+          'border-radius: 0;',
       )
     }
 
@@ -1215,7 +1205,7 @@ export const Preview = GObject.registerClass(
             '; padding: 0 4px;' +
             'border: 2px solid ' +
             this._getRgbaColor(FOCUSED_COLOR_OFFSET, 0.8) +
-            'border-radius: 2px;' +
+            'border-radius: 0;' +
             commonTitleStyles
         }
 

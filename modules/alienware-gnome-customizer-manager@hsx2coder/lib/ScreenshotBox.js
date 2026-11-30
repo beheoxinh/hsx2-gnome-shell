@@ -252,7 +252,7 @@ export class ScreenshotBox
 
         this.#dimensionLabel = new St.Label({
             text: '',
-            style: 'font-size: 13px; font-weight: bold; color: #ffffff; background-color: rgba(0,0,0,0.6); border-radius: 6px; padding: 3px 8px;',
+            style: 'font-size: 13px; font-weight: bold; color: #ffffff; background-color: rgba(0,0,0,0.6); border-radius: 0; padding: 3px 8px;',
             visible: false,
             reactive: false,
             can_focus: false,

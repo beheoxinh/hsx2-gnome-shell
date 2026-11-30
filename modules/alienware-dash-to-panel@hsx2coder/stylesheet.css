@@ -112,7 +112,7 @@
 
 #dashtopanelThumbnailList .popup-menu-item {
 	padding: 0;
-	border-radius: 5px;
+	border-radius: 0;
 	spacing: 0;
 }
 
@@ -350,7 +350,7 @@
 /* Theme-aware tabs */
 .media-tab-modern {
     padding: 8px 12px;
-    border-radius: 12px;
+    border-radius: 0;
     background-color: rgba(0, 0, 0, 0.1);
     opacity: 0.6;
     transition-property: background-color, opacity;
@@ -376,13 +376,13 @@
 .media-album-art {
     width: 340px;
     height: 340px;
-    border-radius: 16px;
+    border-radius: 0;
     overflow: hidden;
     background-color: rgba(0, 0, 0, 0.1);
 }
 
 .media-album-art-image {
-    border-radius: 16px;
+    border-radius: 0;
 }
 
 .cover-art-image {
@@ -439,7 +439,7 @@
 
 .amc-ctl-btn {
     padding: 0;
-    border-radius: 999px;
+    border-radius: 0;
     background-color: transparent;
     transition-duration: 160ms;
 }
@@ -499,7 +499,7 @@
 /* Panel media buttons */
 .panel-media-button {
     padding: 2px 4px;
-    border-radius: 3px;
+    border-radius: 0;
     transition-property: background-color;
     transition-duration: 150ms;
 }
@@ -517,7 +517,7 @@
 /* Popup menu controls */
 .popup-menu-control-icon {
     padding: 4px;
-    border-radius: 99px;
+    border-radius: 0;
     transition-property: background-color;
     transition-duration: 150ms;
 }
@@ -533,7 +533,7 @@
 /* Player tab icons */
 .popup-menu-player-icons {
     margin-top: 4px;
-    border-radius: 6px;
+    border-radius: 0;
 }
 
 .popup-menu-player-icons-icon {
@@ -544,11 +544,11 @@
 }
 
 .popup-menu-player-icons-icon-last {
-    border-radius: 0px 6px 6px 0px;
+    border-radius: 0;
 }
 
 .popup-menu-player-icons-icon-first {
-    border-radius: 6px 0px 0px 6px;
+    border-radius: 0;
 }
 
 .popup-menu-player-icons-icon:hover {
@@ -575,7 +575,7 @@
 }
 
 .popup-menu-album-art {
-    border-radius: 6px;
+    border-radius: 0;
     margin-left: auto;
     margin-right: auto;
 }

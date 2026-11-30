@@ -168,8 +168,8 @@ export const ControlButtons = GObject.registerClass(
 
       for (const [id, btn] of Object.entries(this._buttons)) {
         const d = id === "play" ? m.play : m.sec;
-        const r = Math.round(d / 2);
-        btn.style = `width: ${d}px; height: ${d}px; border-radius: ${r}px;`;
+        // hsx2: góc vuông — nút điều khiển media không bo tròn
+        btn.style = `width: ${d}px; height: ${d}px; border-radius: 0;`;
         if (btn.child) btn.child.icon_size = m[SPEC[id].size];
       }
     }

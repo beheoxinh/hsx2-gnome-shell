@@ -617,7 +617,7 @@ export class PanelUI {
 }
 
 function _panelButtonStyle(_dark) {
-  return "padding: 2px 4px; border-radius: 5px;";
+  return "padding: 2px 4px; border-radius: 0;";
 }
 
 function _easeOpacity(actor, target, ms) {

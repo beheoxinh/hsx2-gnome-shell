@@ -2120,7 +2120,7 @@ export class TaskbarSecondaryMenu extends AppMenu.AppMenu {
         label: _('Edit'),
         reactive: true,
         y_align: Clutter.ActorAlign.CENTER,
-        style: 'font-size: 11px; color: #8af; padding: 2px 10px; background-color: rgba(136,170,255,0.15); border-radius: 4px;',
+        style: 'font-size: 11px; color: #8af; padding: 2px 10px; background-color: rgba(136,170,255,0.15); border-radius: 0;',
       })
       editBtn.connect('clicked', () => {
         if (desktopFile !== 'N/A') {
