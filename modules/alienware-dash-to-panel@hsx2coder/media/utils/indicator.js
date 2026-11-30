@@ -90,7 +90,7 @@ export const MediaIndicator = GObject.registerClass(
       // outside the popup closes it. Without it the menu stayed open.
       this._localMgr = new PopupMenu.PopupMenuManager(this);
       this._localMgr.addMenu(this.menu);
-      // Rounded "now playing" card look, see .amc-media-popup in stylesheet
+      // "now playing" card look (square corners), see .amc-media-popup in stylesheet
       this.menu.box?.add_style_class_name("amc-media-popup");
 
       this._eventHandlers.connectControlSignals();

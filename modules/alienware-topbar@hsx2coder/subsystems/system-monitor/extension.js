@@ -1453,7 +1453,7 @@ const ElementBase = class SystemMonitor_ElementBase extends TipBox {
         const layout = grid.layout_manager;
         this.tip_bars = [];
         this.tip_tracks = [];
-        // CSS colour from a Clutter.Color, so the dot and bar keep their rounded corners
+        // CSS colour from a Clutter.Color, so the dot and bar keep their stylesheet shape
         const cssRGB = (c) => `rgb(${Math.round(c.red)},${Math.round(c.green)},${Math.round(c.blue)})`;
         for (let i = 0; i < this.color_name.length; i++) {
             const color = this.colors?.[i];
