@@ -1,7 +1,7 @@
 /**
  * Lock screen style "đường mảnh" (thin lines): the unlock dialog over a blurred
  * wallpaper (the desktop one, or a lock-only image from lock-screen-background),
- * an LED dot-matrix clock (Doto, with the ":" and AM/PM in Bitcount Single), the
+ * an LED dot-matrix 24h clock (Doto, with the ":" in Bitcount Single), the
  * date in capitals, a bottom status strip (music · weather · battery), and on the
  * password page an avatar in a thin frame, an underline-only entry with a focus
  * line, a sweep while verifying and a shake on a wrong password.
@@ -62,6 +62,10 @@ const WELL_SHIFT = 46;        // 1080p px: spinner sits inside the entry, left o
 const SHAKE = [-20, 16, -10, 6, -2, 0];
 const BACK_LABEL = (GLib.get_language_names()[0] ?? '').startsWith('vi') ? 'Quay lại' : 'Back';
 const COLON = '<span font_family="Bitcount Single" font_weight="400">:</span>';
+// Doto Black is the heaviest weight there is: thicken the dots by drawing the
+// digits again shifted this fraction of the font size in the 8 directions.
+const CLOCK_BOLD = 0.008;
+const BOLD_DIRS = [[-1, -1], [0, -1], [1, -1], [-1, 0], [1, 0], [-1, 1], [0, 1], [1, 1]];
 
 const sf = () => St.ThemeContext.get_for_stage(global.stage).scale_factor;
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
@@ -374,26 +378,35 @@ class LockScreenStyle {
             return;
         const z = this._sizes();
         if (!clock._hsx2) {
-            // [time][AM/PM] on one row: AM/PM small, top right of the digits
-            const row = new St.BoxLayout({x_align: Clutter.ActorAlign.CENTER});
-            const ap = new St.Label({style_class: 'hsx2-clock-ap', y_align: Clutter.ActorAlign.START});
+            // the digits over shifted copies of their text (not of the label, which
+            // would repeat its shadow 8 times). Everything centred at its natural
+            // size: a clone stretched by the layout scales the text it copies.
+            // The label keeps GNOME's padding; _boldClock moves the copies onto the text.
+            const C = Clutter.ActorAlign.CENTER;
+            const row = new St.Widget({layout_manager: new Clutter.BinLayout(), x_align: C});
+            const bold = BOLD_DIRS.map(dir => {
+                const c = new Clutter.Clone({source: clock._time.clutter_text, x_align: C, y_align: C});
+                c._hsx2Dir = dir;
+                row.add_child(c);
+                return c;
+            });
+            const align = {x: clock._time.x_align, y: clock._time.y_align};
             clock.remove_child(clock._time);
+            clock._time.set({x_align: C, y_align: C});
             row.add_child(clock._time);
-            row.add_child(ap);
             clock.insert_child_at_index(row, 0);
             clock._time.add_style_class_name('hsx2-clock-time');
             // runs after GNOME's own _updateClock (connected first), then re-formats
             const id = clock._wallClock.connect('notify::clock', () => this._formatClock(clock));
-            clock._hsx2 = {row, ap, id};
+            const allocId = clock._time.connect('notify::allocation', () => this._boldClock(clock));
+            clock._hsx2 = {row, bold, align, id, allocId};
         }
-        const ap = Math.round(z.time * 0.22);
         clock._time.set_style(`font-size: ${z.time}px;`);
-        // Doto has a tall ascent: drop AM/PM to just above the top of the digits
-        clock._hsx2.ap.set_style(`font-size: ${ap}px; margin: ${Math.round(z.time * 0.43)}px 0 0 ${Math.round(ap * 0.35)}px;`);
+        clock._hsx2.d = Math.max(1, Math.round(z.time * CLOCK_BOLD * sf()));
+        this._boldClock(clock);
         clock._date.set_style(`font-size: ${z.date}px; margin-top: ${Math.round(22 * z.k)}px;`);
         // Letter spacing goes through Pango markup: St's CSS letter-spacing is left
         // out of the label's natural width, so the text ended in "…".
-        clock._hsx2.apSpacing = ap * 0.08;
         clock._hsx2.dateSpacing = z.date * 0.18;
         // GNOME puts the stack at a third of the height and Doto has a tall ascent;
         // lift the digits and date so the glyphs start at ~38% like the design.
@@ -405,18 +418,24 @@ class LockScreenStyle {
         this._formatClock(clock);
     }
 
+    // Copies sit centred in the row, the text sits inside the label's padding
+    _boldClock(clock) {
+        const h = clock._hsx2, label = clock._time, text = label.clutter_text;
+        if (!h)
+            return;
+        const ox = text.x + text.width / 2 - label.width / 2;
+        const oy = text.y + text.height / 2 - label.height / 2;
+        for (const c of h.bold)
+            c.set({translation_x: Math.round(ox + c._hsx2Dir[0] * h.d), translation_y: Math.round(oy + c._hsx2Dir[1] * h.d)});
+    }
+
+    // Always 24h, whatever clock-format says; seconds when GNOME shows them
     _formatClock(clock) {
-        const raw = clock._wallClock.clock.trim();
-        // "14:24", "2∶24 PM" (GNOME uses U+2236 in 12h mode), optional seconds
-        const m = raw.match(/^(\d{1,2})\s*[:∶]\s*(\d{2})(?:\s*[:∶]\s*(\d{2}))?\s*(.*)$/u);
-        if (m) {
-            clock._time.clutter_text.set_markup(`${m[1]}${COLON}${m[2]}${m[3] ? COLON + m[3] : ''}`);
-            spaced(clock._hsx2.ap, m[4], clock._hsx2.apSpacing);
-            clock._hsx2.ap.visible = !!m[4];
-        } else {
-            clock._time.text = raw;
-            clock._hsx2.ap.visible = false;
-        }
+        // "14:24:05", "2∶24∶05 PM" (GNOME uses U+2236 in 12h mode)
+        const seconds = /\d\s*[:∶]\s*\d{2}\s*[:∶]\s*\d{2}/u.test(clock._wallClock.clock);
+        const now = GLib.DateTime.new_now_local();
+        const parts = ['%H', '%M', ...seconds ? ['%S'] : []].map(f => now.format(f));
+        clock._time.clutter_text.set_markup(parts.join(COLON));
         const date = formatDateWithCFormatString(new Date(), '%A · %-d %B');
         spaced(clock._date, date.toLocaleUpperCase(), clock._hsx2.dateSpacing);
     }
@@ -429,7 +448,9 @@ class LockScreenStyle {
         const h = clock._hsx2;
         if (h) {
             clock._wallClock.disconnect(h.id);
+            clock._time.disconnect(h.allocId);
             h.row.remove_child(clock._time);
+            clock._time.set({x_align: h.align.x, y_align: h.align.y});
             clock.insert_child_at_index(clock._time, 0);
             h.row.destroy();
             delete clock._hsx2;
