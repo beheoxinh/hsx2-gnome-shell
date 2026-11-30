@@ -16,6 +16,7 @@ const BLUEZ_ROOT = '/'
 const DBUS_OM_IFACE = 'org.freedesktop.DBus.ObjectManager'
 const DEVICE_IFACE = 'org.bluez.Device1'
 const BATTERY_IFACE = 'org.bluez.Battery1'
+const ADAPTER_IFACE = 'org.bluez.Adapter1'
 const CALL_TIMEOUT = 5000
 // Updates are driven by bluez signals; the poll is only a safety net for a
 // missed signal (bluez restart, adapter reset).
@@ -58,9 +59,11 @@ function _isRelevantSignal(signal, params) {
     if (signal !== 'PropertiesChanged') return false
     const iface = params.get_child_value(0).unpack()
     if (iface === BATTERY_IFACE) return true
-    if (iface !== DEVICE_IFACE) return false
+    if (iface !== DEVICE_IFACE && iface !== ADAPTER_IFACE) return false
     const changed = params.get_child_value(1).deep_unpack()
     const invalidated = params.get_child_value(2).deep_unpack()
+    if (iface === ADAPTER_IFACE)
+      return 'Powered' in changed || invalidated.includes('Powered')
     return DEVICE_KEYS.some(k => k in changed || invalidated.includes(k))
   } catch (_e) {
     return true
@@ -90,6 +93,8 @@ export const BluetoothStatus = GObject.registerClass(
       this.add_style_class_name('panel-button')
 
       this._devices = []
+      // false when the adapter is off/absent or bluez is unreachable
+      this._btPowered = true
       this._omProxy = null
       this._timerId = 0
       this._rollerIndex = 0
@@ -120,7 +125,7 @@ export const BluetoothStatus = GObject.registerClass(
         })
         this._btIndicator.add_child(this._btIconLabel)
 
-        this._btCountLabel = new St.Label({ text: '', y_align: Clutter.ActorAlign.CENTER })
+        this._btCountLabel = new St.Label({ text: '0', y_align: Clutter.ActorAlign.CENTER })
         this._btIndicator.add_child(this._btCountLabel)
 
         this._row = new St.BoxLayout({
@@ -128,6 +133,9 @@ export const BluetoothStatus = GObject.registerClass(
           y_expand: true,
           y_align: Clutter.ActorAlign.CENTER,
           style: `width: ${PANEL_WIDTH}px; spacing: 8px;`,
+          // Fixed width only while a device is shown; with none the widget
+          // collapses to the icon + "0" (see _applyDisplay).
+          visible: false,
         })
         this._myBox.add_child(this._row)
 
@@ -242,6 +250,9 @@ export const BluetoothStatus = GObject.registerClass(
               this._omProxy = Gio.DBusProxy.new_for_bus_finish(res)
             } catch (e) {
               logError(e, `${TAG} connect failed`)
+              this._btPowered = false
+              this._devices = []
+              this._updateUI()
               return
             }
             // One subscription for every bluez signal (InterfacesAdded/
@@ -392,8 +403,11 @@ export const BluetoothStatus = GObject.registerClass(
       if (!objects || typeof objects !== 'object') return
 
       let devices = []
+      let powered = false
       for (let [objPath, interfaces] of Object.entries(objects)) {
         try {
+          const adapter = interfaces[ADAPTER_IFACE]
+          if (adapter && gv(adapter.Powered) === true) powered = true
           let dev = interfaces[DEVICE_IFACE]
           if (!dev) continue
           if (gv(dev.Connected) !== true) continue
@@ -411,7 +425,8 @@ export const BluetoothStatus = GObject.registerClass(
         }
       }
 
-      this._devices = devices
+      this._btPowered = powered
+      this._devices = powered ? devices : []
       this._updateUI()
     }
 
@@ -432,7 +447,16 @@ export const BluetoothStatus = GObject.registerClass(
     }
 
     _setStaticPadding() {
-      this._btCountLabel.set_style('font-size: 11px; font-weight: 700; color: #8ab4f8;')
+      this._applyPowerStyle()
+    }
+
+    // Bluetooth off/unavailable: icon and count turn dim grey.
+    _applyPowerStyle() {
+      const on = this._btPowered
+      this._btCountLabel.set_style(
+        `font-size: 11px; font-weight: 700; color: ${on ? '#8ab4f8' : '#8f8f8f'};`)
+      this._btIconLabel.set_style(on ? '' : 'color: #8f8f8f;')
+      this._btIndicator.opacity = on ? 255 : 110
     }
 
     _setDisplay(d) {
@@ -440,9 +464,11 @@ export const BluetoothStatus = GObject.registerClass(
       this._currentDevice = d
       const n = this._getVisibleDevices().length
       this._btCountLabel.set_text(`${n}`)
-      this._btCountLabel.visible = n > 0
+      this._applyPowerStyle()
       if (!d) {
-        this._animateSwap(() => this._applyDisplay(null))
+        // nothing shown before either: skip the fade, just collapse
+        if (prev) this._animateSwap(() => this._applyDisplay(null))
+        else this._applyDisplay(null)
         return
       }
       const changed = !prev || prev.objPath !== d.objPath
@@ -480,6 +506,7 @@ export const BluetoothStatus = GObject.registerClass(
 
     _applyDisplay(d) {
       if (!d) {
+        this._row.hide()
         this._iconLabel.hide()
         this._nameLabel.set_text('')
         this._battLabel.hide()
@@ -487,6 +514,7 @@ export const BluetoothStatus = GObject.registerClass(
         this._battDot.hide()
         return
       }
+      this._row.show()
       this._iconLabel.set_icon_name(d.iconName)
       this._iconLabel.show()
       this._nameLabel.set_text(d.name)
@@ -593,7 +621,9 @@ export const BluetoothStatus = GObject.registerClass(
       this._deviceSection.removeAll()
       if (this._devices.length === 0) {
         this._deviceSection.addMenuItem(
-          new PopupMenu.PopupMenuItem('No connected devices', { reactive: false }),
+          new PopupMenu.PopupMenuItem(
+            this._btPowered ? 'No connected devices' : 'Bluetooth is off',
+            { reactive: false }),
         )
         return
       }
