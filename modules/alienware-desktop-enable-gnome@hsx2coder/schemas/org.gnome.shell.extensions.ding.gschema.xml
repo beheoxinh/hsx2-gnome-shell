@@ -195,5 +195,24 @@
         <summary>Git status emblems</summary>
         <description>Shows git status emblems on files and folders in Nautilus (Nautilus only; the desktop has no emblems).</description>
     </key>
+    <key type="b" name="apps-menu-edit-desktop">
+        <default>true</default>
+        <summary>Edit Desktop entry in the app menu</summary>
+        <description>Adds "Edit Desktop" to the right-click menu of apps in the app grid, the dash and the taskbar. It opens an editor for the app's .desktop file.</description>
+    </key>
+    <key type="b" name="apps-menu-app-property">
+        <default>true</default>
+        <summary>App Property entry in the app menu</summary>
+        <description>Adds "App Property" (app ID, WM_CLASS, .desktop file, command, install location) to the right-click menu of apps in the app grid, the dash and the taskbar. Menus that already have their own App Property item (dash-to-panel, running apps) keep only theirs.</description>
+    </key>
+    <key type="s" name="apps-menu-editor">
+        <choices>
+            <choice value="builtin"/>
+            <choice value="text-editor"/>
+        </choices>
+        <default>'builtin'</default>
+        <summary>Editor opened by "Edit Desktop"</summary>
+        <description>"builtin" opens the suite's launcher editor. "text-editor" opens the .desktop file in the default text editor; system launchers are first copied to ~/.local/share/applications so the editor can save them.</description>
+    </key>
     </schema>
 </schemalist>

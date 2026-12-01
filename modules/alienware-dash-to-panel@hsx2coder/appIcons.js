@@ -38,10 +38,10 @@ import * as Main from 'resource:///org/gnome/shell/ui/main.js'
 import * as PopupMenu from 'resource:///org/gnome/shell/ui/popupMenu.js'
 import * as Util from 'resource:///org/gnome/shell/misc/util.js'
 import * as BoxPointer from 'resource:///org/gnome/shell/ui/boxpointer.js'
-import * as ModalDialog from 'resource:///org/gnome/shell/ui/modalDialog.js'
 import { EventEmitter } from 'resource:///org/gnome/shell/misc/signals.js'
 
 import { Hold } from './intellihide.js'
+import { showAppProperty } from '../alienware-desktop-enable-gnome@hsx2coder/appsModify/appProperty.js'
 import * as Utils from './utils.js'
 import * as Taskbar from './taskbar.js'
 import {
@@ -1932,7 +1932,8 @@ export class TaskbarSecondaryMenu extends AppMenu.AppMenu {
       )
 
     if (source.app.state === Shell.AppState.RUNNING) {
-      this.addAction(_('App Property'), () => this._showAppProperty(source))
+      // appsMenuEntry.js checks this to not add a second "App Property".
+      this._appPropertyItem = this.addAction(_('App Property'), () => this._showAppProperty(source))
       this.addAction(_('Hide on panel'), () => this._hideApp(source.app))
     }
 
@@ -1972,209 +1973,13 @@ export class TaskbarSecondaryMenu extends AppMenu.AppMenu {
     }
   }
 
+  // Shared with the app grid menu (Apps Modify), so "Edit" opens the same
+  // .desktop editor everywhere instead of whatever xdg-open picks.
   _showAppProperty(source) {
     try {
-      let app = source.app
-      let appInfo = app.get_app_info()
-      let appId = app.get_id() || 'N/A'
-
-      // --- Gather info ---
-      let wmClass = 'N/A'
-      let wmClassInstance = 'N/A'
-      let windows = app.get_windows()
-      if (windows.length > 0) {
-        wmClass = windows[0].get_wm_class() || 'N/A'
-        wmClassInstance = windows[0].get_wm_class_instance() || 'N/A'
-      }
-
-      let desktopFile = 'N/A'
-      let execPath = 'N/A'
-      let installLocation = 'N/A'
-      let version = 'N/A'
-      let appName = app.get_name() || 'N/A'
-      let appDescription = ''
-
-      if (appInfo) {
-        let fname = appInfo.get_filename()
-        if (fname) desktopFile = fname
-        let exec = appInfo.get_commandline()
-        if (exec) execPath = exec
-        appDescription = appInfo.get_description() || ''
-      }
-
-      if (execPath !== 'N/A') {
-        let binary = execPath.split(' ')[0]
-        if (binary.startsWith('/snap/'))
-          installLocation = 'Snap: ' + binary.split('/').slice(0, 3).join('/')
-        else if (binary.startsWith('/var/lib/flatpak/') || binary.includes('flatpak'))
-          installLocation = 'Flatpak'
-        else if (binary.startsWith('/usr/'))
-          installLocation = '/usr (System)'
-        else if (binary.startsWith('/opt/'))
-          installLocation = binary.split('/').slice(0, 3).join('/')
-        else
-          installLocation = GLib.path_get_dirname(binary)
-      }
-
-      if (appInfo) {
-        try {
-          let v = appInfo.get_string('X-AppStream-Version') || appInfo.get_string('Version')
-          if (v) version = v
-        } catch (e) {console.warn('[dash-to-panel] _showAppProperty: ' + ((e && e.message) ? e.message : e)) }
-      }
-
-      let installSize = 'N/A'
-      if (execPath !== 'N/A') {
-        try {
-          let file = Gio.File.new_for_path(execPath.split(' ')[0])
-          let info = file.query_info('standard::size', Gio.FileQueryInfoFlags.NONE, null)
-          let bytes = info.get_size()
-          if (bytes > 1073741824) installSize = (bytes / 1073741824).toFixed(1) + ' GB'
-          else if (bytes > 1048576) installSize = (bytes / 1048576).toFixed(1) + ' MB'
-          else if (bytes > 1024) installSize = (bytes / 1024).toFixed(1) + ' KB'
-          else if (bytes > 0) installSize = bytes + ' B'
-          if (installSize !== 'N/A') installSize += ' (binary)'
-        } catch (e) {console.warn('[dash-to-panel] _showAppProperty: ' + ((e && e.message) ? e.message : e)) }
-      }
-
-      let pids = app.get_pids()
-      let pidStr = pids && pids.length > 0 ? pids.join(', ') : 'N/A'
-
-      // --- Build ModalDialog ---
-      let dialog = new ModalDialog.ModalDialog({ destroyOnClose: true })
-
-      // Title row with icon
-      let titleBox = new St.BoxLayout({ vertical: false, style: 'spacing: 12px; margin-bottom: 8px;' })
-      let iconTexture = app.create_icon_texture(48)
-      if (iconTexture) titleBox.add_child(iconTexture)
-
-      let titleVBox = new St.BoxLayout({ vertical: true, y_align: Clutter.ActorAlign.CENTER })
-      titleVBox.add_child(new St.Label({
-        text: appName,
-        style: 'font-size: 17px; font-weight: bold;',
-      }))
-      if (appDescription) {
-        let descLabel = new St.Label({ text: appDescription, style: 'font-size: 11px; color: #aaa;' })
-        descLabel.clutter_text.line_wrap = true
-        titleVBox.add_child(descLabel)
-      }
-      titleBox.add_child(titleVBox)
-      dialog.contentLayout.add_child(titleBox)
-
-      // Separator
-      dialog.contentLayout.add_child(new St.Widget({
-        style: 'background-color: rgba(255,255,255,0.12); min-height: 1px; margin: 8px 0;',
-        x_expand: true,
-      }))
-
-      // Info grid
-      let grid = new St.BoxLayout({ vertical: true, style: 'spacing: 4px;', x_expand: true })
-
-      let _addRow = (label, value, extra) => {
-        let row = new St.BoxLayout({ vertical: false, style: 'spacing: 8px;', x_expand: true, reactive: true })
-
-        // Copy button using system icon
-        let cpBtn = new St.Button({
-          reactive: true,
-          y_align: Clutter.ActorAlign.CENTER,
-          style: 'padding: 2px 4px; background: none; border: none;',
-        })
-        cpBtn.set_child(new St.Icon({ icon_name: 'edit-copy-symbolic', icon_size: 14, style: 'color: #888;' }))
-        cpBtn.connect('clicked', () => {
-          St.Clipboard.get_default().set_text(St.ClipboardType.CLIPBOARD, value)
-          cpBtn.get_child().style = 'color: #6f8;'
-          GLib.timeout_add(GLib.PRIORITY_DEFAULT, 800, () => {
-            try { cpBtn.get_child().style = 'color: #888;' } catch (e) {console.warn('[dash-to-panel] _showAppProperty: ' + ((e && e.message) ? e.message : e)) }
-            return GLib.SOURCE_REMOVE
-          })
-          return Clutter.EVENT_STOP
-        })
-        row.add_child(cpBtn)
-
-        row.add_child(new St.Label({
-          text: label,
-          style: 'font-size: 12px; color: #999; min-width: 125px;',
-          y_align: Clutter.ActorAlign.CENTER,
-        }))
-
-        let valLabel = new St.Label({
-          text: value,
-          style: 'font-size: 12px;',
-          x_expand: true,
-          y_align: Clutter.ActorAlign.CENTER,
-        })
-        valLabel.clutter_text.line_wrap = true
-        row.add_child(valLabel)
-
-        if (extra) row.add_child(extra)
-
-        grid.add_child(row)
-      }
-
-      _addRow('App ID', appId)
-      _addRow('WM_CLASS', wmClass)
-      _addRow('WM_CLASS Instance', wmClassInstance)
-
-      // Desktop File row with Edit button
-      let editBtn = new St.Button({
-        label: _('Edit'),
-        reactive: true,
-        y_align: Clutter.ActorAlign.CENTER,
-        style: 'font-size: 11px; color: #8af; padding: 2px 10px; background-color: rgba(136,170,255,0.15); border-radius: 0;',
-      })
-      editBtn.connect('clicked', () => {
-        if (desktopFile !== 'N/A') {
-          try { GLib.spawn_command_line_async('xdg-open ' + GLib.shell_quote(desktopFile)) }
-          catch (e) {
-            try { GLib.spawn_command_line_async('gedit ' + GLib.shell_quote(desktopFile)) }
-            catch (e2) { console.log('App Property: no editor for ' + desktopFile) }
-          }
-        }
-        return Clutter.EVENT_STOP
-      })
-      _addRow('Desktop File', desktopFile, editBtn)
-
-      _addRow('Exec', execPath)
-      _addRow('Install Location', installLocation)
-      _addRow('Binary Size', installSize)
-      _addRow('Version', version)
-      _addRow('PID(s)', pidStr)
-      _addRow('Windows', '' + windows.length)
-
-      dialog.contentLayout.add_child(grid)
-
-      // Buttons
-      dialog.setButtons([
-        {
-          label: _('Copy All'),
-          action: () => {
-            let clipText = [
-              'App: ' + appName,
-              'App ID: ' + appId,
-              'WM_CLASS: ' + wmClass,
-              'WM_CLASS Instance: ' + wmClassInstance,
-              'Desktop File: ' + desktopFile,
-              'Exec: ' + execPath,
-              'Install Location: ' + installLocation,
-              'Binary Size: ' + installSize,
-              'Version: ' + version,
-              'PID(s): ' + pidStr,
-              'Windows: ' + windows.length,
-            ].join('\n')
-            St.Clipboard.get_default().set_text(St.ClipboardType.CLIPBOARD, clipText)
-          },
-        },
-        {
-          label: _('Close'),
-          action: () => { dialog.close() },
-          key: Clutter.KEY_Escape,
-          default: true,
-        },
-      ])
-
-      dialog.open()
+      showAppProperty(source.app)
     } catch (e) {
-      logError(e, 'DTP appIcons:_showAppProperty');
+      logError(e, 'DTP appIcons:_showAppProperty')
     }
   }
 

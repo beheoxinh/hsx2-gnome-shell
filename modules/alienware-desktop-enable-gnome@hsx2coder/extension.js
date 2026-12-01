@@ -30,6 +30,7 @@ import * as EmulateX11 from './emulateX11WindowType.js';
 import * as VisibleArea from './visibleArea.js';
 import * as GnomeShellOverride from './gnomeShellOverride.js';
 import * as NautilusSync from './nautilusSync.js';
+import {AppsMenuEntry} from './appsMenuEntry.js';
 
 const Clipboard = St.Clipboard.get_default();
 const CLIPBOARD_TYPE = St.ClipboardType.CLIPBOARD;
@@ -101,6 +102,9 @@ export default class DING extends Extension {
             this.DesktopIconsUsableArea = new VisibleArea.VisibleArea();
             this.data.visibleArea = this.DesktopIconsUsableArea;
         }
+        if (!this.data.appsMenuEntry)
+            this.data.appsMenuEntry = new AppsMenuEntry(this.getSettings());
+        this.data.appsMenuEntry.enable();
         // If the desktop is still starting up, we wait until it is ready
         if (Main.layoutManager._startingUp) {
             this.data.startupPreparedId = Main.layoutManager.connect('startup-complete', () => this.innerEnable());
@@ -117,6 +121,7 @@ export default class DING extends Extension {
         this.data.GnomeShellOverride.disable();
         this.data.x11Manager.disable();
         this.data.visibleArea.disable();
+        this.data.appsMenuEntry?.disable();
 
         if (this.data.doCopyId) {
             this.data.doCopy.disconnect(this.data.doCopyId);

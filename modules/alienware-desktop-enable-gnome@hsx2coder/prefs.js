@@ -5,6 +5,7 @@ import GLib from 'gi://GLib';
 import Gtk from 'gi://Gtk';
 import {SplitPreferencesView} from '../../lib/ui/splitPrefsView.js';
 import * as NautilusSync from './nautilusSync.js';
+import {AppsModifyPage} from './appsModify/prefsPage.js';
 
 // Desktop Icons NG preferences — standalone class, does NOT extend ExtensionPreferences.
 // Suite constructs us with subMetadata; schema ID ding ≠ UUID, so we build settings manually.
@@ -89,6 +90,7 @@ class Settings {
             {title: 'Context Menu', iconName: 'ding-context-menu-symbolic',  groups: [s.behaviour]},
             {title: 'Transfers',    iconName: 'ding-transfers-symbolic',     groups: [s.transfers]},
             {title: 'Nautilus Context', iconName: 'ding-nautilus-context-symbolic', groups: [s.nautilusGroup, s.entriesGroup]},
+            {title: 'Apps Modify', iconName: 'view-app-grid-symbolic', groups: s.appsModify.groups},
         ];
     }
 
@@ -151,6 +153,9 @@ class Settings {
         // ── Nautilus Context ──
         this.#buildNautilusContext();
 
+        // ── Apps Modify ──
+        this.appsModify = new AppsModifyPage(this.schema);
+
         // ── Bind (bools + strings) ──
         this.schema.bind('show-home', this.showHome, 'active', Gio.SettingsBindFlags.DEFAULT);
         this.schema.bind('show-trash', this.showTrash, 'active', Gio.SettingsBindFlags.DEFAULT);
@@ -195,6 +200,7 @@ class Settings {
         for (const id of this._handlerIds)
             this.schema.disconnect(id);
         this._handlerIds = [];
+        this.appsModify?.destroy();
     }
 
     // ── Nautilus Context tab ──
