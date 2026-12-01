@@ -56,6 +56,48 @@ import {
   WorkspacesView,
 } from 'resource:///org/gnome/shell/ui/workspacesView.js'
 
+// vfunc overrides go through Gi.hook_up_vfunc, and GJS keeps every function
+// it ever hooked up for the life of the shell, restore or not. A function
+// created inside enable() therefore pinned that enable's whole scope (this
+// PanelManager, its panels, taskbars, settings...) once per enable, i.e. per
+// lock/unlock cycle. The overrides are created once here instead and reach
+// the live instance through this pointer, cleared on disable.
+let activePanelManager = null
+
+function boxPointerPreferredHeight(forWidth) {
+  let alloc = { min_size: 0, natural_size: 0 }
+
+  ;[alloc.min_size, alloc.natural_size] =
+    this.vfunc_get_preferred_height(forWidth)
+
+  // the hook outlives disable only until the injection manager restores the
+  // original; never reach a disabled manager meanwhile
+  if (!activePanelManager) return [alloc.min_size, alloc.natural_size]
+  return activePanelManager._getBoxPointerPreferredHeight(this, alloc)
+}
+
+// one override per original, so the same function is hooked again each cycle
+const workspaceDotWidthOverrides = new WeakMap()
+
+function workspaceDotPreferredWidth(get_preferred_width) {
+  if (typeof get_preferred_width !== 'function')
+    return function (forHeight) {
+      return Utils.getBoxLayoutVertical(this.get_parent())
+        ? [0, forHeight]
+        : [0, 0]
+    }
+  let override = workspaceDotWidthOverrides.get(get_preferred_width)
+  if (!override) {
+    override = function (forHeight) {
+      return Utils.getBoxLayoutVertical(this.get_parent())
+        ? [0, forHeight]
+        : get_preferred_width.call(this, forHeight)
+    }
+    workspaceDotWidthOverrides.set(get_preferred_width, override)
+  }
+  return override
+}
+
 export const PanelManager = class {
   constructor() {
     this.overview = new Overview.Overview(this)
@@ -193,19 +235,11 @@ export const PanelManager = class {
         Main.overview._overview._controls._workspacesDisplay,
       )
 
-    let panelManager = this
+    activePanelManager = this
     this._injectionManager.overrideMethod(
       BoxPointer.BoxPointer.prototype,
       'vfunc_get_preferred_height',
-      () =>
-        function (forWidth) {
-          let alloc = { min_size: 0, natural_size: 0 }
-
-          ;[alloc.min_size, alloc.natural_size] =
-            this.vfunc_get_preferred_height(forWidth)
-
-          return panelManager._getBoxPointerPreferredHeight(this, alloc)
-        },
+      () => boxPointerPreferredHeight,
     )
 
     let activitiesChild = Main.panel.statusArea.activities.get_first_child()
@@ -217,12 +251,7 @@ export const PanelManager = class {
           activitiesChild.get_first_child(),
         ),
         'vfunc_get_preferred_width',
-        (get_preferred_width) =>
-          function (forHeight) {
-            return Utils.getBoxLayoutVertical(this.get_parent())
-              ? [0, forHeight]
-              : get_preferred_width.call(this, forHeight)
-          },
+        workspaceDotPreferredWidth,
       )
     }
 
@@ -425,6 +454,7 @@ export const PanelManager = class {
     this._disabled = true
 
     this._injectionManager.clear()
+    if (activePanelManager === this) activePanelManager = null
 
     this._setKeyBindings(false)
 

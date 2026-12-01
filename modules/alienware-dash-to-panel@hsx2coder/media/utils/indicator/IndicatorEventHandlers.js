@@ -185,13 +185,12 @@ export class IndicatorEventHandlers {
         if (Main.sessionMode.isLocked ||
             Main.sessionMode.currentMode === "unlock-dialog") {
           this._indicator._manager?.pauseOperations();
+          // an unlock's resume still pending would undo the pause while locked
+          this._cancelSessionOperations();
           return;
         }
 
-        if (this._pauseOperationsTimeout) {
-          GLib.source_remove(this._pauseOperationsTimeout);
-          this._pauseOperationsTimeout = null;
-        }
+        this._cancelSessionOperations();
 
         this._pauseOperationsTimeout = this._indicator._state.scheduleOperation(
           () => {
@@ -203,29 +202,24 @@ export class IndicatorEventHandlers {
           100,
         );
 
-        if (this._resumeOperationsTimeout) {
-          GLib.source_remove(this._resumeOperationsTimeout);
-          this._resumeOperationsTimeout = null;
-        }
-
         this._resumeOperationsTimeout =
           this._indicator._state.scheduleOperation(() => {
+            this._resumeOperationsTimeout = null;
+            // This is the only place that ends a session change: clear the
+            // flags even when the manager is still initializing, or every
+            // later update stays gated off.
+            this._indicator._state._sessionChanging = false;
+            this._indicator._state._preventLogout = false;
             if (
               !this._indicator._state._managerInitialized ||
               this._indicator._state._isInitializing
-            ) {
-              this._resumeOperationsTimeout = null;
+            )
               return;
-            }
 
             if (this._indicator._manager) {
               this._indicator._manager.resumeOperations();
             }
             this._indicator._uiUpdater.updateVisibility();
-
-            this._indicator._state._sessionChanging = false;
-            this._indicator._state._preventLogout = false;
-            this._resumeOperationsTimeout = null;
           }, 1000);
       },
       this,
@@ -607,15 +601,16 @@ export class IndicatorEventHandlers {
     Main.sessionMode?.disconnectObject(this);
 
     this.removeWindowMonitoring();
+    this._cancelSessionOperations();
+  }
 
-    if (this._pauseOperationsTimeout) {
-      GLib.source_remove(this._pauseOperationsTimeout);
-      this._pauseOperationsTimeout = null;
-    }
-
-    if (this._resumeOperationsTimeout) {
-      GLib.source_remove(this._resumeOperationsTimeout);
-      this._resumeOperationsTimeout = null;
-    }
+  // Through the state's tracking so IndicatorState.destroy() cannot remove
+  // the same source a second time.
+  _cancelSessionOperations() {
+    const state = this._indicator._state;
+    state?.cancelOperation(this._pauseOperationsTimeout);
+    state?.cancelOperation(this._resumeOperationsTimeout);
+    this._pauseOperationsTimeout = null;
+    this._resumeOperationsTimeout = null;
   }
 }

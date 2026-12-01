@@ -45,6 +45,51 @@ const LABEL_MARGIN = 60
 const T1 = 'swipeEndTimeout'
 const T2 = 'numberOverlayTimeout'
 
+// GJS keeps every function ever hooked up as a vfunc for the life of the
+// shell (see panelManager.js): an override built in _adaptAlloc() captured
+// `this` and pinned the whole Overview (and through it the panels) once per
+// enable. Built once here; the live Overview is reached through this pointer.
+let activeOverview = null
+const overviewAllocOverrides = new WeakMap()
+
+function overviewControlsAllocate(originalAllocate) {
+  let override = overviewAllocOverrides.get(originalAllocate)
+  if (override) return override
+
+  override = function (box) {
+    let focusedPanel =
+      activeOverview?._panel?.panelManager?.focusedMonitorPanel
+
+    if (focusedPanel) {
+      let position = focusedPanel.geom.position
+      let isBottom = position == St.Side.BOTTOM
+
+      if (focusedPanel.intellihide?.enabled) {
+        // Panel intellihide is enabled (struts aren't taken into account on overview allocation),
+        // dynamically modify the overview box to follow the reveal/hide animation
+        let { transitioning, finalState, progress } =
+          this._stateAdjustment.getStateTransitionParams()
+        let size =
+          focusedPanel.geom[focusedPanel.geom.vertical ? 'w' : 'h'] *
+          (transitioning ? Math.abs((finalState != 0 ? 0 : 1) - progress) : 1)
+
+        if (isBottom || position == St.Side.RIGHT)
+          box[focusedPanel.fixedCoord.c2] -= size
+        else box[focusedPanel.fixedCoord.c1] += size
+      } else if (isBottom)
+        // The default overview allocation takes into account external
+        // struts, everywhere but the bottom where the dash is usually fixed anyway.
+        // If there is a bottom panel under the dash location, give it some space here
+        box.y2 -= focusedPanel.geom.outerSize
+    }
+
+    originalAllocate.call(this, box)
+  }
+  if (typeof originalAllocate === 'function')
+    overviewAllocOverrides.set(originalAllocate, override)
+  return override
+}
+
 export const Overview = class {
   constructor(panelManager) {
     this._injectionManager = new InjectionManager()
@@ -76,10 +121,27 @@ export const Overview = class {
   }
 
   disable() {
+    // Disabled in the middle of a Super+<n> preview cycle (screen locked while
+    // the key was held): the stage captured-event handler and the icon's
+    // key-focus-out handler (which grabs the key focus back) would outlive
+    // the module. Only disconnect: the icon and its preview menu may already
+    // be on their way out, so do not drive them like _endHotkeyPreviewCycle.
+    const cycle = this._hotkeyPreviewCycleInfo
+    this._hotkeyPreviewCycleInfo = 0
+    if (cycle) {
+      try {
+        global.stage.disconnect(cycle.capturedEventId)
+      } catch (e) {}
+      try {
+        cycle.appIcon.disconnect(cycle.keyFocusOutId)
+      } catch (e) {}
+    }
+
     this._signalsHandler.destroy()
     this._injectionsHandler.destroy()
     this._timeoutsHandler.destroy()
     this._injectionManager.clear()
+    if (activeOverview === this) activeOverview = null
 
     this.toggleDash(true)
 
@@ -105,39 +167,11 @@ export const Overview = class {
   _adaptAlloc() {
     let overviewControls = Main.overview._overview._controls
 
+    activeOverview = this
     this._injectionManager.overrideMethod(
       Object.getPrototypeOf(overviewControls),
       'vfunc_allocate',
-      (originalAllocate) => (box) => {
-        let focusedPanel = this._panel.panelManager.focusedMonitorPanel
-
-        if (focusedPanel) {
-          let position = focusedPanel.geom.position
-          let isBottom = position == St.Side.BOTTOM
-
-          if (focusedPanel.intellihide?.enabled) {
-            // Panel intellihide is enabled (struts aren't taken into account on overview allocation),
-            // dynamically modify the overview box to follow the reveal/hide animation
-            let { transitioning, finalState, progress } =
-              overviewControls._stateAdjustment.getStateTransitionParams()
-            let size =
-              focusedPanel.geom[focusedPanel.geom.vertical ? 'w' : 'h'] *
-              (transitioning
-                ? Math.abs((finalState != 0 ? 0 : 1) - progress)
-                : 1)
-
-            if (isBottom || position == St.Side.RIGHT)
-              box[focusedPanel.fixedCoord.c2] -= size
-            else box[focusedPanel.fixedCoord.c1] += size
-          } else if (isBottom)
-            // The default overview allocation takes into account external
-            // struts, everywhere but the bottom where the dash is usually fixed anyway.
-            // If there is a bottom panel under the dash location, give it some space here
-            box.y2 -= focusedPanel.geom.outerSize
-        }
-
-        originalAllocate.call(overviewControls, box)
-      },
+      overviewControlsAllocate,
     )
   }
 

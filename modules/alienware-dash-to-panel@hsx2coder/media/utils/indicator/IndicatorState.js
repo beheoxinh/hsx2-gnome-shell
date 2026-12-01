@@ -128,18 +128,31 @@ export class IndicatorState {
   scheduleOperation(fn, delay = 0) {
     const id = GLib.timeout_add(GLib.PRIORITY_DEFAULT_IDLE, delay, () => {
       this._pendingOperations.delete(id);
-      if (
-        !this._isDestroyed &&
-        !this._sessionChanging &&
-        !this._preventLogout
-      ) {
-        this.safeExecute(fn);
+      // Only destruction cancels a scheduled operation. The session-change
+      // flags must not: the only callers are the session 'updated' pause and
+      // resume steps, which run *while* _sessionChanging is set and are the
+      // ones that clear it. Gating on it skipped both callbacks, so the
+      // indicator stayed paused for good and the callers kept stale source
+      // ids that were removed a second time on teardown. safeExecute() gates
+      // on the same flags, so call fn directly.
+      if (!this._isDestroyed) {
+        try {
+          fn();
+        } catch (e) {
+          console.warn(`[dash-to-panel] scheduled operation failed: ${e?.message ?? e}`);
+        }
       }
       return GLib.SOURCE_REMOVE;
     });
 
     this._pendingOperations.add(id);
     return id;
+  }
+
+  /** Cancel a scheduleOperation() source; it is removed exactly once. */
+  cancelOperation(id) {
+    if (!id || !this._pendingOperations.delete(id)) return;
+    GLib.source_remove(id);
   }
 
   destroy() {

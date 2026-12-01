@@ -60,6 +60,81 @@ function _watchDestroy(actor) {
     } catch (_) {}
 }
 
+// Upstream leak (gnome-shell panel.js _onMenuSet): the panel ties each
+// indicator menu to itself with menu.connectObject(..., panel). PopupMenu is
+// not a signalTracker "destroyable type", so destroying the indicator (and its
+// menu) never untracks it: the panel's 'destroy' handler keeps the tracker,
+// the menu, the indicator and everything they reference alive for the whole
+// session. Every widget rebuild (each lock/unlock cycle tears the modules
+// down) leaked a full set of indicators. Untrack the menu ourselves when the
+// indicator goes away or swaps its menu.
+let addToPanelBoxPatch = null;
+
+function _untrackMenu(panel, menu) {
+    try {
+        menu?.disconnectObject?.(panel);
+    } catch (_) {}
+}
+
+function _installMenuUntrack() {
+    const panel = Main.panel;
+    if (addToPanelBoxPatch || typeof panel?._addToPanelBox !== 'function')
+        return;
+    const hadOwn = Object.prototype.hasOwnProperty.call(panel, '_addToPanelBox');
+    const orig = panel._addToPanelBox;
+    const patch = {active: true, hadOwn, orig, fn: null};
+    patch.fn = function (role, indicator, ...rest) {
+        const ret = orig.call(this, role, indicator, ...rest);
+        // `this` is the panel that tracked the menu (dash-to-panel's own
+        // panels call this method on themselves too)
+        if (!patch.active || !(indicator instanceof PanelMenu.Button))
+            return ret;
+        // an indicator moved between panels is tracked by whichever panel
+        // saw its menu first; untrack from every panel it was added to
+        const hosts = indicator._hsx2MenuHosts;
+        if (hosts) {
+            hosts.add(this);
+            return ret;
+        }
+        const set = new Set([this]);
+        let menu = indicator.menu;
+        indicator._hsx2MenuHosts = set;
+        try {
+            indicator.connect('menu-set', () => {
+                if (menu !== indicator.menu)
+                    set.forEach(p => _untrackMenu(p, menu));
+                menu = indicator.menu;
+            });
+            indicator.connect('destroy', () => {
+                set.forEach(p => _untrackMenu(p, indicator.menu ?? menu));
+                set.clear();
+                menu = null;
+            });
+        } catch (e) {
+            logError(e, '[alienware-topbar] menu untrack hook failed');
+        }
+        return ret;
+    };
+    panel._addToPanelBox = patch.fn;
+    addToPanelBoxPatch = patch;
+}
+
+function _uninstallMenuUntrack() {
+    const patch = addToPanelBoxPatch;
+    addToPanelBoxPatch = null;
+    if (!patch)
+        return;
+    // Hooks already on live indicators stay: they only untrack on destroy.
+    patch.active = false;
+    const panel = Main.panel;
+    if (!panel || panel._addToPanelBox !== patch.fn)
+        return; // someone wrapped us; the inactive wrapper is a pass-through
+    if (patch.hadOwn)
+        panel._addToPanelBox = patch.orig;
+    else
+        delete panel._addToPanelBox;
+}
+
 class PanelHostImpl {
     #api = null;
     #listeners = new Set();
@@ -89,6 +164,12 @@ class PanelHostImpl {
     enable(shellVersion) {
         if (this.#api)
             return;
+
+        try {
+            _installMenuUntrack();
+        } catch (e) {
+            logError(e, '[alienware-topbar] menu untrack install failed');
+        }
 
         this.#api = new PanelApi({
             'Main': Main,
@@ -126,6 +207,11 @@ class PanelHostImpl {
         this.#owned.clear();
         this.#api?.close();
         this.#api = null;
+        try {
+            _uninstallMenuUntrack();
+        } catch (e) {
+            logError(e, '[alienware-topbar] menu untrack uninstall failed');
+        }
         this.#emit();
     }
 

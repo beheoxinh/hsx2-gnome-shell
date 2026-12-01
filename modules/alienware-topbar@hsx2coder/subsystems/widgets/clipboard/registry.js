@@ -218,7 +218,10 @@ export class Registry {
 
         }
         catch (e) {
-            console.error(e);
+            // nothing cached yet (fresh profile, or the folder was cleaned):
+            // there is nothing to clear
+            if (!e?.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.NOT_FOUND))
+                console.error(e);
         }
     }
 }

@@ -258,7 +258,14 @@ export const MediaIndicator = GObject.registerClass(
           state.safeExecute(() => fn(name, position));
         };
 
+        // PopupMenu is a plain JS object, so it stays readable after the
+        // indicator is disposed (see the note above).
+        const menu = this.menu;
         await manager.init({
+          // The 1 s Position poll only feeds seek detection for the popup;
+          // with the popup closed it was a D-Bus round trip every second for
+          // nothing (the popup's slider queries the position itself).
+          shouldPollPosition: () => !state._isDestroyed && !!menu?.isOpen,
           added: guarded((name) => handlers.onPlayerAdded(name)),
           removed: guarded((name) => handlers.onPlayerRemoved(name)),
           changed: guarded((name) => handlers.onPlayerChanged(name)),

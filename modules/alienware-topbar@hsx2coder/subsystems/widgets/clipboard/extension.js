@@ -129,6 +129,21 @@ const ClipboardIndicator = GObject.registerClass({
         this._cursorActor.destroy();
         this._cursorActor = null;
 
+        // _hideElements()/_showElements() take these out of menu.box, and a
+        // detached actor is not destroyed with the menu. The search entry's
+        // ClutterText (held by its parent in C) keeps its 'text-changed'
+        // handler, which is bound to this indicator: one whole indicator
+        // leaked per rebuild (every lock/unlock). Destroy them explicitly.
+        for (const actor of [this._entryItem, this.favoritesSeparator,
+            this.historySeparator, this.clearMenuItem, this.emptyStateSection]) {
+            try {
+                actor?.destroy();
+            } catch (_) {}
+        }
+        this._entryItem = this.searchEntry = null;
+        this.favoritesSeparator = this.historySeparator = null;
+        this.clearMenuItem = this.emptyStateSection = null;
+
         super.destroy();
     }
 
@@ -512,6 +527,8 @@ const ClipboardIndicator = GObject.registerClass({
     items. It the entry is empty, the section is restored with all items
     set as visible. */
     _onSearchTextChanged () {
+        if (this._destroyed || !this.searchEntry)
+            return;
 
         // Text to be searched converted to lowercase if search is case insensitive
         let searchedText = this.searchEntry.get_text();

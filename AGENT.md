@@ -17,6 +17,7 @@ alienware-hsx2coder-gnome@hsx2coder.github.com/
 ├── modules.js            ← MODULES[] (thứ tự có ý nghĩa) + buildSubMetadata()
 ├── migrations.js         ← chuyển dconf một lần sang schema mới
 ├── lib/
+│   ├── shieldFx.js            ← fade khoá / mở khoá, hoãn teardown (mục 2.1)
 │   └── workspacesBoxLayout.js  ← patch _computeWorkspacesBoxForState dùng chung
 ├── migrations/schemas/   ← schema "đông lạnh" chỉ để migrations.js đọc
 ├── schemas/              ← suite schema: 9 enable-* + migration flag
@@ -110,6 +111,55 @@ suite.enable()
 metadata gốc. `settings-schema` lấy từ `metadata.json` của chính module đó, và
 `Extension.getSettings(id)` tự tìm `<dir>/schemas`.
 
+### 2.1 Lock / unlock (`lib/shieldFx.js`)
+
+Suite **không** có `unlock-dialog` trong `session-modes` (cố ý, đừng thêm), nên
+GNOME gọi `disable()` khi khoá và `enable()` khi mở khoá. `lib/shieldFx.js`
+hook `ScreenShield.prototype` (`activate`, `_resetLockScreen`,
+`_continueDeactivate`, `_completeDeactivate`, `_activateFade`) để hai lần
+chuyển này không giật:
+
+```
+khoá:  activate(animate) → pushMode → suite.disable()
+         └─ LockChromeFade: giữ module sống, ẩn chrome phía trên shield,
+            chặn keybinding ActionMode.ALL; teardown thật chạy khi
+            'active-changed' (màn đã đen) hoặc sau 1600 ms
+       _resetLockScreen: dialog warm-up ở opacity 1 qua 2 frame (paint đầu
+         tốn ~150-220 ms) rồi fade 0→255 trong 320 ms; window_group giữ hiện
+         dưới fade nên không có khoảng đen
+mở:    _continueDeactivate → UnlockFade: shield được nâng lên trên cùng,
+         dialog phủ màn trong lúc suite.enable() dựng lại module
+         (beginSuiteBuild/endSuiteBuild), đợi frame ổn định rồi fade dialog
+         255→0 trong 350 ms → _completeDeactivate
+       mở khoá nhanh (còn đang fade khoá): LockChromeFade.revive(), không
+         dựng lại gì
+```
+
+- `_activateFade(shortLightbox)` bị bỏ qua khi đang/đã mở khoá: timer 300 ms
+  của `_lockScreenShown()` không bị huỷ và từng làm đen màn desktop.
+- Không gọi `Main.layoutManager._updateVisibility()` lúc đang khoá; chỉ khôi
+  phục `global.window_group.visible`.
+- Module phải chịu được việc sống tiếp qua một chu kỳ khoá ngắn (revive) và
+  nhận `sessionMode 'updated'` trong lúc vẫn đang chạy. Toggle `enable-*` bị
+  tắt trong lúc khoá được áp ngay sau `revive()`.
+- `isLockAnimating()` kéo dài tới idle `PRIORITY_HIGH` sau `activate()`: GNOME
+  disable extension trong vòng `await`, chỉ extension đầu tiên chạy đồng bộ
+  trong `pushMode`. `disable()` còn kiểm tra `_isLockedState()`.
+- `LockChromeFade.teardownNow()` trả mode keybinding **trước** `_teardown()`:
+  dash-to-panel `removeKeybinding()` bỏ qua binding có mode falsy (NONE), nên
+  trả sau sẽ để lại binding Meta mồ côi và lần enable sau không add lại.
+- **Failsafe:** GNOME gọi các hook ScreenShield trực tiếp, không bọc try/catch
+  như `enable()`/`disable()`. Vì vậy phần của suite trong mỗi hook đều bọc
+  lỗi và có hạn chót: khoá thì `LOCK_DEADLINE` → `showLockScreenNow()`, mở
+  thì `UNLOCK_DEADLINE` / guard → `UnlockFade.finish()` → `_completeDeactivate`.
+  Code gốc của GNOME (`orig.*`) luôn được gọi. Khi watchdog phải ra tay, journal
+  có dòng `[alienware-suite] … directly`. Sửa hook thì giữ nguyên các bảo đảm
+  này và chạy lại test lỗi cưỡng bức (ném exception, chặn ease opacity).
+- `STATE.lockGen` tăng mỗi lần khoá/mở; callback frame/guard của lần khoá cũ
+  tự thoát. Hook tự gỡ ở `_completeDeactivate` nếu suite không còn enable
+  (`setSuiteActive`). `STATE` nằm trên `globalThis`, nên reload file khi đang
+  khoá sẽ gỡ hook cũ rồi hook lại.
+
 ---
 
 ## 3. Viết module mới
@@ -157,6 +207,53 @@ GNOME 45 bỏ cơ chế migration per-extension, nên:
   hai class thì đó là dấu hiệu nên lên `lib/`.
 - Không thêm abstraction cho một implementation. Không thêm config cho giá trị
   không đổi.
+
+### 5.1 Hiệu năng khi idle
+
+- Timer lặp phải bỏ qua công việc khi không ai thấy kết quả: actor không
+  `is_mapped()`, menu đóng, màn hình khóa. Ví dụ: graph system-monitor
+  (`restart_update_timer`), poll Position MPRIS (`shouldPollPosition`), tần số
+  CPU chỉ đọc khi menu mở (24 lần đọc sysfs async mỗi tick).
+- Không gọi `set_style`/`set_width`/`text` với giá trị không đổi: các lệnh này
+  vẫn tính lại CSS hoặc xếp lại layout.
+- Chuỗi đọc async (mỗi core một file) phải có cờ in-flight và try/catch, để
+  một lần đọc lỗi không dừng chuỗi mãi mãi và chuỗi không chồng lên nhau.
+- Object của GNOME không có `destroy()` (ví dụ `MprisSource`) thì dùng chung
+  một instance ở cấp module. Tạo mới mỗi lần build sẽ để lại subscription
+  D-Bus sống mãi.
+- Monkey-patch prototype phải idempotent (không bọc hai lần) và luôn được khôi
+  phục trong `close()`/`disable()`, kể cả nhánh return sớm.
+
+### 5.2 Rò rỉ bộ nhớ qua mỗi lần enable/disable
+
+Mỗi lần khóa/mở khóa, các module bị disable rồi enable lại. Một object bị giữ
+lại sau một lần disable sẽ thành một bản rò rỉ cho mỗi lần khóa.
+
+- **Override `vfunc_*`**: GJS giữ mọi function đã hook làm vfunc cho đến khi
+  shell tắt, kể cả sau `InjectionManager.clear()`. Vì vậy factory override
+  không được tạo closure bắt `this` bên trong `enable()`. Quy tắc:
+  - function override khai báo ở cấp module;
+  - cache theo function gốc trong một `WeakMap`, để chỉ tạo một lần;
+  - đọc instance hiện tại qua một biến module, gán trong `enable()`;
+  - xóa biến đó trong `disable()` sau `clear()`;
+  - khi biến là `null`, gọi thẳng hàm gốc.
+
+  Ví dụ: `panelManager.js` (`boxPointerPreferredHeight`,
+  `workspaceDotPreferredWidth`), `panel.js` (`mainPanelAllocate`),
+  `overview.js` (`overviewControlsAllocate`). Method thường (không phải
+  `vfunc_*`) không bị giới hạn này.
+- **Menu của indicator trên panel**: `panel.js _onMenuSet` của GNOME gọi
+  `menu.connectObject(..., panel)`. `PopupMenu` không phải là kiểu được
+  signalTracker tự gỡ khi destroy, nên panel giữ menu và indicator mãi.
+  `subsystems/panel/host.js` (`_installMenuUntrack`) gỡ kết nối này khi
+  indicator bị destroy hoặc đổi menu. Đừng bỏ hook này.
+- **Actor bị `remove_child` ra khỏi menu/box** không bị destroy cùng parent.
+  Nếu một actor con của nó có handler bind tới widget, cả widget bị giữ lại.
+  Widget phải tự destroy các actor có thể đang tách rời trong `destroy()` của
+  nó. Ví dụ: clipboard `ClipboardIndicator.destroy()` (ô search, separator,
+  nút Clear, empty-state).
+- Kiểm tra: dump heap (`imports.system.dumpHeap`) ở cycle 3 và cycle N rồi so
+  sánh số node theo loại. Số node của extension phải giữ nguyên.
 
 ---
 

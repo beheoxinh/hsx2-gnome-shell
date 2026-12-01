@@ -1386,6 +1386,13 @@ const ElementBase = class SystemMonitor_ElementBase extends TipBox {
                     Main.screenShield?.locked) {
                     return GLib.SOURCE_CONTINUE;
                 }
+                // Nothing on screen shows this element (panel hidden, its
+                // monitor off the stage, element turned off) and the menu is
+                // closed: skip the read (sysfs/proc, nvidia-smi for the GPU)
+                // and the repaint. The graph resumes on the next tick once
+                // it is shown again.
+                if (!this.extension?._menuIsOpen && !this.actor?.is_mapped?.())
+                    return GLib.SOURCE_CONTINUE;
                 try {
                     this.update();
                 } catch (e) {
@@ -1517,7 +1524,10 @@ const ElementBase = class SystemMonitor_ElementBase extends TipBox {
             const numeric = Number(this.tip_vals[i]);
             const frac = isPercent && Number.isFinite(numeric) ? Math.max(0, Math.min(1, numeric / 100)) : 0;
             const width = this.tip_tracks[i].get_width() || TIP_BAR_WIDTH;
-            this.tip_bars[i].set_width(Math.round(frac * width));
+            // an unchanged set_width still queues a relayout of the card
+            const w = Math.round(frac * width);
+            if (this.tip_bars[i].width !== w)
+                this.tip_bars[i].set_width(w);
         }
     }
     /** Optional second line under the card title; '' hides it */
@@ -1578,11 +1588,13 @@ const ElementBase = class SystemMonitor_ElementBase extends TipBox {
     }
     threshold() {
         if (this.extension._Schema.get_int('thermal-threshold')) {
-            if (this.temp_over_threshold) {
-                this.text_items[0].set_style('color: rgba(255, 0, 0, 1)');
-            } else {
-                this.text_items[0].set_style('color: rgba(255, 255, 255, 1)');
-            }
+            // set_style re-resolves the CSS even for the same string; only
+            // touch it when the over/under state flips
+            const style = this.temp_over_threshold
+                ? 'color: rgba(255, 0, 0, 1)'
+                : 'color: rgba(255, 255, 255, 1)';
+            if (this.text_items[0].get_style() !== style)
+                this.text_items[0].set_style(style);
         }
     }
     resize(schema, key) {
@@ -1881,9 +1893,17 @@ const Cpu = class SystemMonitor_Cpu extends ElementBase {
             }
         }
 
-        this.refresh_freq();
+        // The average frequency is only shown in the open menu, and reading it
+        // is one async sysfs read per core (24 on this class of machine) every
+        // refresh. Read it while the menu is open, plus once for a first value.
+        if (this.extension?._menuIsOpen || this.current_freq_ghz === '--')
+            this.refresh_freq();
     }
     refresh_freq() {
+        // one chain at a time: a slow sysfs read must not let chains stack
+        if (this._freqInFlight || this._disposed)
+            return;
+        this._freqInFlight = true;
         let total_frequency = 0;
         let num_cpus = this.total_cores;
         let i = 0;
@@ -1899,7 +1919,12 @@ const Cpu = class SystemMonitor_Cpu extends ElementBase {
                 }
             } catch (e) {}
 
+            if (that._disposed) {
+                that._freqInFlight = false;
+                return;
+            }
             if (++i >= num_cpus) {
+                that._freqInFlight = false;
                 that.current_freq_ghz = (total_frequency / num_cpus / 1000 / 1000).toFixed(2);
             } else {
                 file = Gio.file_new_for_path(`/sys/devices/system/cpu/cpu${i}/cpufreq/scaling_cur_freq`);
@@ -2175,6 +2200,10 @@ const Freq = class SystemMonitor_Freq extends ElementBase {
         this.update();
     }
     refresh() {
+        // one chain at a time, as in Cpu.refresh_freq
+        if (this._freqInFlight || this._disposed)
+            return;
+        this._freqInFlight = true;
         let total_frequency = 0;
         let max_frequency = 0;
         let num_cpus = GTop.glibtop_get_sysinfo().ncpu;
@@ -2184,13 +2213,23 @@ const Freq = class SystemMonitor_Freq extends ElementBase {
         let display_mode = this.extension._Schema.get_enum('freq-display-mode');
 
         file.load_contents_async(null, function cb(source, result) {
-            let as_r = source.load_contents_finish(result);
-            let current_freq = parseInt(parse_bytearray(as_r[1]));
+            // A core without cpufreq (offline, no driver) used to throw here
+            // and end the chain for good, freezing the readout.
+            try {
+                let as_r = source.load_contents_finish(result);
+                let current_freq = parseInt(parse_bytearray(as_r[1]));
+                if (!isNaN(current_freq)) {
+                    total_frequency += current_freq;
+                    max_frequency = Math.max(max_frequency, current_freq);
+                }
+            } catch (e) {}
 
-            total_frequency += current_freq;
-            max_frequency = Math.max(max_frequency, current_freq);
-
+            if (that._disposed) {
+                that._freqInFlight = false;
+                return;
+            }
             if (++i >= num_cpus) {
+                that._freqInFlight = false;
                 if (display_mode === 0) { // 'max' mode
                     that.freq = Math.round(max_frequency / 1000);
                 } else { // 'average' mode
@@ -2489,9 +2528,13 @@ const Net = class SystemMonitor_Net extends ElementBase {
             this._unwatchNmDevice(dev);
         this.client = null;
         if (this._digitWidthSignalIds) {
+            // these ids also sit in the applet's _schemaSignalIds, which
+            // disable() drops before destroying the elements
+            const schema = this.extension._Schema;
             for (const id of this._digitWidthSignalIds) {
                 try {
-                    this.extension._Schema.disconnect(id);
+                    if (schema && GObject.signal_handler_is_connected(schema, id))
+                        schema.disconnect(id);
                 } catch (_) {}
             }
             this._digitWidthSignalIds = null;

@@ -11,6 +11,7 @@ import St from 'gi://St';
 import {Extension} from 'resource:///org/gnome/shell/extensions/extension.js';
 
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
+import * as Lightbox from 'resource:///org/gnome/shell/ui/lightbox.js';
 
 import TopbarExtension from './modules/alienware-topbar@hsx2coder/extension.js';
 import DashToPanelExtension from './modules/alienware-dash-to-panel@hsx2coder/extension.js';
@@ -20,6 +21,10 @@ import GnomeCustomizerManagerExtension from './modules/alienware-gnome-customize
 
 import {MODULES, buildSubMetadata} from './modules.js';
 import {runMigrations} from './migrations.js';
+import {
+    LockChromeFade, beginSuiteBuild, endSuiteBuild, installShieldFx,
+    isLockAnimating, isUnlocking, setSuiteActive, uninstallShieldFx,
+} from './lib/shieldFx.js';
 
 const CLASS_REGISTRY = {
     'alienware-topbar@hsx2coder': TopbarExtension,
@@ -50,7 +55,9 @@ function withChromeUnmapped(fn) {
     const keep = new Set([lm.screenShieldGroup, lm.modalDialogGroup, lm.keyboardBox]);
     const hidden = [];
     for (const child of lm.uiGroup.get_children()) {
-        if (!child.visible || keep.has(child) || child instanceof Meta.WindowGroup)
+        // the screen shield's black-out lightbox may be up (lock teardown)
+        if (!child.visible || keep.has(child) || child instanceof Meta.WindowGroup ||
+            child instanceof Lightbox.Lightbox)
             continue;
         child.hide();
         const entry = {child, id: 0, touched: false};
@@ -138,47 +145,104 @@ export default class AlienwareSuiteExtension extends Extension {
         this._sessionWaitPollId = 0;
         this._togglesWatched = false;
         this._validEnableKeys = null;
+        this._lockFade = null;      // LockChromeFade with the teardown pending
+        this._building = false;     // an unlock fade is waiting on our rebuild
+        this._buildToken = null;    // identifies the build in flight
+        this._keyBaseline = null;   // Main.wm keybinding modes before the build
     }
 
     enable() {
         this.initTranslations();
+        // lock/unlock fades; they stay installed across a locked disable()
+        installShieldFx();
+        setSuiteActive(true);
 
+        // Unlocked again before the lock's deferred teardown ran: the modules
+        // and stylesheets are all still loaded, only their chrome is hidden.
+        const fade = this._lockFade;
+        this._lockFade = null;
 
-        // On unlock this runs while the lock screen is still sliding away;
-        // with the chrome unmapped each load restyles only the lock dialog.
-        withChromeUnmapped(() => {
-            try {
-                this._loadStylesheets();
-            } catch (e) {
-                logError(e, '[alienware-suite] stylesheets skipped');
-            }
-        });
+        if (!fade) {
+            // On unlock this runs while the lock dialog still covers the
+            // screen; with the chrome unmapped each load restyles only that.
+            withChromeUnmapped(() => {
+                try {
+                    this._loadStylesheets();
+                } catch (e) {
+                    logError(e, '[alienware-suite] stylesheets skipped');
+                }
+            });
+        }
         this._suiteSettings = this.getSettings();
 
         // before any module reads its schema, so a returning user keeps the
         // values they set under the old schema ids
-        try {
-            runMigrations(this, msg => log(msg));
-        } catch (e) {
-            logError(e, '[alienware-suite] migration failed, continuing with defaults');
+        if (!fade) {
+            try {
+                runMigrations(this, msg => log(msg));
+            } catch (e) {
+                logError(e, '[alienware-suite] migration failed, continuing with defaults');
+            }
         }
 
         const validKeys = this._suiteSettings.settings_schema.list_keys();
         this._validEnableKeys = new Set(validKeys);
+
+        if (fade) {
+            fade.revive();
+            // toggles flipped while locked were not watched (disable() drops
+            // the handlers); switch off what was turned off meanwhile, the
+            // build below adds what was turned on
+            withBatchedUiClasses(() => {
+                for (const def of [...MODULES].reverse()) {
+                    if (this._loaded.has(def.uuid) && this._validEnableKeys.has(def.enableKey) &&
+                        !this._suiteSettings.get_boolean(def.enableKey))
+                        this._disableModule(def);
+                }
+            });
+        }
 
         // The shell enables an extension as soon as its session mode matches.
         // During a lock/unlock the mode can flip back and forth, so building
         // every module (topbar clones, desktop icons, dash) inside that window
         // puts actors on a stage Mutter is rebuilding -- the teardown of those
         // actors then deadlocks the shell main loop. Defer until 'user' is the
-        // settled mode instead of trusting the enable() timing.
-        if (!this._isSessionSettled()) {
-            log('[alienware-suite] session not settled, deferring module enable');
+        // settled mode instead of trusting the enable() timing; on an unlock
+        // that is the idle right after popMode, with the lock dialog still up
+        // and waiting for us (see lib/shieldFx.js).
+        if (isUnlocking() || !this._isSessionSettled()) {
+            if (isUnlocking())
+                this._beginBuild();
+            else
+                log('[alienware-suite] session not settled, deferring module enable');
             this._waitForSettledSession();
             return;
         }
 
         this._enableModules();
+    }
+
+    _beginBuild() {
+        if (this._building)
+            return;
+        this._building = true;
+        this._buildToken = {};
+        beginSuiteBuild();
+    }
+
+    _endBuild() {
+        if (!this._building)
+            return;
+        this._building = false;
+        this._buildToken = null;
+        endSuiteBuild();
+    }
+
+    /** True from the moment the shell starts locking until it is unlocked. */
+    _isLockedState() {
+        return Main.sessionMode?.isLocked ||
+            Main.sessionMode?.currentMode === 'unlock-dialog' ||
+            !!Main.screenShield?.locked;
     }
 
     /**
@@ -224,6 +288,9 @@ export default class AlienwareSuiteExtension extends Extension {
             tryEnable();
             return GLib.SOURCE_REMOVE;
         });
+
+        // already settled (an unlock fade is holding the dialog up for us)
+        tryEnable();
     }
 
     _stopWaitingForSession() {
@@ -248,13 +315,20 @@ export default class AlienwareSuiteExtension extends Extension {
             return false;
         if (Main.sessionMode?.isLocked)
             return false;
-        if (Main.screenShield?.locked)
+        // ScreenShield only clears `locked` when the dialog is gone; during
+        // the unlock fade the dialog stays up until we are built
+        if (Main.screenShield?.locked && !isUnlocking())
             return false;
         return true;
     }
 
     _enableModules() {
         const validKeys = this._validEnableKeys ?? new Set();
+        // what Main.wm allowed before the modules added their keybindings;
+        // the lock fade switches off everything added on top of it
+        if (this._loaded.size === 0)
+            this._keyBaseline = {...Main.wm?._allowedKeybindings};
+        const pending = [];
         withBatchedUiClasses(() => {
             for (const def of MODULES) {
                 if (!validKeys.has(def.enableKey))
@@ -263,10 +337,23 @@ export default class AlienwareSuiteExtension extends Extension {
                 if (this._loaded.has(def.uuid))
                     continue;
 
-                if (this._suiteSettings.get_boolean(def.enableKey))
-                    this._enableModule(def);
+                if (this._suiteSettings.get_boolean(def.enableKey)) {
+                    const result = this._enableModule(def);
+                    if (result)
+                        pending.push(result);
+                }
             }
         });
+        // dash-to-panel finishes its enable() asynchronously
+        if (this._building) {
+            // a disable()+enable() before these settle starts a new build;
+            // only this build's promises may end it
+            const token = this._buildToken;
+            Promise.allSettled(pending).then(() => {
+                if (this._buildToken === token)
+                    this._endBuild();
+            });
+        }
 
         // Watch toggles once, regardless of which path enabled the modules.
         if (!this._togglesWatched) {
@@ -289,14 +376,40 @@ export default class AlienwareSuiteExtension extends Extension {
             GLib.source_remove(this._deferredEnableId);
             this._deferredEnableId = 0;
         }
+        this._endBuild();
         this._togglesWatched = false;
         this._validEnableKeys = null;
         for (const id of this._signalIds)
             this._suiteSettings?.disconnect(id);
         this._signalIds = [];
 
-        withChromeUnmapped(() => withBatchedUiClasses(() => this._teardown()));
+        this._lockFade?.teardownNow(); // never two pending teardowns
+        const teardown = () =>
+            withChromeUnmapped(() => withBatchedUiClasses(() => this._teardown()));
+
+        // isLockAnimating() spans the extension system's whole disable loop;
+        // the locked check keeps a user disable racing a lock out of it
+        if (isLockAnimating() && this._isLockedState() && this._loaded.size > 0) {
+            // Animated lock: the shell calls this inside pushMode, before the
+            // lock dialog has drawn a single frame. Tearing down here is what
+            // made the chrome vanish ahead of the lock screen (and stalled its
+            // first frames). Fade the chrome out over the incoming dialog and
+            // tear down once the screen is black instead.
+            const fade = new LockChromeFade(() => {
+                if (this._lockFade === fade)
+                    this._lockFade = null;
+                teardown();
+            }, this._keyBaseline);
+            this._lockFade = fade;
+            fade.start();
+        } else {
+            teardown();
+        }
         this._suiteSettings = null;
+
+        setSuiteActive(false);
+        if (!this._isLockedState())
+            uninstallShieldFx();
     }
 
     /** Disable every module, then drop the suite and module stylesheets. */
@@ -404,6 +517,24 @@ export default class AlienwareSuiteExtension extends Extension {
         });
     }
 
+    /**
+     * The extensions prefs service shows one window at a time and answers a
+     * second request with "Already showing a prefs dialog" (logged, nothing
+     * happens). Raise the open window instead.
+     */
+    openPreferences() {
+        const prefs = global.get_window_actors()
+            .map(a => a.get_meta_window())
+            .find(w => w?.get_wm_class() === 'org.gnome.Shell.Extensions');
+        if (prefs) {
+            prefs.change_workspace(global.workspace_manager.get_active_workspace());
+            Main.activateWindow(prefs);
+            return;
+        }
+        super.openPreferences();
+    }
+
+    /** Enable one module; returns the promise of an async enable(), if any. */
     _enableModule(def) {
         try {
             const Klass = CLASS_REGISTRY[def.uuid];
@@ -423,15 +554,14 @@ export default class AlienwareSuiteExtension extends Extension {
             }
 
             const suiteExt = this;
-            instance.openPreferences = function () {
-                suiteExt.openPreferences();
-            };
+            instance.openPreferences = () => suiteExt.openPreferences();
 
             const pending = instance.enable();
+            log(`[alienware-suite] enabled module ${def.uuid}`);
             // dash-to-panel's enable() is async; a rejection after its first
             // await never reaches the catch below, so clean up from here.
             if (pending && typeof pending.then === 'function') {
-                pending.catch(e => {
+                return pending.catch(e => {
                     logError(e, `[alienware-suite] async enable of ${def.uuid} failed`);
                     if (this._loaded.get(def.uuid) !== instance)
                         return;
@@ -444,8 +574,6 @@ export default class AlienwareSuiteExtension extends Extension {
                     this._loaded.delete(def.uuid);
                 });
             }
-
-            log(`[alienware-suite] enabled module ${def.uuid}`);
         } catch (e) {
             logError(e, `[alienware-suite] failed to enable ${def.uuid}`);
             // a module that threw halfway through may already have put actors

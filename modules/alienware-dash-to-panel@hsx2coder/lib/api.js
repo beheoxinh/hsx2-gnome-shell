@@ -38,6 +38,14 @@ export class DashApi
     {
         this.UIStyleClassRemove(this.#getAPIClassname('shell-version'));
         this.dashShow();
+
+        // dashShow() returns early without an overview dash; the prototype
+        // patch must not outlive the module in that case either.
+        let wpp = this._windowPreview?.WindowPreview?.prototype;
+        if (wpp?.overlapHeightsOld) {
+            wpp.overlapHeights = wpp.overlapHeightsOld;
+            delete(wpp.overlapHeightsOld);
+        }
     }
 
     /**
@@ -55,7 +63,9 @@ export class DashApi
             return;
         }
 
-        if (!this.isDashVisible()) {
+        // Wrapping twice would make the wrapper call itself (overlapHeightsOld
+        // would point at the first wrapper): keep a single level.
+        if (!this.isDashVisible() && !wpp.overlapHeightsOld) {
             wpp.overlapHeightsOld = wpp.overlapHeights;
             wpp.overlapHeights = function () {
                 let [top, bottom] = this.overlapHeightsOld();

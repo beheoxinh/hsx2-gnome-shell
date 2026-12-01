@@ -35,11 +35,19 @@ const MPRIS_PLAYER = 'org.mpris.MediaPlayer2.Player';
 const sf = () => St.ThemeContext.get_for_stage(global.stage).scale_factor;
 const capitalize = s => s ? s[0].toLocaleUpperCase() + s.slice(1) : s;
 
+// GNOME's MprisSource has no destroy(): its NameOwnerChanged subscription and
+// the players it builds stay alive after the last reference is dropped, so a
+// new one per StatusSources left an extra live source (and a player proxy per
+// MPRIS app) behind on every style rebuild. One shared source, as the shell's
+// own media section does; StatusSources only connects/disconnects to it.
+let sharedMpris = null;
+const getMprisSource = () => (sharedMpris ??= new MprisSource());
+
 /** Data for the strip. Lives as long as the lock-screen style, across locks. */
 export class StatusSources {
     constructor() {
         this._listeners = new Set();
-        this._mpris = new MprisSource();
+        this._mpris = getMprisSource();
         this._mpris.connectObject(
             'player-added', (_s, player) => {
                 player.connectObject('changed', () => this._emit(), this);
@@ -49,6 +57,9 @@ export class StatusSources {
                 player.disconnectObject(this);
                 this._emit();
             }, this);
+        // a shared source already announced the players it has
+        for (const player of this._mpris.players)
+            player.connectObject('changed', () => this._emit(), this);
         this._power = null;
         this._cancellable = new Gio.Cancellable();
         new PowerProxy(Gio.DBus.system, UPOWER_BUS, UPOWER_PATH, (proxy, error) => {

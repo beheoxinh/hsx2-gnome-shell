@@ -80,6 +80,28 @@ const MIN_PANEL_SIZE = 22
 
 export const GS_PANEL_SIZE = 32
 
+// GJS keeps every function ever hooked up as a vfunc for the life of the
+// shell (see panelManager.js). Overrides built inside enable() captured `this`
+// and pinned a whole dtp Panel per enable/lock cycle; these are built once
+// and reach the live panel through a pointer cleared on disable.
+let mainPanelAllocOwner = null
+const mainPanelAllocOverrides = new WeakMap()
+
+function mainPanelAllocate(originalAllocate) {
+  let override = mainPanelAllocOverrides.get(originalAllocate)
+  if (!override) {
+    override = function (box) {
+      if (mainPanelAllocOwner) return mainPanelAllocOwner._mainPanelAllocate(box)
+      return originalAllocate.call(this, box)
+    }
+    if (typeof originalAllocate === 'function')
+      mainPanelAllocOverrides.set(originalAllocate, override)
+  }
+  return override
+}
+
+const zeroPreferredSize = () => [0, 0]
+
 export const Panel = GObject.registerClass(
   {},
   class Panel extends St.Widget {
@@ -270,10 +292,11 @@ export const Panel = GObject.registerClass(
       this._setPanelPosition()
 
       if (!this.isStandalone) {
+        mainPanelAllocOwner = this
         this._injectionManager.overrideMethod(
           Object.getPrototypeOf(this.panel),
           'vfunc_allocate',
-          () => (box) => this._mainPanelAllocate(box),
+          mainPanelAllocate,
         )
 
         // remove the extra space before the clock when the message-indicator is displayed
@@ -281,12 +304,12 @@ export const Panel = GObject.registerClass(
           this._injectionManager.overrideMethod(
             DateMenu.IndicatorPad.prototype,
             'vfunc_get_preferred_width',
-            () => () => [0, 0],
+            () => zeroPreferredSize,
           )
           this._injectionManager.overrideMethod(
             DateMenu.IndicatorPad.prototype,
             'vfunc_get_preferred_height',
-            () => () => [0, 0],
+            () => zeroPreferredSize,
           )
         }
       }
@@ -545,6 +568,7 @@ export const Panel = GObject.registerClass(
         }
 
         this._injectionManager.clear()
+        if (mainPanelAllocOwner === this) mainPanelAllocOwner = null
 
         this.panel._delegate = this.panel
       } else {

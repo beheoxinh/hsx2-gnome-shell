@@ -31,8 +31,11 @@ export class DateMenuCustomizer {
     #shellVersion = 0;
     #signalIds = [];
     #boxSignals = null;
-    #clocksItemSync = null;
-    #clocksItemShowSignal = null;
+    // the world-clocks item currently hidden by us, with what to undo on it.
+    // Dash-to-Panel can rebuild its date menu (panels-created), so this is
+    // kept per item: the old code kept the ids of the first item and later
+    // disconnected them from the rebuilt one ("no handler with id").
+    #clocks = null; // {item, origSync, ownSync, showId, destroyId}
     #calendarOrder = null;
     #calendarMenu = null;
     #panelsCreatedId = null;
@@ -224,43 +227,50 @@ export class DateMenuCustomizer {
     // ── world clocks ─────────────────────────────────────────────────────
 
     #worldClocksShow() {
-        const clocksItem = this.#dateMenu()?._clocksItem;
-        if (!clocksItem || !this.#clocksItemSync)
+        const clocks = this.#clocks;
+        if (!clocks)
             return;
-
-        clocksItem._sync = this.#clocksItemSync;
-        this.#clocksItemSync = null;
-
-        if (this.#clocksItemShowSignal) {
-            clocksItem.disconnect(this.#clocksItemShowSignal);
-            this.#clocksItemShowSignal = null;
-        }
-
-        clocksItem._sync();
+        this.#clocks = null;
+        const {item} = clocks;
+        item.disconnect(clocks.destroyId);
+        item.disconnect(clocks.showId);
+        if (clocks.ownSync)
+            item._sync = clocks.origSync;
+        else
+            delete item._sync; // back to the class method
+        item._sync();
     }
 
     #worldClocksHide() {
-        const clocksItem = this.#dateMenu()?._clocksItem;
-        if (!clocksItem)
+        const item = this.#dateMenu()?._clocksItem;
+        if (!item)
             return;
-
-        if (!this.#clocksItemSync)
-            this.#clocksItemSync = clocksItem._sync;
-
-        clocksItem._sync = function () {
-            this.visible = false;
-        };
-
-        // GNOME binds its installed-changed handler to the original _sync, so
-        // the override above is bypassed; watch visibility itself instead
-        if (!this.#clocksItemShowSignal) {
-            this.#clocksItemShowSignal = clocksItem.connect('notify::visible', () => {
-                if (clocksItem.visible)
-                    clocksItem.visible = false;
+        if (this.#clocks?.item !== item) {
+            // a rebuilt date menu: give the previous item back first
+            this.#worldClocksShow();
+            const clocks = {
+                item,
+                ownSync: Object.hasOwn(item, '_sync'),
+                origSync: item._sync,
+                showId: 0,
+                destroyId: 0,
+            };
+            item._sync = function () {
+                this.visible = false;
+            };
+            // GNOME binds its installed-changed handler to the original
+            // _sync, so the override above is bypassed; watch visibility too
+            clocks.showId = item.connect('notify::visible', () => {
+                if (item.visible)
+                    item.visible = false;
             });
+            clocks.destroyId = item.connect('destroy', () => {
+                if (this.#clocks === clocks)
+                    this.#clocks = null;
+            });
+            this.#clocks = clocks;
         }
-
-        clocksItem._sync();
+        item._sync();
     }
 
     // ── calendar column order ────────────────────────────────────────────

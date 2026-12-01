@@ -114,8 +114,24 @@ export class MprisManager {
         GLib.PRIORITY_LOW,
         1000,
         () => {
+          let poll = true;
+          try {
+            poll = !this._shouldPollPosition || this._shouldPollPosition();
+          } catch (e) {
+            poll = true;
+          }
+
           for (const playerName of this._pollingPlayers) {
-            this._pollPlayerPosition(playerName);
+            if (poll) {
+              this._pollPlayerPosition(playerName);
+            } else {
+              // Not refreshed while skipped: drop it so nothing later reads a
+              // stale value as the current position (MprisPlayer falls back
+              // to a fresh query when it has none), and restart the seek
+              // detection baseline once polling resumes.
+              this._playerPositions.delete(playerName);
+              this._positionStamps.delete(playerName);
+            }
           }
 
           return GLib.SOURCE_CONTINUE;
@@ -204,6 +220,7 @@ export class MprisManager {
     this._onPlayerRemoved = callbacks.removed || null;
     this._onPlayerChanged = callbacks.changed || null;
     this._onSeeked = callbacks.seeked || null;
+    this._shouldPollPosition = callbacks.shouldPollPosition || null;
 
     const watchId = this._bus.signal_subscribe(
       "org.freedesktop.DBus",
