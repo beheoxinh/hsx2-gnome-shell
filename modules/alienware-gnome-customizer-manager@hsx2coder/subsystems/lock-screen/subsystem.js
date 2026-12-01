@@ -55,11 +55,23 @@ const BLUR_CLOCK = 3;
 const DIM = [0.92, 0.72];
 const CONTRAST = [0.037, 0.072];
 const BG_ZOOM = 0.05;         // background zooms to 1.05 while the prompt shows
-const INTRO_ZOOM = 1.09;      // background settles from this scale to 1 on open
+const INTRO_ZOOM = 1.04;      // background settles from this scale to 1 on open
 // Shell.BlurEffect radius per CSS blur px. [Calibrated by eye against the demo]
 const BLUR_K = 2;
-const WELL_SHIFT = 46;        // 1080p px: spinner sits inside the entry, left of the eye icon
-const SHAKE = [-20, 16, -10, 6, -2, 0];
+// The prompt copy of the background never goes below this opacity, so it is
+// painted (and its blur cached) while the lock screen opens, not on the first
+// frame of the page change.
+const MIN_FADE = 1;
+// Password page at 1080p: the avatar keeps its size, everything else is compact.
+const PROMPT = {
+    avatar: 200, frame: 10,
+    nameGap: 14, name: 16,      // avatar → name, name font size
+    width: 240, gap: 18,        // column (just wider than the framed avatar), name → entry
+    font: 13, minH: 18,
+    pad: [6, 8, 6, 26],         // entry padding; the left side balances the eye icon
+    well: 26,                   // spinner sits inside the entry, left of the eye icon
+};
+const SHAKE = [-14, 11, -7, 4, -1, 0];
 const BACK_LABEL = (GLib.get_language_names()[0] ?? '').startsWith('vi') ? 'Quay lại' : 'Back';
 const COLON = '<span font_family="Bitcount Single" font_weight="400">:</span>';
 // Doto Black is the heaviest weight there is: thicken the dots by drawing the
@@ -69,7 +81,6 @@ const BOLD_DIRS = [[-1, -1], [0, -1], [1, -1], [-1, 0], [1, 0], [-1, 1], [0, 1],
 
 const sf = () => St.ThemeContext.get_for_stage(global.stage).scale_factor;
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
-const lerp = (a, b, t) => a + (b - a) * t;
 
 // Label text with letter spacing in CSS px (Pango units are 1/1024 device px).
 // Pango ellipsizes a letter-spaced line laid out at exactly its own natural
@@ -135,7 +146,10 @@ function centreHint(entry, owner, on = true) {
     sync();
 }
 
-function enter(actor, {delay = 0, dy = 24, scale = 1, duration = 700, bounce = false} = {}) {
+// Fade in while sliding dy px and growing from `scale`. Ease-out cubic spreads
+// the motion over the whole duration; expo crammed it into the first frames,
+// where one slow frame shows as a jump.
+function enter(actor, {delay = 0, dy = 12, scale = 1, duration = 500} = {}) {
     if (!actor)
         return;
     actor.remove_all_transitions();
@@ -143,17 +157,20 @@ function enter(actor, {delay = 0, dy = 24, scale = 1, duration = 700, bounce = f
     // _hsx2Y: resting offset the actor eases back to (the lock clock is lifted)
     const y0 = actor._hsx2Y ?? 0;
     actor.set({opacity: 0, translation_y: y0 + dy * sf(), scale_x: scale, scale_y: scale});
-    actor.ease({opacity: 255, delay, duration: Math.round(duration * 0.6), mode: M.EASE_OUT_QUAD});
-    actor.ease({
-        translation_y: y0, scale_x: 1, scale_y: 1, delay, duration,
-        mode: bounce ? M.EASE_OUT_BACK : M.EASE_OUT_EXPO,
-    });
+    actor.ease({opacity: 255, delay, duration: Math.round(duration * 0.7), mode: M.EASE_OUT_QUAD});
+    actor.ease({translation_y: y0, scale_x: 1, scale_y: 1, delay, duration, mode: M.EASE_OUT_CUBIC});
 }
 
 // Radial gradient on an ellipse, like CSS radial-gradient(RX RY at CX CY, stops).
 // St's own radial gradient has only two stops, too few for a soft vignette.
-function radialArea({rx, ry, cx, cy, stops}) {
-    const area = new St.DrawingArea({x_expand: true, y_expand: true});
+// Drawn at 1/RADIAL_DOWN of the screen and scaled up: the gradient is smooth,
+// and a full-size Cairo paint per layer stalled the first frame.
+const RADIAL_DOWN = 4;
+function radialArea({width, height, rx, ry, cx, cy, stops}) {
+    const area = new St.DrawingArea({
+        width: Math.ceil(width / RADIAL_DOWN), height: Math.ceil(height / RADIAL_DOWN),
+        scale_x: RADIAL_DOWN, scale_y: RADIAL_DOWN,
+    });
     area.connect('repaint', a => {
         const cr = a.get_context();
         const [w, h] = a.get_surface_size();
@@ -209,12 +226,12 @@ class LockScreenStyle {
             h, k,
             time: Math.round(clamp(h * pct, 48, 300)),
             date: Math.round(21 * k),
-            avatar: Math.round(200 * k),
+            avatar: Math.round(PROMPT.avatar * k),
         };
     }
 
-    _blur(p) {
-        const css = lerp(BLUR_CLOCK, this.settings.get_int(KEY_BLUR), p);
+    // Shell.BlurEffect radius for a CSS blur in px at 1080p
+    _radius(css) {
         return Math.max(0, Math.round(css * BLUR_K * this._sizes().k * sf()));
     }
 
@@ -222,8 +239,8 @@ class LockScreenStyle {
         const self = this;
         const U = UnlockDialog.prototype;
         this._im.overrideMethod(U, '_createBackground', () => function (monitorIndex) {
-            const [holder, bgManager] = self._makeBackground(monitorIndex);
-            this._bgManagers.push(bgManager);   // GNOME's _updateBackgrounds() destroys it
+            const [holder, managers] = self._makeBackground(monitorIndex);
+            this._bgManagers.push(...managers);   // GNOME's _updateBackgrounds() destroys them
             this._backgroundGroup.add_child(holder);
         });
         this._im.overrideMethod(U, '_updateBackgroundEffects', () => function () {
@@ -301,36 +318,54 @@ class LockScreenStyle {
         return file.query_exists(null) ? file : null;
     }
 
-    // One holder per monitor: the picture (blur 'blur' + contrast 'contrast', zooms with
-    // the prompt), then unblurred layers on top: dark bands, accent glow, vignette.
+    // One holder per monitor. The picture twice, each blurred once and then left
+    // alone: the clock copy (light blur) under the prompt copy (heavy blur, darker).
+    // The page change only fades the prompt copy and zooms their wrapper: opacity
+    // and scale on a parent reuse the copies' cached blur, where animating the
+    // radius re-blurred the whole screen every frame. Unblurred layers on top:
+    // dark bands, accent glow, vignette.
     _makeBackground(monitorIndex) {
         const monitor = Main.layoutManager.monitors[monitorIndex];
         const {width, height} = monitor;
         const holder = new Clutter.Actor({x: monitor.x, y: monitor.y, width, height, clip_to_allocation: true});
-        const bg = new St.Widget({
-            style: 'background-color: #10121a;',
-            width, height,
-            effect: new Shell.BlurEffect({name: 'blur', radius: this._blur(0), brightness: DIM[0]}),
-        });
-        const contrast = new Clutter.BrightnessContrastEffect();
-        contrast.set_contrast(CONTRAST[0]);
-        bg.add_effect_with_name('contrast', contrast);
-        bg.set_pivot_point(0.5, 0.5);
-        holder.add_child(bg);
+        const zoom = new Clutter.Actor({width, height});
+        zoom.set_pivot_point(0.5, 0.5);
+        holder.add_child(zoom);
 
-        let bgManager;
         const file = this._customFile();
+        let background = null;
         if (file) {
-            const background = new Meta.Background({meta_display: global.display});
+            background = new Meta.Background({meta_display: global.display});
             background.set_file(file, GDesktopEnums.BackgroundStyle.ZOOM);
-            const actor = new Meta.BackgroundActor({meta_display: global.display, monitor: monitorIndex, width, height});
-            actor.content.set({background, vignette: false});
-            bg.add_child(actor);
-            bgManager = {destroy() {}};   // the actor goes with the holder
-        } else {
-            // GNOME's BackgroundManager: jxl, xml slideshows, light/dark variants
-            bgManager = new Background.BackgroundManager({container: bg, monitorIndex, controlPosition: false});
         }
+        const managers = [];
+        const layer = (blur, i) => {
+            const fade = new Clutter.Actor({width, height});
+            const bg = new St.Widget({
+                style: 'background-color: #10121a;',
+                width, height,
+                effect: new Shell.BlurEffect({name: 'blur', radius: this._radius(blur), brightness: DIM[i]}),
+            });
+            const contrast = new Clutter.BrightnessContrastEffect();
+            contrast.set_contrast(CONTRAST[i]);
+            bg.add_effect_with_name('contrast', contrast);
+            fade.add_child(bg);
+            zoom.add_child(fade);
+            if (background) {
+                // both copies share the one Meta.Background (and its texture)
+                const actor = new Meta.BackgroundActor({meta_display: global.display, monitor: monitorIndex, width, height});
+                actor.content.set({background, vignette: false});
+                bg.add_child(actor);
+            } else {
+                // GNOME's BackgroundManager: jxl, xml slideshows, light/dark variants;
+                // its cache hands both copies the same Meta.Background
+                managers.push(new Background.BackgroundManager({container: bg, monitorIndex, controlPosition: false}));
+            }
+            return fade;
+        };
+        layer(BLUR_CLOCK, 0);
+        const prompt = layer(this.settings.get_int(KEY_BLUR), 1);
+        prompt.opacity = MIN_FADE;
 
         // dark bands top and bottom keep the clock, top bar and strip readable
         const band = Math.round(height * 0.32);
@@ -338,32 +373,30 @@ class LockScreenStyle {
         holder.add_child(new St.Widget({style_class: 'hsx2-scrim-bottom', y: height - band, width, height: band}));
         // accent glow behind the avatar (prompt only): CSS radial-gradient(38% 50% at 50% 46%)
         const glow = radialArea({
-            rx: 0.38, ry: 0.5, cx: 0.5, cy: 0.46,
+            width, height, rx: 0.38, ry: 0.5, cx: 0.5, cy: 0.46,
             stops: [[0, 0.32, 0.58, 0.886, 0.20], [0.55, 0.32, 0.58, 0.886, 0.06], [0.75, 0.32, 0.58, 0.886, 0]],
         });
-        glow.set({width, height, opacity: 0});
+        glow.opacity = 0;
         holder.add_child(glow);
         // vignette: CSS radial-gradient(75% 80% at 50% 48%, transparent 55%, rgba(0,0,0,.55))
-        const vignette = radialArea({
-            rx: 0.75, ry: 0.8, cx: 0.5, cy: 0.48,
+        holder.add_child(radialArea({
+            width, height, rx: 0.75, ry: 0.8, cx: 0.5, cy: 0.48,
             stops: [[0.55, 0, 0, 0, 0], [1, 0, 0, 0, 0.55]],
-        });
-        vignette.set({width, height});
-        holder.add_child(vignette);
+        }));
 
-        holder._hsx2 = {bg, glow};
-        return [holder, bgManager];
+        holder._hsx2 = {zoom, prompt, glow};
+        return [holder, managers];
     }
 
+    // Every frame of the page change: opacity and scale only (see _makeBackground)
     _lockBackground(dialog) {
         const p = clamp(dialog._hsx2Progress ?? 0, 0, 1);
         for (const holder of dialog._backgroundGroup) {
             const parts = holder._hsx2;
             if (!parts)
                 continue;
-            parts.bg.get_effect('blur')?.set({radius: this._blur(p), brightness: lerp(DIM[0], DIM[1], p)});
-            parts.bg.get_effect('contrast')?.set_contrast(lerp(CONTRAST[0], CONTRAST[1], p));
-            parts.bg.scale_x = parts.bg.scale_y = 1 + BG_ZOOM * p;
+            parts.prompt.opacity = Math.max(MIN_FADE, Math.round(255 * p));
+            parts.zoom.scale_x = parts.zoom.scale_y = 1 + BG_ZOOM * p;
             parts.glow.opacity = Math.round(255 * p);
         }
         if (dialog._hsx2Overlay)
@@ -534,9 +567,9 @@ class LockScreenStyle {
         g.remove_all_transitions();
         g.set_pivot_point(0.5, 0.5);
         g.set({scale_x: INTRO_ZOOM, scale_y: INTRO_ZOOM});
-        g.ease({scale_x: 1, scale_y: 1, duration: 1800, mode: M.EASE_OUT_EXPO});
-        enter(dialog._clock?._hsx2?.row ?? dialog._clock?._time, {delay: 250, dy: -30, scale: 0.94, duration: 1200});
-        enter(dialog._clock?._date, {delay: 420, dy: 18, duration: 1000});
+        g.ease({scale_x: 1, scale_y: 1, duration: 1000, mode: M.EASE_OUT_CUBIC});
+        enter(dialog._clock?._hsx2?.row ?? dialog._clock?._time, {delay: 120, dy: -16, scale: 0.97, duration: 800});
+        enter(dialog._clock?._date, {delay: 220, dy: 10, duration: 700});
         dialog._hsx2Overlay?._hsx2Strip?.intro();
     }
 
@@ -547,6 +580,7 @@ class LockScreenStyle {
             return;
         const {k, avatar} = this._sizes();
         const px = n => Math.round(n * k);
+        const P = PROMPT;
         this._underline(prompt);
 
         const w = prompt._userWell?.child;
@@ -555,7 +589,7 @@ class LockScreenStyle {
             const av = w._avatar;
             const frame = new St.Bin({
                 style_class: 'hsx2-avatar-frame',
-                style: `padding: ${px(10)}px;`,
+                style: `padding: ${px(P.frame)}px;`,
                 x_align: Clutter.ActorAlign.CENTER,
             });
             w.remove_child(av);
@@ -565,25 +599,26 @@ class LockScreenStyle {
         }
         if (w) {
             avatarSize(w._avatar, avatar, this);
-            w.set_style(`spacing: ${px(26)}px;`);
+            w.set_style(`spacing: ${px(P.nameGap)}px;`);
             const labels = w._label instanceof St.Label ? [w._label]
                 : [w._label?._realNameLabel, w._label?._userNameLabel];
-            labels.forEach(l => l?.set_style(`font-size: ${px(30)}px; margin: 0; padding: 0;`));
+            labels.forEach(l => l?.set_style(`font-size: ${px(P.name)}px; margin: 0; padding: 0;`));
         }
 
         // GNOME pads both prompt layouts (24px top, 12px bottom): the design has none
-        prompt.set_style(`width: ${px(380)}px; spacing: ${px(30)}px; padding: 0;`);
-        prompt._inputWell.set_style(`width: ${px(380)}px; padding: 0;`);
+        prompt.set_style(`width: ${px(P.width)}px; spacing: ${px(P.gap)}px; padding: 0;`);
+        prompt._inputWell.set_style(`width: ${px(P.width)}px; padding: 0;`);
+        const pad = P.pad.map(v => `${px(v)}px`).join(' ');
         for (const e of [prompt._passwordEntry, prompt._textEntry]) {
             if (!e)
                 continue;
-            // 48px left, 14px + eye icon right: the text area is centred in the column
-            e.set_style(`font-size: ${px(17)}px; min-height: ${px(30)}px; padding: ${px(10)}px ${px(14)}px ${px(10)}px ${px(48)}px;`);
+            // wide left padding, narrow right + eye icon: the text area is centred in the column
+            e.set_style(`font-size: ${px(P.font)}px; min-height: ${px(P.minH)}px; padding: ${pad};`);
             e.clutter_text.x_align = Clutter.ActorAlign.CENTER;
             centreHint(e, this);
         }
         if (prompt._defaultButtonWell && prompt._hsx2Back)
-            prompt._defaultButtonWell.translation_x = -WELL_SHIFT * k * sf();
+            prompt._defaultButtonWell.translation_x = -P.well * k * sf();
     }
 
     // Underline under the entry: 1px base, an accent line that opens from the centre
@@ -625,7 +660,7 @@ class LockScreenStyle {
         if (instant)
             L.fill.scale_x = scale;
         else
-            L.fill.ease({scale_x: scale, duration: 500, mode: M.EASE_OUT_EXPO});
+            L.fill.ease({scale_x: scale, duration: 350, mode: M.EASE_OUT_CUBIC});
     }
 
     _track(prompt) {
@@ -637,13 +672,14 @@ class LockScreenStyle {
 
     _promptIntro(prompt) {
         const w = prompt._userWell?.child;
+        // GNOME already grows the whole prompt from 0.3 over 300ms: keep these subtle
         if (w) {
-            enter(w._hsx2Frame ?? w._avatar ?? w, {dy: 0, scale: 0.8, duration: 700, bounce: true});
-            enter(w._label, {delay: 110, dy: 14, duration: 700});
+            enter(w._hsx2Frame ?? w._avatar ?? w, {dy: 0, scale: 0.94, duration: 550});
+            enter(w._label, {delay: 60, dy: 8, duration: 500});
         }
-        enter(prompt._inputWell, {delay: 210, dy: 18, duration: 750});
+        enter(prompt._inputWell, {delay: 120, dy: 10, duration: 500});
         if (prompt._hsx2Back?.visible)
-            enter(prompt._hsx2Back, {delay: 300, dy: 14, duration: 750});
+            enter(prompt._hsx2Back, {delay: 170, dy: 8, duration: 500});
     }
 
     // Move the cancel button out of the [cancel][entry][spinner] row onto its own row.
@@ -665,7 +701,7 @@ class LockScreenStyle {
         prompt._inputWell.add_child(btn);
         if (well) {
             well.clear_constraints();
-            well.set({width: 0, translation_x: -WELL_SHIFT * this._sizes().k * sf()});
+            well.set({width: 0, translation_x: -PROMPT.well * this._sizes().k * sf()});
         }
         prompt._mainBox.add_style_class_name('hsx2-input-row');
         prompt._hsx2Back = btn;

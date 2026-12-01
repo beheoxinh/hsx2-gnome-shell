@@ -345,10 +345,10 @@ export class LockStatusStrip {
     intro() {
         this._line.remove_all_transitions();
         this._line.scale_x = 0;
-        this._line.ease({scale_x: 1, delay: 500, duration: 1400, mode: M.EASE_OUT_EXPO});
+        this._line.ease({scale_x: 1, delay: 300, duration: 900, mode: M.EASE_OUT_CUBIC});
         const s = this._stats;
         s.remove_all_transitions();
-        s.set({opacity: 0, translation_y: 16 * sf()});
-        s.ease({opacity: 255, translation_y: 0, delay: 650, duration: 900, mode: M.EASE_OUT_EXPO});
+        s.set({opacity: 0, translation_y: 10 * sf()});
+        s.ease({opacity: 255, translation_y: 0, delay: 350, duration: 700, mode: M.EASE_OUT_CUBIC});
     }
 }
