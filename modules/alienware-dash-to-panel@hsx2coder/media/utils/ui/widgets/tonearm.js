@@ -86,6 +86,9 @@ export const Tonearm = GObject.registerClass(
       }
 
       this._repaintId = _connect(this, "repaint", (area) => this._draw(area));
+
+      // a cascade destroy skips destroy() and only emits the signal
+      this.connect("destroy", () => this._release());
     }
 
     // Public API
@@ -331,6 +334,14 @@ export const Tonearm = GObject.registerClass(
     }
 
     destroy() {
+      this._release();
+      super.destroy();
+    }
+
+    /** Animation and settings handler; runs once, from either path. */
+    _release() {
+      if (this._released) return;
+      this._released = true;
       this._isDestroyed = true;
       this._cancelAnimation();
 
@@ -345,8 +356,6 @@ export const Tonearm = GObject.registerClass(
       }
 
       this._settings = null;
-
-      super.destroy();
     }
   },
 );

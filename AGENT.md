@@ -20,7 +20,8 @@ alienware-hsx2coder-gnome@hsx2coder.github.com/
 │   └── workspacesBoxLayout.js  ← patch _computeWorkspacesBoxForState dùng chung
 ├── migrations/schemas/   ← schema "đông lạnh" chỉ để migrations.js đọc
 ├── schemas/              ← suite schema: 9 enable-* + migration flag
-├── stylesheet.css        ← aggregated, tự động nạp
+├── suite.css             ← aggregated, do _loadStylesheets() nạp (KHÔNG đặt tên
+│                           stylesheet.css: GNOME sẽ tự nạp thêm lần nữa → 2 lần restyle)
 ├── tools/                ← 15 static checks, xem mục 7
 └── modules/              ← 5 module
 ```
@@ -97,7 +98,8 @@ module kia. **Không được tự patch lại hàm này ở nơi khác.**
 
 ```
 suite.enable()
-  ├─ _loadStylesheets()          nạp mọi stylesheet.css tìm thấy
+  ├─ _loadStylesheets()          nạp suite.css + mọi modules/*/stylesheet.css,
+  │                              chạy trong withChromeUnmapped() để không restyle cả shell
   ├─ getSettings(SUITE_SCHEMA)
   ├─ runMigrations()             1 lần, trước khi module đọc schema
   └─ for def of MODULES: if suite[def.enableKey] → _enableModule(def)

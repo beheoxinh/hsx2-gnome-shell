@@ -14,8 +14,13 @@ export class DashApi
     #shellVersion = null;
 
 
-    constructor(dependencies)
+    // shellVersion was dropped by the split, so open() added the bogus
+    // "just-perfection-api-gnome0" class: a fresh class on uiGroup restyles
+    // the whole shell (~35 ms at every unlock). With the real major version
+    // the class is already there (GCM/topbar add it) and St skips the restyle.
+    constructor(dependencies, shellVersion = null)
     {
+        this.#shellVersion = shellVersion;
         this._main = dependencies['Main'] || null;
         this._windowPreview = dependencies['WindowPreview'] || null;
         this._st = dependencies['St'] || null;

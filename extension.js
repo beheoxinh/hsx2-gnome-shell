@@ -6,6 +6,7 @@ import {guardClass} from './lib/guard.js';
 
 import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
+import Meta from 'gi://Meta';
 import St from 'gi://St';
 import {Extension} from 'resource:///org/gnome/shell/extensions/extension.js';
 
@@ -28,6 +29,103 @@ const CLASS_REGISTRY = {
     'alienware-gnome-customizer-manager@hsx2coder': GnomeCustomizerManagerExtension,
 };
 
+/**
+ * Run `fn` with the shell chrome unmapped: every visible child of uiGroup
+ * except the lock screen, the window groups, the modal dialog group and the
+ * on-screen keyboard. Unmapped means visible = false, set back afterwards.
+ *
+ * Tearing the modules down adds and removes style classes on uiGroup and
+ * unloads stylesheets, and St restyles every *mapped* widget under it
+ * synchronously each time (45-95 ms per change with the panels, the dock and
+ * the lock dialog all mapped). The shell runs disable() on the main thread
+ * right before the lock curtain starts, so all of that showed up as a freeze
+ * when locking. Unmapped widgets are only marked dirty and restyle once when
+ * shown again. Nothing is painted while `fn` runs, so the hide never shows.
+ *
+ * A child whose `visible` changes while `fn` runs was set by a module on
+ * purpose and keeps that value.
+ */
+function withChromeUnmapped(fn) {
+    const lm = Main.layoutManager;
+    const keep = new Set([lm.screenShieldGroup, lm.modalDialogGroup, lm.keyboardBox]);
+    const hidden = [];
+    for (const child of lm.uiGroup.get_children()) {
+        if (!child.visible || keep.has(child) || child instanceof Meta.WindowGroup)
+            continue;
+        child.hide();
+        const entry = {child, id: 0, touched: false};
+        entry.id = child.connect('notify::visible', () => {
+            entry.touched = true;
+        });
+        hidden.push(entry);
+    }
+    try {
+        fn();
+    } finally {
+        const alive = new Set(lm.uiGroup.get_children());
+        for (const {child, id, touched} of hidden) {
+            if (!alive.has(child))
+                continue;
+            child.disconnect(id);
+            if (!touched)
+                child.show();
+        }
+    }
+}
+
+/**
+ * Run `fn` with uiGroup's style class changes batched into one.
+ *
+ * The modules toggle dozens of marker classes on uiGroup while they start and
+ * stop (63 per lock/unlock cycle with all modules on), and St restyles the
+ * whole tree under uiGroup on every single add/remove: 8-30 ms each, over
+ * 200 ms per cycle in total. While `fn` runs, add/remove/has on uiGroup work
+ * on a pending list instead; afterwards the list is replayed onto the classes
+ * uiGroup has at that moment (so a change made behind our back is kept) and
+ * written in one go, which restyles once.
+ *
+ * Only JS callers that go through the uiGroup instance are batched, which is
+ * every caller in the suite (lib/API.js, panel/api.js, alt-tab's api.js).
+ */
+function withBatchedUiClasses(fn) {
+    const ug = Main.layoutManager.uiGroup;
+    const ops = [];
+    const split = names => String(names ?? '').split(/\s+/).filter(Boolean);
+    const current = () => {
+        const set = new Set(split(ug.get_style_class_name()));
+        for (const [add, name] of ops) {
+            if (add)
+                set.add(name);
+            else
+                set.delete(name);
+        }
+        return set;
+    };
+    ug.add_style_class_name = names => {
+        for (const name of split(names))
+            ops.push([true, name]);
+    };
+    ug.remove_style_class_name = names => {
+        for (const name of split(names))
+            ops.push([false, name]);
+    };
+    ug.has_style_class_name = name => current().has(name);
+    try {
+        fn();
+    } finally {
+        const wanted = current();
+        delete ug.add_style_class_name;
+        delete ug.remove_style_class_name;
+        delete ug.has_style_class_name;
+        const now = new Set(split(ug.get_style_class_name()));
+        const same = now.size === wanted.size && [...wanted].every(c => now.has(c));
+        if (!same)
+            ug.set_style_class_name([...wanted].join(' ') || null);
+        else if (ops.length > 0)
+            ug.style_changed(); // an add+remove pair is used to force a restyle
+    }
+}
+
 export default class AlienwareSuiteExtension extends Extension {
     constructor(metadata) {
         super(metadata);
@@ -46,11 +144,15 @@ export default class AlienwareSuiteExtension extends Extension {
         this.initTranslations();
 
 
-        try {
-            this._loadStylesheets();
-        } catch (e) {
-            logError(e, '[alienware-suite] stylesheets skipped');
-        }
+        // On unlock this runs while the lock screen is still sliding away;
+        // with the chrome unmapped each load restyles only the lock dialog.
+        withChromeUnmapped(() => {
+            try {
+                this._loadStylesheets();
+            } catch (e) {
+                logError(e, '[alienware-suite] stylesheets skipped');
+            }
+        });
         this._suiteSettings = this.getSettings();
 
         // before any module reads its schema, so a returning user keeps the
@@ -153,16 +255,18 @@ export default class AlienwareSuiteExtension extends Extension {
 
     _enableModules() {
         const validKeys = this._validEnableKeys ?? new Set();
-        for (const def of MODULES) {
-            if (!validKeys.has(def.enableKey))
-                continue;
+        withBatchedUiClasses(() => {
+            for (const def of MODULES) {
+                if (!validKeys.has(def.enableKey))
+                    continue;
 
-            if (this._loaded.has(def.uuid))
-                continue;
+                if (this._loaded.has(def.uuid))
+                    continue;
 
-            if (this._suiteSettings.get_boolean(def.enableKey))
-                this._enableModule(def);
-        }
+                if (this._suiteSettings.get_boolean(def.enableKey))
+                    this._enableModule(def);
+            }
+        });
 
         // Watch toggles once, regardless of which path enabled the modules.
         if (!this._togglesWatched) {
@@ -191,6 +295,12 @@ export default class AlienwareSuiteExtension extends Extension {
             this._suiteSettings?.disconnect(id);
         this._signalIds = [];
 
+        withChromeUnmapped(() => withBatchedUiClasses(() => this._teardown()));
+        this._suiteSettings = null;
+    }
+
+    /** Disable every module, then drop the suite and module stylesheets. */
+    _teardown() {
         for (const def of [...MODULES].reverse()) {
             if (this._loaded.has(def.uuid))
                 this._disableModule(def);
@@ -211,21 +321,28 @@ export default class AlienwareSuiteExtension extends Extension {
             }
             this._loadedStylesheets = null;
         }
-
-        this._suiteSettings = null;
     }
 
     /**
-     * Register every stylesheet in the tree, discovered instead of declared:
-     * the old `hasStylesheet` flag was never read, so the clipboard indicator,
-     * the media controller and the dash were all running unstyled.
+     * Register the suite's own suite.css, then every module stylesheet,
+     * discovered instead of declared: the old `hasStylesheet` flag was never
+     * read, so the clipboard indicator, the media controller and the dash were
+     * all running unstyled.
+     *
+     * The suite's sheet is deliberately not named stylesheet.css. The shell
+     * loads that name itself, outside our control: before enable() and after
+     * disable(), i.e. right at lock and unlock with everything on screen, so
+     * each load restyled the panel and the lock dialog. Loading the same file
+     * a second time from here also replaced the shell's entry in StTheme's
+     * file map, so every lock/unlock cycle left an orphan copy in the theme
+     * and restyles got slower the longer the session ran. Owning the load
+     * fixes both; suite.css goes first, where the shell used to put it.
      */
     _loadStylesheets() {
         const files = [];
-        const own = this.dir.get_child('stylesheet.css');
+        const own = this.dir.get_child('suite.css');
         if (own.query_exists(null))
             files.push(own);
-
         const modulesDir = this.dir.get_child('modules');
         const names = modulesDir.enumerate_children('standard::name', Gio.DIRECTORY_QUERY_FLAGS_NONE, null);
         let info;
@@ -279,10 +396,12 @@ export default class AlienwareSuiteExtension extends Extension {
     _reactToToggle(def) {
         const wantOn = this._suiteSettings.get_boolean(def.enableKey);
         const isOn = this._loaded.has(def.uuid);
-        if (wantOn && !isOn)
-            this._enableModule(def);
-        else if (!wantOn && isOn)
-            this._disableModule(def);
+        withBatchedUiClasses(() => {
+            if (wantOn && !isOn)
+                this._enableModule(def);
+            else if (!wantOn && isOn)
+                this._disableModule(def);
+        });
     }
 
     _enableModule(def) {

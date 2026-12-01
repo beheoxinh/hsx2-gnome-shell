@@ -74,11 +74,10 @@ export const MediaControls = GObject.registerClass(
       this._isDestroyed = false;
 
       // Cascade destroy: the shell can tear down the parent menu item without
-      // calling our destroy(). Flag first so late MPRIS callbacks bail out
-      // instead of writing into disposed slot actors.
-      this.connect("destroy", () => {
-        this._isDestroyed = true;
-      });
+      // calling our destroy(), and only the 'destroy' signal still fires then.
+      // Release everything outside our own actor tree from it, or the settings
+      // handlers keep this dead instance (and all its children) alive.
+      this.connect("destroy", () => this._release());
 
       this._titleScrollLabel = null;
       this._artistScrollLabel = null;
@@ -477,6 +476,18 @@ export const MediaControls = GObject.registerClass(
     }
 
     destroy() {
+      this._release();
+      super.destroy();
+    }
+
+    /**
+     * Drop everything that outlives our actor tree: settings handlers, label
+     * timers, caches. Runs from destroy() and from the 'destroy' signal, so a
+     * cascade destroy by the parent menu releases it too; runs once.
+     */
+    _release() {
+      if (this._released) return;
+      this._released = true;
       // Orphan-timer guard: a ScrollingLabel only cancels its GLib sources in its
       // own destroy(); leaving it alive keeps a 60fps timer writing to a disposed
       // St.Label forever. Release every label owned by this object here.
@@ -521,8 +532,6 @@ export const MediaControls = GObject.registerClass(
       }
 
       PlayerTabs.clearIconCache();
-
-      super.destroy();
     }
   },
 );

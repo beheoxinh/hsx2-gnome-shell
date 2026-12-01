@@ -288,6 +288,14 @@ const TouchpadToggle = GObject.registerClass({
         this.menu.addMenuItem(this.enabledOption);
         this.menu.addMenuItem(this.disabledOption);
         this.menu.addMenuItem(this.offWithMouseOption);
+
+        // QuickSettingsMenu parents item.menu.actor into its overlay and never
+        // removes it, so destroying the toggle alone leaves the whole menu behind
+        // (one copy per Suite disable/enable, i.e. per lock).
+        this.connect('destroy', () => {
+            this.menu?.destroy();
+            this.menu = null;
+        });
     }
 
     updateState(state) {

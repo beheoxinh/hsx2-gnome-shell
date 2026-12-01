@@ -46,30 +46,14 @@ export const MediaIndicator = GObject.registerClass(
       // A cascade destroy (panelBox.destroy() on a panel reset with a
       // standalone panel) never calls our JS destroy() override, so the
       // MPRIS manager -- DBus subscriptions plus a 1 s position poll -- must
-      // be released here too, or one manager leaks per panel reset.
+      // be released here too, or one manager leaks per panel reset. The same
+      // goes for the panel label, the popup controls and the handler objects:
+      // their settings handlers kept every dead instance alive, and each one
+      // logged "has been already disposed" whenever those keys changed.
       this.connect('destroy', () => {
-        try {
-          this._state._isDestroyed = true;
-          this._state._sessionChanging = true;
-          this._state._safetyLock = true;
-        } catch (_e) {}
-        try {
-          this._manager?.destroy();
-        } catch (_e) {}
-        this._manager = null;
-        if (this._state?._settingsChangedId && this._settings) {
-          try {
-            this._settings.disconnect(this._state._settingsChangedId);
-          } catch (_e) {}
-          this._state._settingsChangedId = 0;
-        }
-        for (const key of ['_applyHideSourceId', '_initSourceId',
-          '_reinitSourceId', '_reinitDelaySourceId']) {
-          if (this[key]) {
-            GLib.Source.remove(this[key]);
-            this[key] = null;
-          }
-        }
+        if (this._destroyedOnce) return;
+        this._destroyedOnce = true;
+        this._teardownParts(true);
       });
 
       this._panelUI = new PanelUI(this);
@@ -327,7 +311,23 @@ export const MediaIndicator = GObject.registerClass(
       // and by MediaController's own 'destroy' signal handler.
       if (this._destroyedOnce) return;
       this._destroyedOnce = true;
+      this._teardownParts(false);
+      try {
+        super.destroy();
+      } catch (e) {
+        console.warn('[dash-to-panel] indicator teardown step failed: ' +
+          ((e && e.message) ? e.message : e));
+      }
+    }
 
+    /**
+     * Everything but our own actor: MPRIS manager, sources, handlers, the
+     * panel label and the popup controls.
+     * @param {boolean} cascade true when the parent destroyed us (only the
+     *   'destroy' signal fired); the popup controls may already be disposed
+     *   then, so they are released instead of destroyed.
+     */
+    _teardownParts(cascade) {
       // Set every death flag BEFORE touching any widget: an MPRIS
       // PropertiesChanged callback can land on this same main-loop iteration,
       // between controls.destroy() and state.destroy(). If _isDestroyed is
@@ -385,7 +385,9 @@ export const MediaIndicator = GObject.registerClass(
       }
 
       if (this._menuStateChangedId) {
-        this.menu.disconnect(this._menuStateChangedId);
+        try {
+          this.menu?.disconnect(this._menuStateChangedId);
+        } catch (_e) {}
         this._menuStateChangedId = null;
       }
 
@@ -400,16 +402,20 @@ export const MediaIndicator = GObject.registerClass(
       }
 
       // Each step is isolated: an already-disposed actor throws, and an
-      // unguarded throw here would skip every step after it -- including
-      // super.destroy(), which leaves the indicator's own actors alive.
+      // unguarded throw here would skip every step after it.
       const steps = [
         () => { if (this._eventHandlers) { this._eventHandlers.destroy(); this._eventHandlers = null; } },
         () => { if (this._playerHandlers) { this._playerHandlers.destroy(); this._playerHandlers = null; } },
-        () => { if (this._controls) { this._controls.destroy(); this._controls = null; } },
+        () => {
+          if (!this._controls) return;
+          const controls = this._controls;
+          this._controls = null;
+          if (cascade) controls._release();
+          else controls.destroy();
+        },
         () => { if (this._panelUI) { this._panelUI.destroy(); this._panelUI = null; } },
         () => { if (this._state) { this._state.destroy(); } },
         () => { if (this._manager) { this._manager.destroy(); this._manager = null; } },
-        () => super.destroy(),
       ];
       for (const step of steps) {
         try {

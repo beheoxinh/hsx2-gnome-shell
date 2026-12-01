@@ -91,6 +91,8 @@ export const PlayerTabs = GObject.registerClass(
       this._settings = null;
       this._settingsSignalIds = [];
       this._buttonEntries = [];
+      // a cascade destroy skips destroy() and only emits the signal
+      this.connect("destroy", () => this._release());
       this._pinClickId = 0;
       this._pinEnterId = 0;
       this._pinLeaveId = 0;
@@ -773,6 +775,14 @@ export const PlayerTabs = GObject.registerClass(
     }
 
     destroy() {
+      this._release();
+      super.destroy();
+    }
+
+    /** Settings handlers, timers, button handlers; runs once, from either path. */
+    _release() {
+      if (this._released) return;
+      this._released = true;
       if (this._settingsSignalIds && this._settings) {
         for (const id of this._settingsSignalIds) {
           try { this._settings.disconnect(id); } catch (_) {}
@@ -837,8 +847,6 @@ export const PlayerTabs = GObject.registerClass(
       this._tabRow = null;
       this._pinButton = null;
       this._pinIcon = null;
-
-      super.destroy();
     }
   },
 );

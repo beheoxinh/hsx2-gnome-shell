@@ -135,6 +135,9 @@ export const AlbumArt = GObject.registerClass(
           if (!this._isDestroyed) this._applySize();
         },
       );
+
+      // a cascade destroy skips destroy() and only emits the signal
+      this.connect("destroy", () => this._release());
     }
 
     setPlayer(manager, playerName) {
@@ -577,6 +580,14 @@ export const AlbumArt = GObject.registerClass(
     }
 
     destroy() {
+      this._release();
+      super.destroy();
+    }
+
+    /** Settings handler, rotation and caches; runs once, from either path. */
+    _release() {
+      if (this._released) return;
+      this._released = true;
       this._isDestroyed = true;
 
       this.stopRotation();
@@ -594,7 +605,6 @@ export const AlbumArt = GObject.registerClass(
 
       this._coverCache.clear();
       this._currentArtUrl = null;
-      super.destroy();
     }
   },
 );

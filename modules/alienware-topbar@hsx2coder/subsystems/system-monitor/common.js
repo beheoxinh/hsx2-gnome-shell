@@ -9,7 +9,21 @@ function parse_bytearray(maybeBA) {
     return decoder.decode(maybeBA);
 }
 
-function check_sensors(sensor_type) {
+// The scan reads every hwmon chip's files synchronously (~50 ms for "temp"
+// on a 24-thread machine) and the applet is rebuilt on every unlock, so keep
+// the result for the life of the process. Callers that miss a label ask for
+// a fresh scan (a chip whose driver loaded later).
+const sensorCache = new Map();
+
+function check_sensors(sensor_type, { fresh = false } = {}) {
+    if (!fresh && sensorCache.has(sensor_type))
+        return { ...sensorCache.get(sensor_type) };
+    const sensors = scan_sensors(sensor_type);
+    sensorCache.set(sensor_type, sensors);
+    return { ...sensors };
+}
+
+function scan_sensors(sensor_type) {
     const hwmon_path = '/sys/class/hwmon/';
     const hwmon_dir = Gio.file_new_for_path(hwmon_path);
 

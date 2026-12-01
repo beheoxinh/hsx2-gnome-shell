@@ -69,7 +69,7 @@ export function run({assert}) {
         'stylesheets do not use comma-separated box-shadow unsupported by St',
         () => {
             for (const cssPath of [
-                'stylesheet.css',
+                'suite.css',
                 'modules/alienware-topbar@hsx2coder/stylesheet.css',
                 'modules/alienware-dash-to-panel@hsx2coder/stylesheet.css',
                 'modules/alienware-advanced-alt-tab@hsx2coder/stylesheet.css',

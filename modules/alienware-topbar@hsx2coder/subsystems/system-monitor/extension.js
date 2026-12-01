@@ -2894,6 +2894,12 @@ const Thermal = class SystemMonitor_Thermal extends ElementBase {
 
         let label = Schema.get_string(this.elt + '-sensor-label');
         let sfile = this.sensors[label];
+        if (sfile === undefined && !this._rescanned) {
+            // the cached scan may predate this chip's driver
+            this._rescanned = true;
+            this.sensors = check_sensors('temp', { fresh: true });
+            sfile = this.sensors[label];
+        }
         if (sfile === undefined) {
             const validLabels = Object.keys(this.sensors);
             // Hardware labels change between kernels (e.g. an old
@@ -3069,6 +3075,12 @@ const Fan = class SystemMonitor_Fan extends ElementBase {
 
         let label = Schema.get_string(this.elt + '-sensor-label');
         let sfile = this.sensors[label];
+        if (sfile === undefined && !this._rescanned) {
+            // the cached scan may predate this chip's driver
+            this._rescanned = true;
+            this.sensors = check_sensors('fan', { fresh: true });
+            sfile = this.sensors[label];
+        }
         if (sfile === undefined && this.display_error) {
             const validLabels = Object.keys(this.sensors).join(', ');
             sm_log(`Invalid fan sensor label: "${label}" (valid choices: ${validLabels})`, 'error');
@@ -3187,7 +3199,18 @@ const Gpu = class SystemMonitor_Gpu extends ElementBase {
         this.mem = 0;
         this.total = 0;
         this.tip_format();
-        this.update();
+        // The first refresh spawns gpu_usage.sh; run it after the panel is
+        // built instead of inside the unlock-time enable() burst.
+        this._firstUpdateId = GLib.idle_add(GLib.PRIORITY_DEFAULT_IDLE, () => {
+            this._firstUpdateId = 0;
+            if (!this._gpuDestroyed)
+                this.update();
+            return GLib.SOURCE_REMOVE;
+        });
+        // a parent cascade destroys the actor without calling destroy()
+        this.actor.connect('destroy', () => {
+            this._gpuDestroyed = true;
+        });
     }
     _unit(total) {
         this.total = total;
@@ -3202,6 +3225,10 @@ const Gpu = class SystemMonitor_Gpu extends ElementBase {
     }
     destroy() {
         this._gpuDestroyed = true;
+        if (this._firstUpdateId) {
+            GLib.source_remove(this._firstUpdateId);
+            this._firstUpdateId = 0;
+        }
         this._gpuCancellable?.cancel();
         this._gpuCancellable = null;
         super.destroy();
