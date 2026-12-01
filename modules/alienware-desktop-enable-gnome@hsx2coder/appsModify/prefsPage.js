@@ -34,6 +34,19 @@ function flatButton(icon, tooltip, fn) {
     return b;
 }
 
+// [label, predicate] for the list's filter drop-down; first is the default.
+const FILTERS = [
+    ['All Launchers', () => true],
+    ['In App Grid', e => e.visible],
+    ['Not in App Grid', e => !e.visible && !e.hidden && !e.error],
+    ['Removed', e => e.hidden],
+    ['Your Files', e => e.writable && !e.shadowed.length],
+    ['Your Copies', e => D.isOverride(e)],
+    ['System', e => e.source === D.Source.SYSTEM],
+    ['Flatpak / Snap', e => e.source === D.Source.FLATPAK || e.source === D.Source.SNAP],
+    ['Errors', e => !!e.error],
+];
+
 // A row is rebuilt only when what it shows can have changed.
 const rowKey = e => `${e.path}|${e.mtime}|${e.shadowed.join(':')}`;
 
@@ -45,7 +58,7 @@ export class AppsModifyPage {
         this._shown = [];
         this._dups = null;
         this._refreshId = 0;
-        this._showHidden = false;
+        this._filterFn = FILTERS[0][1];
         this._loaded = false;
         this._destroyed = false;
 
@@ -149,23 +162,23 @@ export class AppsModifyPage {
         this._cleanRow.connect('activated', () => this._openCleanup());
         this.toolsGroup.add(this._cleanRow);
 
-        const hiddenRow = new Adw.SwitchRow({
-            title: 'Show All Launchers',
-            subtitle: 'Include launchers the app grid does not show (NoDisplay, removed by packages, other desktops).',
-        });
-        hiddenRow.add_prefix(new Gtk.Image({icon_name: 'view-reveal-symbolic'}));
-        hiddenRow.connect('notify::active', () => {
-            this._showHidden = hiddenRow.active;
-            this._filter();
-        });
-        this.toolsGroup.add(hiddenRow);
     }
 
     _buildListGroup() {
-        this._search = new Gtk.SearchEntry({placeholder_text: 'Search name, ID or command', valign: Gtk.Align.CENTER, width_chars: 26});
+        this._search = new Gtk.SearchEntry({placeholder_text: 'Search name, ID or command', valign: Gtk.Align.CENTER, width_chars: 20});
         this._search.connect('search-changed', () => this._filter());
         this.listGroup = new Adw.PreferencesGroup({title: 'Installed Apps'});
         const suffix = new Gtk.Box({spacing: 6});
+        const kinds = new Gtk.DropDown({
+            model: Gtk.StringList.new(FILTERS.map(([label]) => label)),
+            valign: Gtk.Align.CENTER,
+            tooltip_text: 'Filter',
+        });
+        kinds.connect('notify::selected', () => {
+            this._filterFn = FILTERS[kinds.selected]?.[1] ?? FILTERS[0][1];
+            this._filter();
+        });
+        suffix.append(kinds);
         suffix.append(this._search);
         suffix.append(flatButton('view-refresh-symbolic', 'Reload', () => this.refresh()));
         this.listGroup.set_header_suffix(suffix);
@@ -235,9 +248,7 @@ export class AppsModifyPage {
         let shown = 0;
         for (const {entry: e, row} of this._shown) {
             const match = !q || [e.name, e.id, e.exec].some(s => s.toLowerCase().includes(q));
-            // Launchers the user removed stay listed so they can be restored.
-            const relevant = e.visible || e.error !== null || (e.hidden && e.writable);
-            row.visible = match && (this._showHidden || relevant);
+            row.visible = match && this._filterFn(e);
             if (row.visible)
                 shown++;
         }
