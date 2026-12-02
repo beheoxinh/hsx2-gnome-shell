@@ -1,0 +1,9 @@
+// Installed by alienware-proxy install.sh: lets the user who installed the
+// proxy turn it on and off from Quick Settings without a password prompt,
+// while sitting at the machine. The helper only accepts a proxy server and
+// routing options, it cannot run anything else as root.
+polkit.addRule(function(action, subject) {
+    if (action.id == "org.hsx2coder.alienware.proxy.manage" &&
+        subject.user == "@USER@" && subject.local && subject.active)
+        return polkit.Result.YES;
+});

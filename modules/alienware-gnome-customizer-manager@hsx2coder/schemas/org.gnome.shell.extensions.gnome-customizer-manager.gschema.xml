@@ -87,6 +87,84 @@
       <summary>Airplane mode toggle in quick settings</summary>
     </key>
 
+    <!-- System proxy (sing-box TUN), see subsystems/proxy -->
+    <key name="quick-settings-proxy" type="b">
+      <default>false</default>
+      <summary>Proxy toggle in quick settings</summary>
+      <description>Routes all traffic of the machine through an HTTP or SOCKS5 proxy with sing-box. Needs sing-box and the proxy service installed.</description>
+    </key>
+
+    <key name="proxy-profiles" type="s">
+      <default>'[]'</default>
+      <summary>Proxy servers</summary>
+      <description>JSON list of {id, name, type, host, port, username, insecure}. Passwords are kept in the keyring.</description>
+    </key>
+
+    <key name="proxy-active-profile" type="s">
+      <default>''</default>
+      <summary>Id of the proxy server in use</summary>
+    </key>
+
+    <key name="proxy-dns" type="s">
+      <choices>
+        <choice value="cloudflare"/>
+        <choice value="google"/>
+        <choice value="quad9"/>
+        <choice value="adguard"/>
+        <choice value="custom"/>
+      </choices>
+      <default>'cloudflare'</default>
+      <summary>DNS over HTTPS server used while the proxy is on</summary>
+    </key>
+
+    <key name="proxy-dns-custom" type="s">
+      <default>''</default>
+      <summary>Custom DNS over HTTPS URL</summary>
+    </key>
+
+    <key name="proxy-udp" type="s">
+      <choices>
+        <choice value="auto"/>
+        <choice value="block"/>
+        <choice value="direct"/>
+      </choices>
+      <default>'auto'</default>
+      <summary>UDP traffic</summary>
+      <description>auto: through SOCKS5 proxies, blocked for HTTP proxies (browsers fall back from QUIC to TCP). block: always blocked. direct: bypasses the proxy.</description>
+    </key>
+
+    <key name="proxy-ipv6" type="b">
+      <default>false</default>
+      <summary>Send IPv6 through the proxy</summary>
+      <description>When off, IPv6 connections are refused so applications use IPv4, and nothing leaks around the proxy.</description>
+    </key>
+
+    <key name="proxy-bypass-lan" type="b">
+      <default>true</default>
+      <summary>Local network goes direct</summary>
+    </key>
+
+    <key name="proxy-bypass" type="as">
+      <default>[]</default>
+      <summary>Domains and IP ranges that go direct</summary>
+    </key>
+
+    <key name="proxy-show-indicator" type="b">
+      <default>true</default>
+      <summary>Top bar icon while the proxy is on</summary>
+    </key>
+
+    <key name="proxy-log-level" type="s">
+      <choices>
+        <choice value="error"/>
+        <choice value="warn"/>
+        <choice value="info"/>
+        <choice value="debug"/>
+      </choices>
+      <default>'warn'</default>
+      <summary>sing-box log level (journalctl -u alienware-proxy)</summary>
+    </key>
+
     <!-- Theme -->
     <key type="b" name="theme">
       <default>true</default>

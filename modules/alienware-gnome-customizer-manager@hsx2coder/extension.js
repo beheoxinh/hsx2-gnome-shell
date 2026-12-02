@@ -36,6 +36,7 @@ import {NotificationConfiguratorSubsystem} from './subsystems/notification-confi
 import {QuickSettingsCustomizer} from './subsystems/panel-menus/quick-settings.js';
 import {DateMenuCustomizer} from './subsystems/panel-menus/date-menu.js';
 import {LockScreenSubsystem} from './subsystems/lock-screen/subsystem.js';
+import {ProxyController} from './subsystems/proxy/indicator.js';
 
 /**
  * slow_down_factor for animation values 2..8 (0 = off, 1 = GNOME default).
@@ -50,6 +51,7 @@ export default class GnomeCustomizerManagerExtension extends Extension {
     #notifications = null;
     #shellTheme = null;
     #quickSettings = null;
+    #proxy = null;
     #dateMenu = null;
     #lockScreen = null;
 
@@ -90,6 +92,14 @@ export default class GnomeCustomizerManagerExtension extends Extension {
             logError(e, '[GCM] quick settings start failed');
         }
         try {
+            // only the toggle comes and goes with the extension; the proxy
+            // service itself keeps running across lock/unlock
+            this.#proxy = new ProxyController(settings);
+            this.#proxy.start();
+        } catch (e) {
+            logError(e, '[GCM] proxy toggle start failed');
+        }
+        try {
             this.#dateMenu = new DateMenuCustomizer(settings, this.#api, shellVersion);
             this.#dateMenu.start();
         } catch (e) {
@@ -125,6 +135,7 @@ export default class GnomeCustomizerManagerExtension extends Extension {
             ['shell theme', this.#shellTheme],
             ['lock screen', this.#lockScreen],
             ['date menu', this.#dateMenu],
+            ['proxy toggle', this.#proxy],
             ['quick settings', this.#quickSettings],
             ['customizer manager', this.#manager],
         ]) {
@@ -139,6 +150,7 @@ export default class GnomeCustomizerManagerExtension extends Extension {
         this.#lockScreen = null;
         this.#dateMenu = null;
         this.#quickSettings = null;
+        this.#proxy = null;
         this.#manager = null;
 
         try {

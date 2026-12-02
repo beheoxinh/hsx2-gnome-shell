@@ -8,6 +8,8 @@ import Adw from 'gi://Adw';
 import Gio from 'gi://Gio';
 import Gtk from 'gi://Gtk';
 
+import {buildProxyGroup} from '../proxy/prefs.js';
+
 const FLAGS = Gio.SettingsBindFlags.DEFAULT;
 
 const TOPBAR_SCHEMA = 'org.gnome.shell.extensions.alienware-topbar';
@@ -169,7 +171,17 @@ export function buildClockPage(settings, moduleDir) {
     });
 }
 
-/** @param {Gio.Settings} settings gnome-customizer-manager settings */
-export function buildQuickSettingsPage(settings) {
-    return buildPage(settings, QUICK_SETTINGS_PAGE);
+/**
+ * @param {Gio.Settings} settings gnome-customizer-manager settings
+ * @param {{action?: string}} [target] deep link; action 'proxy' opens the
+ *   proxy configuration dialog
+ */
+export function buildQuickSettingsPage(settings, target = {}) {
+    const page = buildPage(settings, QUICK_SETTINGS_PAGE);
+    try {
+        page.add(buildProxyGroup(settings, {openDialog: target.action === 'proxy'}));
+    } catch (e) {
+        logError(e, '[GCM] proxy preferences failed');
+    }
+    return page;
 }

@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE policyconfig PUBLIC
+ "-//freedesktop//DTD PolicyKit Policy Configuration 1.0//EN"
+ "http://www.freedesktop.org/standards/PolicyKit/1/policyconfig.dtd">
+<policyconfig>
+  <vendor>Alienware GNOME suite</vendor>
+  <action id="org.hsx2coder.alienware.proxy.manage">
+    <description>Turn the system proxy on or off</description>
+    <message>Authentication is required to change the system proxy</message>
+    <icon_name>network-vpn-symbolic</icon_name>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>auth_admin_keep</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/local/libexec/alienware-proxy-helper</annotate>
+  </action>
+</policyconfig>

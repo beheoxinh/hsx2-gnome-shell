@@ -1,0 +1,402 @@
+#!/usr/bin/python3 -I
+# alienware-proxy-helper: the only code that runs as root for the Quick
+# Settings proxy. Installed to /usr/local/libexec by install.sh and started
+# through pkexec (polkit action org.hsx2coder.alienware.proxy.manage).
+#
+# It never runs a configuration it was handed. The caller sends a small JSON
+# description of the proxy on stdin; every field is checked here and the
+# sing-box configuration is generated from scratch, so a local process that
+# can reach this helper can only choose which proxy the machine uses, not
+# make root (or the sing-box service) read or write anything else.
+#
+# Commands:
+#   version              print the helper version
+#   render               validate stdin, print the sing-box config (no root)
+#   apply                validate stdin, write the config, restart if running
+#   start                apply, then enable and start the service
+#   stop                 stop and disable the service
+#
+# Exit status: 0 ok, 2 invalid input, 3 sing-box rejected the config,
+# 4 systemctl failed, 5 cannot resolve the proxy server.
+
+import ipaddress
+import json
+import os
+import re
+import socket
+import subprocess
+import sys
+import tempfile
+import urllib.parse
+
+VERSION = 1
+
+CONF_DIR = '/etc/alienware-proxy'
+CONF_PATH = CONF_DIR + '/config.json'
+UNIT = 'alienware-proxy.service'
+SING_BOX = '/usr/bin/sing-box'
+SYSTEMCTL = '/usr/bin/systemctl'
+MAX_INPUT = 64 * 1024
+MAX_BYPASS = 512
+
+# Tailscale (CGNAT range and its ULA) never goes through the proxy: its own
+# routing table and fwmark rules come before ours, this keeps it explicit.
+ALWAYS_DIRECT = ['100.64.0.0/10', 'fd7a:115c:a1e0::/48']
+
+# DNS over HTTPS through the proxy. An IP literal avoids a bootstrap lookup;
+# server_name keeps certificate verification on the provider's host name.
+DNS_PRESETS = {
+    'cloudflare': ('1.1.1.1', 'cloudflare-dns.com', '/dns-query'),
+    'google': ('8.8.8.8', 'dns.google', '/dns-query'),
+    'quad9': ('9.9.9.9', 'dns.quad9.net', '/dns-query'),
+    'adguard': ('94.140.14.14', 'dns.adguard-dns.com', '/dns-query'),
+}
+
+HOST_RE = re.compile(r'^(?=.{1,253}$)([A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)*'
+                     r'[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?$')
+DOMAIN_RE = re.compile(r'^(?=.{1,253}$)([A-Za-z0-9_](?:[A-Za-z0-9_-]{0,61}[A-Za-z0-9])?\.)*'
+                       r'[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?$')
+
+
+class InputError(Exception):
+    pass
+
+
+def fail(code, message):
+    print(message, file=sys.stderr)
+    sys.exit(code)
+
+
+def text(value, name, limit=256, allow_empty=True):
+    if value is None:
+        value = ''
+    if not isinstance(value, str):
+        raise InputError(f'{name} must be a string')
+    if len(value) > limit:
+        raise InputError(f'{name} is too long')
+    if any(ord(c) < 0x20 or ord(c) == 0x7f for c in value):
+        raise InputError(f'{name} contains control characters')
+    if not allow_empty and not value:
+        raise InputError(f'{name} is empty')
+    return value
+
+
+def choice(value, name, choices, default):
+    if value is None:
+        return default
+    if value not in choices:
+        raise InputError(f'{name} must be one of {", ".join(choices)}')
+    return value
+
+
+def flag(value, name, default):
+    if value is None:
+        return default
+    if not isinstance(value, bool):
+        raise InputError(f'{name} must be true or false')
+    return value
+
+
+def is_ip(value):
+    try:
+        ipaddress.ip_address(value)
+        return True
+    except ValueError:
+        return False
+
+
+def host(value, name):
+    value = text(value, name, 253, allow_empty=False).strip()
+    if value.startswith('[') and value.endswith(']'):
+        value = value[1:-1]
+    if is_ip(value) or HOST_RE.match(value):
+        return value
+    raise InputError(f'{name} is not a valid host name or IP address')
+
+
+def port(value, name):
+    if isinstance(value, bool) or not isinstance(value, int) or not 1 <= value <= 65535:
+        raise InputError(f'{name} must be a number from 1 to 65535')
+    return value
+
+
+def parse_bypass(entries):
+    """Split the user's direct list into domain suffixes and IP ranges."""
+    if entries is None:
+        entries = []
+    if not isinstance(entries, list) or len(entries) > MAX_BYPASS:
+        raise InputError(f'bypass must be a list of at most {MAX_BYPASS} entries')
+    domains, cidrs = [], []
+    for raw in entries:
+        entry = text(raw, 'bypass entry', 253).strip().lower()
+        if not entry:
+            continue
+        if entry.startswith('*.'):
+            entry = entry[2:]
+        entry = entry.lstrip('.')
+        try:
+            cidrs.append(str(ipaddress.ip_network(entry, strict=False)))
+            continue
+        except ValueError:
+            pass
+        if not DOMAIN_RE.match(entry):
+            raise InputError(f'bypass entry "{raw}" is neither a domain nor an IP range')
+        domains.append(entry)
+    return sorted(set(domains)), sorted(set(cidrs))
+
+
+def resolve(name, ipv6):
+    """IP of the proxy server, looked up once before sing-box starts.
+
+    sing-box would otherwise resolve it through the system resolver, whose
+    own upstream queries are captured by the TUN and sent to the proxy whose
+    address is being looked up.
+    """
+    if is_ip(name):
+        return name
+    try:
+        infos = socket.getaddrinfo(name, None, type=socket.SOCK_STREAM)
+    except OSError as e:
+        fail(5, f'cannot resolve proxy server {name}: {e.strerror or e}')
+    v4 = [i[4][0] for i in infos if i[0] == socket.AF_INET]
+    v6 = [i[4][0] for i in infos if i[0] == socket.AF_INET6]
+    if v4:
+        return v4[0]
+    if v6 and ipv6:
+        return v6[0]
+    fail(5, f'proxy server {name} has no usable address')
+
+
+def parse(raw):
+    try:
+        req = json.loads(raw)
+    except ValueError:
+        raise InputError('input is not valid JSON')
+    if not isinstance(req, dict):
+        raise InputError('input must be a JSON object')
+
+    server = req.get('server')
+    if not isinstance(server, dict):
+        raise InputError('server is missing')
+
+    cfg = {
+        'type': choice(server.get('type'), 'server.type', ['http', 'https', 'socks5'], None),
+        'host': host(server.get('host'), 'server.host'),
+        'port': port(server.get('port'), 'server.port'),
+        'username': text(server.get('username'), 'server.username'),
+        'password': text(server.get('password'), 'server.password', 1024),
+        'insecure': flag(server.get('insecure'), 'server.insecure', False),
+        'ipv6': flag(req.get('ipv6'), 'ipv6', False),
+        'bypass_lan': flag(req.get('bypass_lan'), 'bypass_lan', True),
+        'udp': choice(req.get('udp'), 'udp', ['auto', 'block', 'direct'], 'auto'),
+        'log_level': choice(req.get('log_level'), 'log_level',
+                            ['error', 'warn', 'info', 'debug'], 'warn'),
+    }
+    if cfg['type'] is None:
+        raise InputError('server.type is missing')
+
+    dns = req.get('dns') or {}
+    if not isinstance(dns, dict):
+        raise InputError('dns must be an object')
+    cfg['dns'] = choice(dns.get('preset'), 'dns.preset', [*DNS_PRESETS, 'custom'], 'cloudflare')
+    if cfg['dns'] == 'custom':
+        url = urllib.parse.urlsplit(text(dns.get('url'), 'dns.url', 512, allow_empty=False))
+        if url.scheme != 'https' or not url.hostname:
+            raise InputError('dns.url must be an https:// URL')
+        cfg['dns_url'] = (host(url.hostname, 'dns.url host'), url.port or 443,
+                          url.path or '/dns-query')
+
+    cfg['domains'], cfg['cidrs'] = parse_bypass(req.get('bypass'))
+    return cfg
+
+
+def render(cfg, server_ip):
+    proxy = {
+        'tag': 'proxy',
+        'server': server_ip,
+        'server_port': cfg['port'],
+    }
+    if cfg['type'] == 'socks5':
+        proxy.update(type='socks', version='5')
+    else:
+        proxy['type'] = 'http'
+        if cfg['type'] == 'https':
+            proxy['tls'] = {
+                'enabled': True,
+                'server_name': cfg['host'],
+                'insecure': cfg['insecure'],
+            }
+    if cfg['username']:
+        proxy['username'] = cfg['username']
+        proxy['password'] = cfg['password']
+
+    if cfg['dns'] == 'custom':
+        dns_host, dns_port, dns_path = cfg['dns_url']
+        remote = {'type': 'https', 'server': dns_host, 'server_port': dns_port,
+                  'path': dns_path, 'tls': {'enabled': True, 'server_name': dns_host}}
+    else:
+        dns_ip, dns_name, dns_path = DNS_PRESETS[cfg['dns']]
+        remote = {'type': 'https', 'server': dns_ip, 'path': dns_path,
+                  'tls': {'enabled': True, 'server_name': dns_name}}
+    remote.update(tag='remote', detour='proxy')
+
+    dns_rules = []
+    if cfg['domains']:
+        dns_rules.append({'domain_suffix': cfg['domains'], 'server': 'local'})
+
+    rules = [
+        {'action': 'sniff'},
+        {'protocol': 'dns', 'action': 'hijack-dns'},
+    ]
+    if cfg['bypass_lan']:
+        rules.append({'ip_is_private': True, 'outbound': 'direct'})
+    if cfg['domains']:
+        rules.append({'domain_suffix': cfg['domains'], 'outbound': 'direct'})
+    if cfg['cidrs']:
+        rules.append({'ip_cidr': cfg['cidrs'], 'outbound': 'direct'})
+    if not cfg['ipv6']:
+        # DNS hands out A records only; anything still dialing IPv6 is told
+        # "unreachable" so it falls back to IPv4 instead of leaking direct
+        rules.append({'ip_version': 6, 'action': 'reject'})
+
+    # An HTTP proxy only carries TCP. "auto" rejects UDP for it, so browsers
+    # drop QUIC and fall back to TCP at once; SOCKS5 relays UDP itself.
+    udp = cfg['udp']
+    if udp == 'auto':
+        udp = 'proxy' if cfg['type'] == 'socks5' else 'block'
+    if udp == 'block':
+        rules.append({'network': 'udp', 'action': 'reject'})
+    elif udp == 'direct':
+        rules.append({'network': 'udp', 'outbound': 'direct'})
+
+    exclude = list(ALWAYS_DIRECT)
+    # connections to the proxy server itself (curl tests, a browser using it
+    # explicitly) must not be wrapped into a second trip through the proxy
+    exclude.append(str(ipaddress.ip_network(server_ip)))
+    exclude.extend(cfg['cidrs'])
+
+    # IPv6 is always captured (and rejected above unless enabled) so it
+    # cannot slip past the proxy on dual-stack networks
+    address = ['172.19.0.1/30', 'fdfe:dcba:9876::1/126']
+
+    return {
+        'log': {'level': cfg['log_level'], 'timestamp': False},
+        'dns': {
+            'servers': [
+                remote,
+                # bypassed domains are resolved by the network's own DNS
+                {'type': 'dhcp', 'tag': 'local'},
+            ],
+            'rules': dns_rules,
+            'final': 'remote',
+            'strategy': 'prefer_ipv4' if cfg['ipv6'] else 'ipv4_only',
+        },
+        'inbounds': [{
+            'type': 'tun',
+            'tag': 'tun-in',
+            'interface_name': 'awproxy0',
+            'address': address,
+            'mtu': 9000,
+            'auto_route': True,
+            'strict_route': False,
+            # AdGuardHome/resolved stay the system resolver; their upstream
+            # queries are caught by the hijack-dns rule instead
+            'dns_mode': 'disabled',
+            'route_exclude_address': sorted(set(exclude)),
+            'stack': 'system',
+        }],
+        'outbounds': [proxy, {'type': 'direct', 'tag': 'direct'}],
+        'route': {
+            'rules': rules,
+            'final': 'proxy',
+            'auto_detect_interface': True,
+            'default_domain_resolver': 'local',
+        },
+    }
+
+
+def check_config(path):
+    proc = subprocess.run([SING_BOX, 'check', '-c', path],
+                          capture_output=True, text=True, timeout=30)
+    if proc.returncode != 0:
+        fail(3, 'sing-box rejected the configuration: ' +
+             (proc.stderr or proc.stdout).strip()[-800:])
+
+
+def systemctl(*args):
+    proc = subprocess.run([SYSTEMCTL, *args, UNIT], capture_output=True, text=True, timeout=60)
+    if proc.returncode != 0:
+        fail(4, f'systemctl {" ".join(args)} failed: {(proc.stderr or proc.stdout).strip()[-800:]}')
+
+
+def is_active():
+    return subprocess.run([SYSTEMCTL, 'is-active', '--quiet', UNIT]).returncode == 0
+
+
+def read_request():
+    raw = sys.stdin.buffer.read(MAX_INPUT + 1)
+    if len(raw) > MAX_INPUT:
+        fail(2, 'input is too large')
+    try:
+        return parse(raw.decode('utf-8'))
+    except (InputError, UnicodeDecodeError) as e:
+        fail(2, f'invalid proxy settings: {e}')
+
+
+def write_config(config):
+    import grp
+    gid = grp.getgrnam('sing-box').gr_gid
+    os.makedirs(CONF_DIR, mode=0o750, exist_ok=True)
+    os.chown(CONF_DIR, 0, gid)
+    os.chmod(CONF_DIR, 0o750)
+    fd, tmp = tempfile.mkstemp(dir=CONF_DIR, prefix='.config-', suffix='.json')
+    try:
+        with os.fdopen(fd, 'w') as f:
+            json.dump(config, f, indent=2)
+            f.write('\n')
+        os.chown(tmp, 0, gid)
+        os.chmod(tmp, 0o640)
+        check_config(tmp)
+        os.replace(tmp, CONF_PATH)
+    finally:
+        if os.path.exists(tmp):
+            os.unlink(tmp)
+
+
+def main():
+    if len(sys.argv) != 2:
+        fail(2, 'usage: alienware-proxy-helper version|render|apply|start|stop')
+    cmd = sys.argv[1]
+
+    if cmd == 'version':
+        print(VERSION)
+        return
+
+    if cmd == 'render':
+        cfg = read_request()
+        server_ip = cfg['host'] if is_ip(cfg['host']) else '192.0.2.1'
+        json.dump(render(cfg, server_ip), sys.stdout, indent=2)
+        print()
+        return
+
+    if cmd not in ('apply', 'start', 'stop'):
+        fail(2, f'unknown command {cmd}')
+    if os.geteuid() != 0:
+        fail(2, f'{cmd} must run as root (through pkexec)')
+
+    if cmd == 'stop':
+        systemctl('disable', '--now')
+        return
+
+    cfg = read_request()
+    write_config(render(cfg, resolve(cfg['host'], cfg['ipv6'])))
+
+    if cmd == 'start':
+        systemctl('enable')
+        systemctl('restart')
+    elif is_active():
+        systemctl('restart')
+
+
+if __name__ == '__main__':
+    main()

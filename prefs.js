@@ -107,9 +107,41 @@ export default class AlienwareSuitePreferences extends ExtensionPreferences {
         page.add(aboutGroup);
 
         window.add(page);
+
+        // Deep links: the shell writes "<module uuid>/<section>[/<action>]"
+        // to prefs-target and calls openPreferences(). Read it now for a new
+        // window, and on change for one that is already open (the shell then
+        // only raises it).
+        const followTarget = () => {
+            const target = settings.get_string('prefs-target');
+            if (!target)
+                return;
+            settings.set_string('prefs-target', '');
+            const [uuid, section, action] = target.split('/');
+            const def = MODULES.find(m => m.uuid === uuid);
+            if (def)
+                this._openModuleWindow(window, def, {section, action});
+        };
+        const targetId = settings.connect('changed::prefs-target', followTarget);
+        window.connect('close-request', () => {
+            settings.disconnect(targetId);
+            return false;
+        });
+        if (settings.get_string('prefs-target')) {
+            // the module window is transient for this one: wait until it maps
+            const mapId = window.connect('map', () => {
+                window.disconnect(mapId);
+                followTarget();
+            });
+        }
     }
 
-    _openModuleWindow(parent, def) {
+    /**
+     * @param {Gtk.Window} parent
+     * @param {object} def MODULES entry
+     * @param {{section?: string, action?: string}} [target] page to open on
+     */
+    _openModuleWindow(parent, def, target = null) {
         const PrefsClass = PREFS_REGISTRY[def.uuid];
         if (!PrefsClass) {
             this._notify(parent, `No preferences UI for ${def.title}`);
@@ -121,6 +153,7 @@ export default class AlienwareSuitePreferences extends ExtensionPreferences {
         try {
             subMetadata = buildSubMetadata(this, def);
             subPrefs = new PrefsClass(subMetadata);
+            subPrefs.prefsTarget = target;
             // Ensure translation lookup resolves sub-extension or suite fallback
             if (!subPrefs.gettext) {
                 subPrefs.gettext = str => this.gettext ? this.gettext(str) : str;

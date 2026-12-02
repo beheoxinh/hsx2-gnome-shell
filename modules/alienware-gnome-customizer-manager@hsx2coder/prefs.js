@@ -54,6 +54,9 @@ export default class GnomeCustomizerManagerPreferences extends ExtensionPreferen
         // one declarative table per page, so a row can never be shown without
         // a key behind it (the old Windows page had two unbound switches)
         const settings = this.getSettings();
+        // {section, action} set by the suite prefs for a deep link from the
+        // shell (e.g. the proxy toggle's "Proxy Settings" item)
+        const target = this.prefsTarget ?? {};
         const sections = [];
         for (const def of PAGES) {
             sections.push({
@@ -76,7 +79,8 @@ export default class GnomeCustomizerManagerPreferences extends ExtensionPreferen
             id: 'quick-settings',
             title: _('Quick Settings'),
             iconName: 'preferences-system-network-symbolic',
-            buildContent: () => buildQuickSettingsPage(settings),
+            buildContent: () => buildQuickSettingsPage(settings,
+                target.section === 'quick-settings' ? target : {}),
         });
 
         // Add Notification section to left sidebar with 2 sub-tabs (Global and Patterns)
@@ -135,6 +139,7 @@ export default class GnomeCustomizerManagerPreferences extends ExtensionPreferen
         const split = new SplitPreferencesView({
             title: _('Gnome Customizer Manager'),
             sections,
+            initialSection: target.section,
         });
         split.attachToWindow(window);
         window.set_default_size(1000, 750);

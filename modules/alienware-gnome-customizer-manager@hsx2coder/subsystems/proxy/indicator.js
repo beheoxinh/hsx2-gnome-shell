@@ -1,0 +1,360 @@
+/**
+ * Quick Settings toggle for the system proxy (sing-box in TUN mode).
+ *
+ * The shell never runs sing-box itself. alienware-proxy.service does, as the
+ * sing-box user, with a configuration only the root helper writes. This side:
+ *   * shows the service state, read from systemd over D-Bus (no polling)
+ *   * starts / stops it, and re-applies a running proxy when its settings
+ *     change, by running the helper through pkexec
+ *   * picks the active server from the toggle's menu
+ *
+ * disable() (every screen lock) leaves the service alone: the proxy keeps
+ * running while locked and after the shell restarts, like a VPN does.
+ */
+
+import Gio from 'gi://Gio';
+import GLib from 'gi://GLib';
+import GObject from 'gi://GObject';
+
+import * as Main from 'resource:///org/gnome/shell/ui/main.js';
+import * as PopupMenu from 'resource:///org/gnome/shell/ui/popupMenu.js';
+import {QuickMenuToggle, SystemIndicator} from 'resource:///org/gnome/shell/ui/quickSettings.js';
+import {Extension} from 'resource:///org/gnome/shell/extensions/extension.js';
+
+import {SUITE_SCHEMA} from '../../../../modules.js';
+import {
+    CONFIG_KEYS, UNIT_OBJECT_PATH, activeProfile, buildPayload, describeProfile,
+    installState, profileLabel,
+} from './common.js';
+import {lookupPassword} from './secrets.js';
+import {runHelper} from './helperClient.js';
+
+const ICON = 'network-vpn-symbolic';
+const MODULE_UUID = 'alienware-gnome-customizer-manager@hsx2coder';
+const APPLY_DELAY_MS = 800;
+const RUNNING = new Set(['active', 'activating', 'reloading']);
+
+const ProxyIndicator = GObject.registerClass(
+class AlienwareProxyIndicator extends SystemIndicator {
+    constructor() {
+        super();
+        this._icon = this._addIndicator();
+        this._icon.icon_name = ICON;
+        this._icon.visible = false;
+    }
+
+    setShown(shown) {
+        this._icon.visible = shown;
+    }
+});
+
+const ProxyToggle = GObject.registerClass(
+class AlienwareProxyToggle extends QuickMenuToggle {
+    constructor(controller) {
+        super({title: 'Proxy', iconName: ICON, toggleMode: false});
+        this._controller = controller;
+        this.connect('clicked', () => controller.toggle());
+
+        this.menu.setHeader(ICON, 'System Proxy');
+        this._profiles = new PopupMenu.PopupMenuSection();
+        this.menu.addMenuItem(this._profiles);
+        this.menu.addMenuItem(new PopupMenu.PopupSeparatorMenuItem());
+        this.menu.addAction('Proxy Settings', () => controller.openPrefs('proxy'));
+
+        // QuickSettingsMenu parents item.menu.actor into its overlay and never
+        // removes it; destroying the toggle alone would leak the menu per lock
+        this.connect('destroy', () => {
+            this.menu?.destroy();
+            this.menu = null;
+            this._controller = null;
+        });
+    }
+
+    /** @param {{profiles: object[], active: object|null}} list */
+    setProfiles({profiles, active}) {
+        this._profiles.removeAll();
+        if (profiles.length === 0) {
+            const item = new PopupMenu.PopupMenuItem('No proxy server yet');
+            item.sensitive = false;
+            this._profiles.addMenuItem(item);
+            return;
+        }
+        for (const p of profiles) {
+            const item = new PopupMenu.PopupMenuItem(
+                p.name ? `${p.name}  ·  ${describeProfile(p)}` : describeProfile(p));
+            item.setOrnament(p.id === active?.id ? PopupMenu.Ornament.CHECK : PopupMenu.Ornament.NONE);
+            item.connect('activate', () => this._controller?.selectProfile(p.id));
+            this._profiles.addMenuItem(item);
+        }
+    }
+
+    setStatus(checked, subtitle, headerSubtitle) {
+        this.checked = checked;
+        this.subtitle = subtitle;
+        this.menu.setHeader(ICON, 'System Proxy', headerSubtitle);
+    }
+});
+
+export class ProxyController {
+    #settings;
+    #toggle = null;
+    #indicator = null;
+    #unit = null;
+    #unitCancel = null;
+    #state = 'inactive';
+    #busy = null;           // 'start' | 'stop' | 'apply' while pkexec runs
+    #applyPending = false;
+    #applyId = 0;
+    #lastApplied = null;    // JSON of the payload the running service got from us
+    #alive = false;
+
+    /** @param {Gio.Settings} settings gnome-customizer-manager settings */
+    constructor(settings) {
+        this.#settings = settings;
+    }
+
+    start() {
+        this.#alive = true;
+        this.#settings.connectObject(
+            'changed::quick-settings-proxy', () => this.#onFeatureChanged(),
+            'changed::proxy-show-indicator', () => this.#updateUi(),
+            this);
+        for (const key of CONFIG_KEYS)
+            this.#settings.connectObject(`changed::${key}`, () => this.#onConfigChanged(), this);
+        this.#sync();
+    }
+
+    stop() {
+        this.#alive = false;
+        this.#settings.disconnectObject(this);
+        if (this.#applyId) {
+            GLib.source_remove(this.#applyId);
+            this.#applyId = 0;
+        }
+        this.#destroyUi();
+    }
+
+    // ── state ────────────────────────────────────────────────────────────
+
+    #wanted() {
+        return this.#settings.get_boolean('quick-settings-proxy') && installState() === 'ready';
+    }
+
+    #sync() {
+        if (this.#wanted())
+            this.#buildUi();
+        else
+            this.#destroyUi();
+    }
+
+    #onFeatureChanged() {
+        // turning the feature off in preferences also turns the proxy off,
+        // otherwise it would keep running with no switch left to stop it
+        if (!this.#settings.get_boolean('quick-settings-proxy') && RUNNING.has(this.#state) &&
+            installState() === 'ready')
+            this.#run('stop').catch(() => {});
+        this.#sync();
+    }
+
+    #buildUi() {
+        if (this.#toggle)
+            return;
+        this.#indicator = new ProxyIndicator();
+        this.#toggle = new ProxyToggle(this);
+        this.#indicator.quickSettingsItems.push(this.#toggle);
+        Main.panel.statusArea.quickSettings.addExternalIndicator(this.#indicator);
+        this.#watchUnit();
+        this.#updateProfiles();
+        this.#updateUi();
+    }
+
+    #destroyUi() {
+        this.#unitCancel?.cancel();
+        this.#unitCancel = null;
+        if (this.#unit) {
+            this.#unit.disconnectObject(this);
+            this.#unit = null;
+        }
+        if (this.#indicator) {
+            this.#indicator.quickSettingsItems.forEach(i => i.destroy());
+            this.#indicator.destroy();
+        }
+        this.#indicator = null;
+        this.#toggle = null;
+    }
+
+    /** ActiveState of alienware-proxy.service, pushed by systemd. */
+    #watchUnit() {
+        this.#unitCancel = new Gio.Cancellable();
+        const cancellable = this.#unitCancel;
+        // systemd only emits unit PropertiesChanged while someone subscribed;
+        // the subscription belongs to the shell's bus connection and is
+        // refcounted by systemd, so it is never undone here
+        Gio.DBus.system.call('org.freedesktop.systemd1', '/org/freedesktop/systemd1',
+            'org.freedesktop.systemd1.Manager', 'Subscribe', null, null,
+            Gio.DBusCallFlags.NONE, -1, cancellable, (conn, res) => {
+                try {
+                    conn.call_finish(res);
+                } catch (_) {}  // already subscribed / cancelled
+            });
+        Gio.DBusProxy.new_for_bus(Gio.BusType.SYSTEM, Gio.DBusProxyFlags.DO_NOT_AUTO_START,
+            null, 'org.freedesktop.systemd1', UNIT_OBJECT_PATH,
+            'org.freedesktop.systemd1.Unit', cancellable, (_src, res) => {
+                let unit;
+                try {
+                    unit = Gio.DBusProxy.new_for_bus_finish(res);
+                } catch (e) {
+                    if (!e.matches(Gio.IOErrorEnum, Gio.IOErrorEnum.CANCELLED))
+                        logError(e, '[proxy] cannot watch alienware-proxy.service');
+                    return;
+                }
+                if (cancellable.is_cancelled())
+                    return;
+                this.#unit = unit;
+                unit.connectObject('g-properties-changed', () => this.#readUnit(), this);
+                this.#readUnit(true);
+            });
+    }
+
+    #readUnit(initial = false) {
+        const state = this.#unit?.get_cached_property('ActiveState')?.unpack() ?? 'inactive';
+        if (state === this.#state && !initial)
+            return;
+        const was = this.#state;
+        this.#state = state;
+        if (!RUNNING.has(state))
+            this.#lastApplied = null;
+        if (state === 'failed' && was !== 'failed' && !initial && this.#busy !== 'stop') {
+            Main.notifyError('Proxy stopped',
+                'sing-box exited with an error. Details: journalctl -u alienware-proxy');
+        }
+        this.#updateUi();
+    }
+
+    #updateProfiles() {
+        this.#toggle?.setProfiles(activeProfile(this.#settings));
+    }
+
+    #updateUi() {
+        if (!this.#toggle)
+            return;
+        const {active} = activeProfile(this.#settings);
+        const running = RUNNING.has(this.#state);
+        const name = active ? profileLabel(active) : 'No server';
+        let subtitle;
+        if (this.#busy === 'start')
+            subtitle = 'Connecting…';
+        else if (this.#busy === 'stop')
+            subtitle = 'Turning off…';
+        else if (this.#busy === 'apply')
+            subtitle = 'Applying…';
+        else if (this.#state === 'activating')
+            subtitle = 'Connecting…';
+        else if (this.#state === 'failed')
+            subtitle = 'Failed';
+        else
+            subtitle = name;
+
+        const header = running ? `On · ${active ? describeProfile(active) : ''}` : 'Off';
+        this.#toggle.setStatus(running && this.#busy !== 'stop', subtitle, header);
+        this.#indicator.setShown(running && this.#settings.get_boolean('proxy-show-indicator'));
+    }
+
+    // ── actions ──────────────────────────────────────────────────────────
+
+    toggle() {
+        if (this.#busy)
+            return;
+        this.#run(RUNNING.has(this.#state) ? 'stop' : 'start').catch(() => {});
+    }
+
+    selectProfile(id) {
+        // a running proxy follows through #onConfigChanged
+        this.#settings.set_string('proxy-active-profile', id);
+    }
+
+    openPrefs(action) {
+        Main.panel.closeQuickSettings?.();
+        try {
+            const suite = Extension.lookupByURL(import.meta.url);
+            suite.getSettings(SUITE_SCHEMA).set_string('prefs-target',
+                `${MODULE_UUID}/quick-settings${action ? `/${action}` : ''}`);
+            suite.openPreferences();
+        } catch (e) {
+            logError(e, '[proxy] cannot open preferences');
+        }
+    }
+
+    #onConfigChanged() {
+        this.#updateProfiles();
+        this.#updateUi();
+        if (!RUNNING.has(this.#state))
+            return;
+        if (this.#applyId)
+            GLib.source_remove(this.#applyId);
+        // the preferences write a key per keystroke or toggle; one restart
+        // of the service after the user stops typing is enough
+        this.#applyId = GLib.timeout_add(GLib.PRIORITY_DEFAULT, APPLY_DELAY_MS, () => {
+            this.#applyId = 0;
+            if (this.#busy)
+                this.#applyPending = true;
+            else if (RUNNING.has(this.#state))
+                this.#run('apply').catch(() => {});
+            return GLib.SOURCE_REMOVE;
+        });
+    }
+
+    async #payload() {
+        const {active} = activeProfile(this.#settings);
+        if (!active)
+            return null;
+        const password = active.username ? await lookupPassword(active.id) : '';
+        return buildPayload(this.#settings, active, password);
+    }
+
+    /** @param {'start'|'stop'|'apply'} command */
+    async #run(command) {
+        if (command !== 'stop' && installState() !== 'ready') {
+            Main.notifyError('Proxy', 'The proxy service is not installed or out of date. Open Proxy Settings to set it up.');
+            this.#sync();
+            return;
+        }
+
+        let payload = null;
+        if (command !== 'stop') {
+            payload = await this.#payload();
+            if (!payload) {
+                Main.notify('Proxy', 'Add a proxy server first.');
+                this.openPrefs('proxy');
+                return;
+            }
+            if (command === 'apply' && JSON.stringify(payload) === this.#lastApplied)
+                return;
+        }
+
+        this.#busy = command;
+        this.#updateUi();
+        try {
+            await runHelper(command, payload);
+            this.#lastApplied = payload ? JSON.stringify(payload) : null;
+        } catch (e) {
+            if (!e.cancelled && this.#alive) {
+                const what = {start: 'Cannot turn the proxy on', stop: 'Cannot turn the proxy off',
+                    apply: 'Cannot apply proxy settings'}[command];
+                Main.notifyError(what, e.detail ? `${e.message}: ${e.detail}` : e.message);
+            }
+            if (!e.cancelled)
+                logError(e, `[proxy] helper ${command}`);
+        } finally {
+            this.#busy = null;
+            if (this.#alive) {
+                this.#updateUi();
+                if (this.#applyPending) {
+                    this.#applyPending = false;
+                    if (RUNNING.has(this.#state))
+                        this.#run('apply').catch(() => {});
+                }
+            }
+        }
+    }
+}
