@@ -376,34 +376,25 @@ export class ClipboardEntry {
             const filename = jsonEntry.contents;
             if (!GLib.file_test(filename, FileTest.EXISTS)) return null;
 
-            let file = Gio.file_new_for_path(filename);
-
-            const contentType = await file.query_info_async('*', FileQueryInfoFlags.NONE, GLib.PRIORITY_DEFAULT, null, (obj, res) => {
+            // Only image entries are stored as files (Registry.write), so the file
+            // is always loaded. No content-type probe: the cache files have no
+            // extension, and a format GIO cannot sniff would come back as
+            // application/octet-stream and turn the image into its own path.
+            const file = Gio.file_new_for_path(filename);
+            bytes = await new Promise(resolve => file.load_contents_async(null, (obj, res) => {
+                // A throw inside a GIO callback is swallowed by the loop and would
+                // leave this promise unsettled, hanging Registry.read() for good.
                 try {
-                    const fileInfo = obj.query_info_finish(res);
-                    return fileInfo.get_content_type();
+                    const [success, contents] = obj.load_contents_finish(res);
+                    resolve(success ? contents : null);
                 } catch (e) {
                     console.error(e);
+                    resolve(null);
                 }
-            });
+            }));
 
-            if (contentType && !contentType.startsWith('image/') && !contentType.startsWith('text/')) {
-                bytes = new TextEncoder().encode(jsonEntry.contents);
-            }
-            else {
-                bytes = await new Promise((resolve, reject) => file.load_contents_async(null, (obj, res) => {
-                    let [success, contents] = obj.load_contents_finish(res);
-
-                    if (success) {
-                        resolve(contents);
-                    }
-                    else {
-                        reject(
-                            new Error('Clipboard Indicator: could not read image file from cache')
-                        );
-                    }
-                }));
-            }
+            // One unreadable cache file drops its own entry, not the whole history.
+            if (bytes === null) return null;
         }
 
         const entry = new ClipboardEntry(mimetype, bytes, favorite);

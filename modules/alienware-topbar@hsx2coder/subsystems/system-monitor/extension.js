@@ -26,6 +26,7 @@ import GObject from "gi://GObject";
 import Cogl from "gi://Cogl";
 
 import Gio from "gi://Gio";
+import GioUnix from "gi://GioUnix";
 import Shell from "gi://Shell";
 import St from "gi://St";
 import UPowerGlib from "gi://UPowerGlib";
@@ -55,6 +56,13 @@ const TIP_BAR_WIDTH = 200;
 
 // stale network shares will cause the shell to freeze, enable this with caution
 const ENABLE_NETWORK_DISK_USAGE = false;
+// Kernel mount-table names (nfs4, smb3) plus the GIO statfs names the old
+// check used (smbfs, sftp, mtp), so the statfs fallback still matches.
+const NET_FS_TYPES = new Set([
+    'nfs', 'nfs4', 'smbfs', 'cifs', 'smb3', 'ncpfs', '9p', 'ceph', 'afs',
+    'glusterfs', 'ftp', 'curlftpfs', 'sshfs', 'sftp', 'rclone', 's3fs',
+    'mtp', 'mtpfs', 'jmtpfs', 'simple-mtpfs',
+]);
 
 Clutter.Actor.prototype.raise_top = function raise_top() {
     const parent = this.get_parent();
@@ -533,33 +541,55 @@ const smMountsMonitor = class SystemMonitor_smMountsMonitor {
             throw e;
         }
     }
-    is_ro_mount(mount) {
-        // FIXME: running this function after "login after waking from suspend"
-        // can make login hang. Actual issue seems to occur when a former net
-        // mount got broken (e.g. due to a VPN connection terminated or
-        // otherwise broken connection)
+    // The kernel mount table answers type and read-only without touching the
+    // filesystem. query_filesystem_info() is a blocking statfs: on a dead NFS
+    // or CIFS server (VPN dropped, resume from suspend) it stalls the shell,
+    // and login could hang on it. Null when the path is not a mount point.
+    _mount_entry(mount) {
+        const path = mount.get_default_location().get_path();
+        if (!path)
+            return null;
         try {
-            let file = mount.get_default_location();
-            let info = file.query_filesystem_info(Gio.FILE_ATTRIBUTE_FILESYSTEM_READONLY, null);
-            return info.get_attribute_boolean(Gio.FILE_ATTRIBUTE_FILESYSTEM_READONLY);
+            const [entry] = GioUnix.mount_entry_at(path);
+            return entry;
         } catch (e) {
-            return false;
+            return null;
         }
     }
-    is_net_mount(mount) {
+    // Only reached for a path missing from the mount table, which the
+    // mount-table checks cannot classify; native local mounts only.
+    _statfs_info(mount, attribute) {
         try {
-            let file = mount.get_default_location();
-            // Checked before the query: a non-native file has no local
-            // filesystem to stat, and the query is a blocking round trip.
-            if (!file.is_native())
-                return true;
-            let info = file.query_filesystem_info(Gio.FILE_ATTRIBUTE_FILESYSTEM_TYPE, null);
-            let result = info.get_attribute_string(Gio.FILE_ATTRIBUTE_FILESYSTEM_TYPE);
-            let net_fs = ['nfs', 'smbfs', 'cifs', 'ftp', 'sshfs', 'sftp', 'mtp', 'mtpfs'];
-            return net_fs.indexOf(result) > -1;
+            return mount.get_default_location().query_filesystem_info(attribute, null);
         } catch (e) {
-            return false;
+            return null;
         }
+    }
+    is_ro_mount(mount) {
+        const entry = this._mount_entry(mount);
+        if (entry)
+            return entry.is_readonly();
+        const info = this._statfs_info(mount, Gio.FILE_ATTRIBUTE_FILESYSTEM_READONLY);
+        return info?.get_attribute_boolean(Gio.FILE_ATTRIBUTE_FILESYSTEM_READONLY) ?? false;
+    }
+    is_net_mount(mount) {
+        // A non-native file has no local filesystem to look up.
+        if (!mount.get_default_location().is_native())
+            return true;
+        const entry = this._mount_entry(mount);
+        let fsType;
+        if (entry) {
+            fsType = entry.get_fs_type();
+        } else {
+            const info = this._statfs_info(mount, Gio.FILE_ATTRIBUTE_FILESYSTEM_TYPE);
+            fsType = info?.get_attribute_string(Gio.FILE_ATTRIBUTE_FILESYSTEM_TYPE);
+        }
+        if (!fsType)
+            return false;
+        // The mount table names FUSE filesystems "fuse.<driver>" (fuse.sshfs).
+        if (fsType.startsWith('fuse.'))
+            fsType = fsType.slice(5);
+        return NET_FS_TYPES.has(fsType);
     }
     connect() {
         if (this.connected) {
