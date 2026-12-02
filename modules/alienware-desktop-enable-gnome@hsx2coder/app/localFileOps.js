@@ -100,6 +100,12 @@ async function moveItemsWithProgress(uriList, destDirUri, progressItem) {
         progressItem.setSecondaryLabel(
             _('[%d/%d] %s').replace('%d', String(i + 1)).replace('%d', String(uriList.length))
                 .replace('%s', sourceFile.get_basename()));
+        // Checked before the move: rename() fails with EINVAL for a folder
+        // moved into itself, and the copy fallback below would then recurse.
+        if (destFile.has_prefix(sourceFile)) {
+            progressItem.setError(_('Cannot move %s into itself').replace('%s', sourceFile.get_basename()));
+            return false;
+        }
         try {
             await sourceFile.move_async_promise(destFile,
                 Gio.FileCopyFlags.OVERWRITE | Gio.FileCopyFlags.ALLOW_METADATA_COPY,
@@ -169,6 +175,14 @@ async function copyItemsWithProgress(uriList, destDirUri, progressItem) {
         progressItem.setSecondaryLabel(
             _('[%d/%d] %s').replace('%d', String(i + 1)).replace('%d', String(uriList.length))
                 .replace('%s', baseName));
+
+        // _copyDirRecursive creates the destination before listing the source,
+        // so a destination inside the source lists itself and recurses until
+        // ENAMETOOLONG, copying the whole tree again at every level.
+        if (destFile.has_prefix(sourceFile)) {
+            progressItem.setError(_('Cannot copy %s into itself').replace('%s', baseName));
+            return false;
+        }
 
         try {
             const info = await sourceFile.query_info_async_promise(

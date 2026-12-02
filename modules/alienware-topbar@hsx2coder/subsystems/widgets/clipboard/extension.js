@@ -235,14 +235,26 @@ const ClipboardIndicator = GObject.registerClass({
                 this._buttonText.set_text('');
                 this._buttonImgPreview.destroy_all_children();
                 this.registry.getEntryAsImage(entry).then(img => {
+                    // The load can finish after a lock cycle destroyed the
+                    // button: set_child() on it hits a disposed actor.
+                    if (this._destroyed) {
+                        img.destroy();
+                        return;
+                    }
                     img.add_style_class_name('clipboard-indicator-img-preview');
                     img.y_align = Clutter.ActorAlign.CENTER;
 
                     // icon only renders properly in setTimeout for some arcane reason
+                    if (this._imagePreviewTimeout) clearTimeout(this._imagePreviewTimeout);
                     this._imagePreviewTimeout = setTimeout(() => {
+                        this._imagePreviewTimeout = null;
+                        if (this._destroyed) {
+                            img.destroy();
+                            return;
+                        }
                         this._buttonImgPreview.set_child(img);
                     }, 0);
-                });
+                }).catch(e => console.error(e));
             }
         }
     }
@@ -299,12 +311,18 @@ const ClipboardIndicator = GObject.registerClass({
         this._entryItem.add_child(this.searchEntry);
 
         this.menu.connect('open-state-changed', (self, open) => {
+            // Only the last id is cleared on destroy, so an earlier timer
+            // must not be left running unreferenced.
+            if (this._setFocusOnOpenTimeout) clearTimeout(this._setFocusOnOpenTimeout);
             this._setFocusOnOpenTimeout = setTimeout(() => {
-                if (!open) return;
+                this._setFocusOnOpenTimeout = null;
+                if (!open || this._destroyed) return;
 
-                if (this._focusItemOnOpen) {
-                    const item = this._focusItemOnOpen;
-                    this._focusItemOnOpen = null;
+                const item = this._focusItemOnOpen;
+                this._focusItemOnOpen = null;
+                // The item may have been removed while the menu was closed
+                // (history limit, clear timer): its actor is disposed then.
+                if (item && this.clipItemsRadioGroup.includes(item)) {
                     global.stage.set_key_focus(item.actor);
                 } else if (SHOW_SEARCH_BAR && this.clipItemsRadioGroup.length > 0) {
                     this.searchEntry.set_text('');
@@ -919,6 +937,8 @@ const ClipboardIndicator = GObject.registerClass({
             this._clearClipboard();
         }
 
+        if (this._focusItemOnOpen === menuItem)
+            this._focusItemOnOpen = null;
         menuItem.destroy();
         this.clipItemsRadioGroup.splice(itemIdx,1);
 

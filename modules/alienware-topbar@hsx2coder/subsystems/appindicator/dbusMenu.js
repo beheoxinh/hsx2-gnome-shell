@@ -937,21 +937,25 @@ export class Client extends Signals.EventEmitter {
 
     _onRootChildAdded(dbusItem, child, position) {
         // Menu additions can be expensive, so let's do it in different chunks
-        const basePriority = this.isOpen ? GLib.PRIORITY_DEFAULT : GLib.PRIORITY_LOW;
+        // Client has no isOpen of its own: reading this.isOpen always chose
+        // the low priority, so an open menu filled in late.
+        const basePriority = this._rootMenu?.isOpen ? GLib.PRIORITY_DEFAULT : GLib.PRIORITY_LOW;
         const idlePromise = new PromiseUtils.IdlePromise(
             basePriority + this._itemsBeingAdded.size, this.cancellable);
         this._itemsBeingAdded.add(child);
 
+        // destroy() cancels the idle and nulls these fields; the checks cover
+        // a callback that was already dispatched.
         idlePromise.then(() => {
-            if (!this._itemsBeingAdded.has(child))
+            if (!this._itemsBeingAdded?.has(child) || !this._rootMenu)
                 return;
 
             this._rootMenu.addMenuItem(
                 MenuItemFactory.createItem(this, child), position);
         }).catch(e => {
-            if (!e.matches(Gio.IOErrorEnum, Gio.IOErrorEnum.CANCELLED))
+            if (!e?.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.CANCELLED))
                 logError(e);
-        }).finally(() => this._itemsBeingAdded.delete(child));
+        }).finally(() => this._itemsBeingAdded?.delete(child));
     }
 
     _onRootChildRemoved(dbusItem, child) {
@@ -997,6 +1001,11 @@ export class Client extends Signals.EventEmitter {
 
     destroy() {
         this.emit('destroy');
+
+        // This cancellable is a child of the indicator's, so it was only
+        // cancelled with the whole indicator. A menu replaced on its own
+        // (_updateMenu) kept its pending item idles and D-Bus calls alive.
+        this.cancellable?.cancel();
 
         if (this._client)
             this._client.destroy();

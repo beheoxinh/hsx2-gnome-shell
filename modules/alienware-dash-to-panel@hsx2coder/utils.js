@@ -150,6 +150,19 @@ export const InjectionsHandler = class extends BasicHandler {
  * Manage timeouts: the added timeouts have their id reset on completion
  */
 export const TimeoutsHandler = class extends BasicHandler {
+  // A timeout is stored by name and a new add() replaces the running one, so
+  // the label keeps one entry per name. The base class pushed an entry on
+  // every add(): hover, preview and intellihide grew the array all session.
+  addWithLabel(label, ...items) {
+    const names = (this._storage[label] ??= [])
+
+    for (const item of items) {
+      for (const handler of this._create(item)) {
+        if (!names.some((n) => n[0] === handler[0])) names.push(handler)
+      }
+    }
+  }
+
   _create(item) {
     let name = item[0]
     let delay = item[1]

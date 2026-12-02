@@ -2497,13 +2497,44 @@ export const MyShowAppsIconMenu = class extends PopupMenu.PopupMenu {
 
   _killAloneProcess() {
     try {
-      let zombieParents = new Set()
+      let zombieParents = new Map()
 
       // gnome-shell is often the parent of unreaped children; signalling it would end the session.
       // If our own pid cannot be read, refuse to signal anything.
       const selfPid = parseInt(GLib.file_read_link('/proc/self', null))
       if (!Number.isInteger(selfPid) || selfPid <= 1)
         throw new Error('cannot determine own pid')
+
+      const readStatus = (pid) => {
+        try {
+          const [ok, raw] = GLib.file_get_contents(`/proc/${pid}/status`)
+          return ok ? new TextDecoder().decode(raw) : null
+        } catch (_) {
+          return null
+        }
+      }
+      // Whole value: Name may contain spaces ("tmux: server"); Uid starts with the real uid.
+      const field = (text, key) => text?.match(new RegExp(`^${key}:[ \\t]+(.*)$`, 'm'))?.[1].split('\t')[0]
+
+      // A zombie's parent can be session infrastructure (systemd --user,
+      // gnome-session, the D-Bus broker), a terminal server or an
+      // interactive shell. SIGTERM to any of them ends the session or
+      // closes every terminal, so only other processes of this user qualify.
+      const selfUid = field(readStatus(selfPid), 'Uid')
+      const protectedPids = new Set([selfPid])
+      for (let pid = selfPid, hops = 0; pid > 1 && hops < 64; hops++) {
+        pid = parseInt(field(readStatus(pid), 'PPid'))
+        if (!Number.isInteger(pid)) break
+        protectedPids.add(pid)
+      }
+      const protectedNames = new Set([
+        'systemd', 'gnome-session-b', 'gnome-session-c', 'gnome-session-s',
+        'dbus-daemon', 'dbus-broker', 'dbus-broker-lau', 'gdm-wayland-ses',
+        'gdm-x-session', 'Xwayland', 'gnome-shell', 'pipewire', 'wireplumber',
+        'gnome-terminal-', 'ptyxis-agent', 'kgx', 'konsole', 'tmux: server',
+        'screen', 'sshd', 'sudo', 'su', 'login', 'bash', 'zsh', 'fish', 'sh',
+        'dash', 'flatpak-session', 'bwrap',
+      ])
 
       let procDir = Gio.File.new_for_path('/proc')
       let enumerator = procDir.enumerate_children(
@@ -2534,15 +2565,22 @@ export const MyShowAppsIconMenu = class extends PopupMenu.PopupMenu {
         if (!ppidMatch) continue
 
         let parentPid = parseInt(ppidMatch[1])
-        if (parentPid <= 1 || parentPid === selfPid)
+        if (parentPid <= 1 || protectedPids.has(parentPid) || zombieParents.has(parentPid))
           continue
 
-        zombieParents.add(parentPid)
+        const parentStatus = readStatus(parentPid)
+        const parentName = field(parentStatus, 'Name')
+        if (!parentName || protectedNames.has(parentName) ||
+            !selfUid || field(parentStatus, 'Uid') !== selfUid)
+          continue
+
+        zombieParents.set(parentPid, parentName)
       }
+      enumerator.close(null)
 
       if (zombieParents.size > 0) {
         // argv form: no shell parsing of the pid
-        zombieParents.forEach(pid => {
+        zombieParents.forEach((name, pid) => {
           GLib.spawn_async(
             null,
             ['kill', '-15', `${pid}`],
@@ -2551,7 +2589,10 @@ export const MyShowAppsIconMenu = class extends PopupMenu.PopupMenu {
             null,
           )
         })
-        Main.notify(_(`Terminated ${zombieParents.size} zombie app parent(s)`))
+        Main.notify(
+          _(`Terminated ${zombieParents.size} zombie app parent(s)`),
+          [...zombieParents].map(([pid, name]) => `${name} (${pid})`).join(', '),
+        )
       } else {
         Main.notify(_('No zombie apps found'))
       }

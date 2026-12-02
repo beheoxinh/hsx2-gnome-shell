@@ -502,6 +502,20 @@ export const Taskbar = class extends EventEmitter {
     this._signalsHandler.destroy()
     this._signalsHandler = 0
 
+    // A hovered icon's raised clone lives in Main.uiGroup, outside the
+    // container destroyed below. Once its source is gone, raise(0) can no
+    // longer drop it, so a lock while hovering leaked one actor per cycle.
+    // Destroying the clone runs its own handler, which removes the holder.
+    this._box?.get_children().forEach((item) => {
+      const clone = item?._raisedClone
+      if (!clone) return
+      try {
+        Utils.stopAnimations(clone)
+        if (clone.source) clone.source.opacity = 255
+        clone.destroy()
+      } catch (_) {}
+    })
+
     this._container.destroy()
 
     this.previewMenu.disable()

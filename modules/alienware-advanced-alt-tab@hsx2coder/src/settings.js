@@ -292,8 +292,13 @@ export const Options = class Options {
 
     destroy() {
         this._connectionIds.forEach(id => this._gSettings.disconnect(id));
-        if (this._writeTimeoutId)
+        // delay() mode holds changes until apply(): dropping the pending
+        // write timer without applying lost whatever changed in the last
+        // 100 ms before a lock or disable.
+        if (this._writeTimeoutId) {
             GLib.Source.remove(this._writeTimeoutId);
+            this._gSettings.apply();
+        }
         this._writeTimeoutId = 0;
         this._gSettings = null;
 
