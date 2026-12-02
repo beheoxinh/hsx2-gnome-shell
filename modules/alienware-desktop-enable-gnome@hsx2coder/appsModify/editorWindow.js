@@ -7,6 +7,7 @@ import GLib from 'gi://GLib';
 import Gtk from 'gi://Gtk';
 
 import * as D from './desktopFiles.js';
+import {IconPicker} from './iconPicker.js';
 
 // GtkSourceView gives highlighting, line numbers and search; without it the
 // Source tab is a plain monospace text view.
@@ -124,7 +125,7 @@ class DesktopEditor {
         const editorApp = D.defaultTextEditor();
         if (editorApp) {
             const ext = new Gtk.Button({
-                icon_name: 'document-open-symbolic',
+                icon_name: 'text-editor-symbolic',
                 tooltip_text: `Open in ${editorApp.get_display_name()}`,
             });
             ext.connect('clicked', () => this._openExternal(editorApp));
@@ -226,7 +227,13 @@ class DesktopEditor {
             });
             if (kind === 'icon') {
                 row.add_prefix(this._iconPreview);
-                row.add_suffix(this._pickButton('Choose an image', () => this._pickFile(row, 'icon')));
+                const picker = new IconPicker({
+                    onPick: name => {
+                        row.text = name;
+                    },
+                    onLoadFile: () => this._pickFile(row, 'icon'),
+                });
+                row.add_suffix(picker.button);
             } else if (kind === 'exec') {
                 row.add_suffix(this._pickButton('Choose a program', () => this._pickFile(row, 'exec')));
             } else if (kind === 'folder') {
@@ -924,6 +931,7 @@ class DesktopEditor {
             return null;
         this._saving = true;
         this._saveBtn.sensitive = false;
+        let saved = null;
         try {
             const id = this._currentId();
             if (this._isNew && !D.isValidId(id))
@@ -967,18 +975,20 @@ class DesktopEditor {
             }
             this._dirty = false;
             this._onSaved?.(path);
-            if (close)
-                this.window.close();
-            else
-                this._toast('Saved');
-            return path;
+            saved = path;
         } catch (e) {
             this._toast(e.message);
-            return null;
         } finally {
             this._saving = false;
             this._saveBtn.sensitive = true;
         }
+        // Only after _saving is cleared: _confirmClose() refuses to close
+        // while a save is running, which kept the window open after Save.
+        if (saved && close)
+            this.window.close();
+        else if (saved)
+            this._toast('Saved');
+        return saved;
     }
 
     async _openExternal(app) {

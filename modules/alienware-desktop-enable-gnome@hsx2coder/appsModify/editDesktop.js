@@ -59,4 +59,8 @@ app.connect('open', (_app, files) => files.forEach(f => {
 }));
 
 // ARGV is gjs' global argument list (without the program name).
-app.run(['editDesktop', ...ARGV]);
+// runAsync, not run: the imports use top-level await, so this module body
+// runs inside a promise job, and a loop started by run() there never drains
+// later promise jobs. Validation and Save then stall until some other JS
+// callback happens to run, and the window cannot be closed meanwhile.
+await app.runAsync(['editDesktop', ...ARGV]);

@@ -6,6 +6,7 @@ import {AppMenu} from 'resource:///org/gnome/shell/ui/appMenu.js';
 import * as AppDisplay from 'resource:///org/gnome/shell/ui/appDisplay.js';
 import * as PopupMenu from 'resource:///org/gnome/shell/ui/popupMenu.js';
 
+import {AppIconRefresh} from './appIconRefresh.js';
 import * as D from './appsModify/desktopFiles.js';
 import {showAppProperty} from './appsModify/appProperty.js';
 import {createDesktopFor, editDesktopFile, needsDesktopFile} from './appsModify/launch.js';
@@ -19,12 +20,16 @@ export class AppsMenuEntry {
         this._settings = settings;
         this._injections = null;
         this._items = new Map();
+        // Saving in the editor changes a launcher; show the new name and
+        // icon without a re-login.
+        this._iconRefresh = new AppIconRefresh();
     }
 
     enable() {
         if (this._injections || owner)
             return;
         owner = this;
+        this._iconRefresh.enable();
         this._injections = new InjectionManager();
         // AppMenu inherits open() from PopupMenu; remember that so disable()
         // does not leave a copy of PopupMenu.open as an own property behind
@@ -48,6 +53,7 @@ export class AppsMenuEntry {
             return;
         this._injections.clear();
         this._injections = null;
+        this._iconRefresh.disable();
         owner = null;
         if (!this._hadOwnOpen)
             delete AppMenu.prototype.open;
