@@ -900,6 +900,7 @@ export const Taskbar = class extends EventEmitter {
 
     appIcon.connect('notify::hover', () => {
       if (appIcon.hover) {
+        this._hoverScrollIcon = appIcon
         this._timeoutsHandler.add([
           T1,
           100,
@@ -932,8 +933,15 @@ export const Taskbar = class extends EventEmitter {
       }
     })
 
-    // the pending hover-scroll would otherwise run on this disposed actor
-    appIcon.connect('destroy', () => this._timeoutsHandler.remove(T1))
+    // The pending hover-scroll would otherwise run on this disposed actor.
+    // T1 is shared by all icons: when it belongs to another icon, removing it
+    // here would cancel that icon's scroll instead.
+    appIcon.connect('destroy', () => {
+      if (this._hoverScrollIcon !== appIcon)
+        return
+      this._hoverScrollIcon = null
+      this._timeoutsHandler.remove(T1)
+    })
 
     appIcon.connect('clicked', (actor) => {
       Utils.ensureActorVisibleInScrollView(

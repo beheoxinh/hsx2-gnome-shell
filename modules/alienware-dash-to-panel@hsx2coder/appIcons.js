@@ -2501,7 +2501,7 @@ export const MyShowAppsIconMenu = class extends PopupMenu.PopupMenu {
 
       // gnome-shell is often the parent of unreaped children; signalling it would end the session.
       // If our own pid cannot be read, refuse to signal anything.
-      const selfPid = parseInt(GLib.file_read_link('/proc/self', null))
+      const selfPid = parseInt(GLib.file_read_link('/proc/self'))
       if (!Number.isInteger(selfPid) || selfPid <= 1)
         throw new Error('cannot determine own pid')
 
@@ -2534,6 +2534,10 @@ export const MyShowAppsIconMenu = class extends PopupMenu.PopupMenu {
         'gnome-terminal-', 'ptyxis-agent', 'kgx', 'konsole', 'tmux: server',
         'screen', 'sshd', 'sudo', 'su', 'login', 'bash', 'zsh', 'fish', 'sh',
         'dash', 'flatpak-session', 'bwrap',
+        // Terminal emulators own every shell in their tabs. Names are /proc
+        // comm values, cut by the kernel to 15 characters.
+        'ptyxis', 'kitty', 'alacritty', 'foot', 'wezterm-gui', 'xterm',
+        'tilix', 'terminator', 'blackbox',
       ])
 
       let procDir = Gio.File.new_for_path('/proc')
@@ -2543,40 +2547,42 @@ export const MyShowAppsIconMenu = class extends PopupMenu.PopupMenu {
         null,
       )
 
-      let info
-      while ((info = enumerator.next_file(null)) !== null) {
-        let name = info.get_name()
-        if (!/^\d+$/.test(name))
-          continue
+      try {
+        let info
+        while ((info = enumerator.next_file(null)) !== null) {
+          let name = info.get_name()
+          if (!/^\d+$/.test(name))
+            continue
 
-        let statusFile = Gio.File.new_for_path(`/proc/${name}/status`)
-        if (!statusFile.query_exists(null))
-          continue
+          // A process can exit between the listing and this read; readStatus
+          // returns null then, so that pid is skipped instead of the scan.
+          const text = readStatus(name)
+          if (!text) continue
 
-        let [ok, raw] = statusFile.load_contents(null)
-        if (!ok) continue
+          let stateMatch = text.match(/^State:\s+(\S)/m)
+          if (!stateMatch || stateMatch[1] !== 'Z')
+            continue
 
-        let text = new TextDecoder().decode(raw)
-        let stateMatch = text.match(/^State:\s+(\S)/m)
-        if (!stateMatch || stateMatch[1] !== 'Z')
-          continue
+          let ppidMatch = text.match(/^PPid:\s+(\d+)/m)
+          if (!ppidMatch) continue
 
-        let ppidMatch = text.match(/^PPid:\s+(\d+)/m)
-        if (!ppidMatch) continue
+          let parentPid = parseInt(ppidMatch[1])
+          if (parentPid <= 1 || protectedPids.has(parentPid) || zombieParents.has(parentPid))
+            continue
 
-        let parentPid = parseInt(ppidMatch[1])
-        if (parentPid <= 1 || protectedPids.has(parentPid) || zombieParents.has(parentPid))
-          continue
+          const parentStatus = readStatus(parentPid)
+          const parentName = field(parentStatus, 'Name')
+          if (!parentName || protectedNames.has(parentName) ||
+              !selfUid || field(parentStatus, 'Uid') !== selfUid)
+            continue
 
-        const parentStatus = readStatus(parentPid)
-        const parentName = field(parentStatus, 'Name')
-        if (!parentName || protectedNames.has(parentName) ||
-            !selfUid || field(parentStatus, 'Uid') !== selfUid)
-          continue
-
-        zombieParents.set(parentPid, parentName)
+          zombieParents.set(parentPid, parentName)
+        }
+      } finally {
+        try {
+          enumerator.close(null)
+        } catch (_) { /* the scan result is what matters */ }
       }
-      enumerator.close(null)
 
       if (zombieParents.size > 0) {
         // argv form: no shell parsing of the pid

@@ -2246,29 +2246,62 @@ var DesktopManager = class {
         }
 
         const fullName = file.get_basename();
-        const finalName = this.getDesktopUniqueFileName(fullName);
-
-        let destination = Gio.File.new_for_path(GLib.build_filenamev([GLib.get_user_special_dir(GLib.UserDirectory.DIRECTORY_DESKTOP), finalName]));
+        const nameParts = DesktopIconsUtil.getFileExtensionOffset(fullName);
+        const desktopDir = Gio.File.new_for_path(GLib.get_user_special_dir(GLib.UserDirectory.DIRECTORY_DESKTOP));
         // Read now: another click may move them before the copy finishes.
         const dropPosition = `${this._clickX},${this._clickY}`;
 
+        // The icon list only learns about a new file when the monitor fires,
+        // so a second quick "New Document" got the same name from it. The disk
+        // check catches a copy that already landed; EXISTS below catches one
+        // still in flight.
+        const freeName = () => {
+            let name = this.getDesktopUniqueFileName(fullName);
+            for (let i = 1; i < 1000 && desktopDir.get_child(name).query_exists(null); i++)
+                name = `${nameParts.basename} ${i}${nameParts.extension}`;
+            return name;
+        };
+
+        const notifyFailure = e => {
+            console.error(e, `Failed to create template ${e.message}`);
+            const header = _('Template Creation Failed');
+            const text = _('Error while trying to create a Document');
+            this.dbusManager?.doNotify(header, text);
+        };
+
         // Async: a synchronous copy of a large template froze the desktop
         // window (no redraw, no input) until it finished.
-        file.copy_async(destination, Gio.FileCopyFlags.NONE, GLib.PRIORITY_DEFAULT, null, null,
-            (source, result) => {
-                try {
-                    source.copy_finish(result);
-                    const info = new Gio.FileInfo();
-                    info.set_attribute_string('metadata::nautilus-drop-position', dropPosition);
-                    info.set_attribute_string('metadata::nautilus-icon-position', '');
-                    destination.set_attributes_from_info(info, Gio.FileQueryInfoFlags.NONE, null);
-                } catch (e) {
-                    console.error(e, `Failed to create template ${e.message}`);
-                    const header = _('Template Creation Failed');
-                    const text = _('Error while trying to create a Document');
-                    this.dbusManager?.doNotify(header, text);
-                }
-            });
+        const tryCopy = retriesLeft => {
+            const destination = desktopDir.get_child(freeName());
+            file.copy_async(destination, Gio.FileCopyFlags.NONE, GLib.PRIORITY_DEFAULT, null, null,
+                (source, result) => {
+                    try {
+                        source.copy_finish(result);
+                    } catch (e) {
+                        if (retriesLeft > 0 && e.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.EXISTS))
+                            tryCopy(retriesLeft - 1);
+                        else
+                            notifyFailure(e);
+                        return;
+                    }
+                    try {
+                        const info = new Gio.FileInfo();
+                        info.set_attribute_string('metadata::nautilus-drop-position', dropPosition);
+                        info.set_attribute_string('metadata::nautilus-icon-position', '');
+                        destination.set_attributes_from_info(info, Gio.FileQueryInfoFlags.NONE, null);
+                    } catch (e) {
+                        notifyFailure(e);
+                        return;
+                    }
+                    // The monitor can report the new file before the drop
+                    // position is written; the icon would then keep the first
+                    // free cell instead of the clicked one.
+                    this._updateDesktop().catch(e => {
+                        print(`Exception while updating Desktop after New Document: ${e.message}\n${e.stack}`);
+                    });
+                });
+        };
+        tryCopy(3);
     }
 
     _addSortingMenu() {

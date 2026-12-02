@@ -145,7 +145,8 @@ var ThumbnailLoader = class {
         let fileInfo = file.file.query_info('standard::content-type,time::modified', Gio.FileQueryInfoFlags.NONE, null);
         let modifiedTime = fileInfo.get_attribute_uint64('time::modified');
         job.cancellable = new Gio.Cancellable();
-        // The timeout only covers generation. Once a thumbnail exists, saving it must not be cut short.
+        // This timeout only covers generation; it is removed before saving starts, so it never
+        // cuts a save short. Saving has its own deadline (_settleOnTimeout).
         job.timeoutID = GLib.timeout_add(GLib.PRIORITY_DEFAULT, this._timeoutValue, () => {
             print(`Timeout while generating thumbnail for ${file.displayName}`);
             job.timeoutID = 0;
@@ -168,8 +169,12 @@ var ThumbnailLoader = class {
                 return;
             }
             job.cancellable = new Gio.Cancellable();
+            this._settleOnTimeout(job, 'saving');
             try {
                 factory.save_thumbnail_async(thumbnailPixbuf, file.uri, modifiedTime, job.cancellable, (factory2, res2) => {
+                    if (job.settled) {
+                        return;
+                    }
                     try {
                         factory2.save_thumbnail_finish(res2);
                     } catch (e) {
@@ -187,8 +192,12 @@ var ThumbnailLoader = class {
     _createFailedThumbnailAsync(job, modifiedTime) {
         // A new cancellable: the one used for generation may already be cancelled by the timeout.
         job.cancellable = new Gio.Cancellable();
+        this._settleOnTimeout(job, 'recording failed');
         try {
             this._thumbnailFactoryLarge.create_failed_thumbnail_async(job.file.uri, modifiedTime, job.cancellable, (factory, res) => {
+                if (job.settled) {
+                    return;
+                }
                 try {
                     factory.create_failed_thumbnail_finish(res);
                 } catch (e) {
@@ -229,6 +238,22 @@ var ThumbnailLoader = class {
             job.proc.force_exit();
             this._thumbnailFactoryLarge.create_failed_thumbnail(file.uri, file.modifiedTime);
             return false;
+        });
+    }
+
+    /*
+     * A write step whose callback never comes would keep _currentJob set and stall the whole queue,
+     * so the job is settled here without waiting for it. No notify: the thumbnail may not exist, and
+     * a callback asking for it again would requeue the same file every timeout.
+     */
+    _settleOnTimeout(job, step) {
+        this._removeTimeout(job);
+        job.timeoutID = GLib.timeout_add(GLib.PRIORITY_DEFAULT, this._timeoutValue, () => {
+            print(`Timeout while ${step} thumbnail for ${job.file.displayName}`);
+            job.timeoutID = 0;
+            job.cancellable.cancel();
+            this._settleJob(job, false);
+            return GLib.SOURCE_REMOVE;
         });
     }
 

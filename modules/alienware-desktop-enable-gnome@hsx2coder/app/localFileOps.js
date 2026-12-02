@@ -45,7 +45,7 @@ async function calculateTotalSize(uriList, cancellable) {
                 totalBytes += Math.max(info.get_size(), 0);
             }
         } catch (e) {
-            if (e.matches(Gio.IOErrorEnum, Gio.IOErrorEnum.CANCELLED))
+            if (e?.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.CANCELLED))
                 return -1;
             print(`Warning: cannot calculate size for ${uri}: ${e.message}`);
         }
@@ -56,7 +56,10 @@ async function calculateTotalSize(uriList, cancellable) {
 async function _calculateDirSize(dir, cancellable) {
     let totalBytes = 0;
     try {
-        const children = await FileUtils.enumerateDir(dir, cancellable);
+        // The default attributes have no size: get_size() then logs a
+        // critical and returns 0, so every folder counted as empty.
+        const children = await FileUtils.enumerateDir(dir, cancellable, GLib.PRIORITY_DEFAULT,
+            `${Gio.FILE_ATTRIBUTE_STANDARD_NAME},${Gio.FILE_ATTRIBUTE_STANDARD_TYPE},${Gio.FILE_ATTRIBUTE_STANDARD_SIZE}`);
         for (const info of children) {
             if (cancellable && cancellable.is_cancelled())
                 return -1;
@@ -71,11 +74,94 @@ async function _calculateDirSize(dir, cancellable) {
             }
         }
     } catch (e) {
-        if (e.matches(Gio.IOErrorEnum, Gio.IOErrorEnum.CANCELLED))
+        if (e?.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.CANCELLED))
             return -1;
         print(`Warning: skipping size calc for ${dir.get_path()}: ${e.message}`);
     }
     return totalBytes;
+}
+
+/* `path` with every symbolic link resolved, like realpath(3). Components that
+ * do not exist yet are kept as written. */
+async function _resolveSymlinks(path, cancellable) {
+    let pending = path.split('/').filter(c => c && c !== '.');
+    let resolved = '/';
+    let hops = 0;
+    while (pending.length) {
+        const component = pending.shift();
+        if (component === '..') {
+            resolved = GLib.path_get_dirname(resolved);
+            continue;
+        }
+        const candidate = GLib.build_filenamev([resolved, component]);
+        let info;
+        try {
+            info = await Gio.File.new_for_path(candidate).query_info_async_promise(
+                `${Gio.FILE_ATTRIBUTE_STANDARD_TYPE},${Gio.FILE_ATTRIBUTE_STANDARD_SYMLINK_TARGET}`,
+                Gio.FileQueryInfoFlags.NOFOLLOW_SYMLINKS, GLib.PRIORITY_DEFAULT, cancellable);
+        } catch (e) {
+            if (!e?.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.NOT_FOUND))
+                throw e;
+            return GLib.build_filenamev([candidate, ...pending]);
+        }
+        if (info.get_file_type() !== Gio.FileType.SYMBOLIC_LINK) {
+            resolved = candidate;
+            continue;
+        }
+        // Same bound as the kernel's ELOOP: a link cycle must not spin here.
+        if (++hops > 40)
+            throw new GLib.Error(Gio.IOErrorEnum, Gio.IOErrorEnum.TOO_MANY_LINKS, `Too many links in ${path}`);
+        const target = info.get_symlink_target();
+        pending = target.split('/').filter(c => c && c !== '.').concat(pending);
+        if (GLib.path_is_absolute(target))
+            resolved = '/';
+    }
+    return resolved;
+}
+
+/* True when `destFile` would land in `sourceFile` or below it.
+ * has_prefix() compares path strings only: a destination reached through a
+ * link into the source (L -> X/sub) passed it, and copying X there recursed
+ * until ENAMETOOLONG. So the real destination folder and each of its
+ * ancestors are compared with the source by device and inode. */
+async function _isInsideSource(sourceFile, destFile, cancellable) {
+    if (destFile.has_prefix(sourceFile))
+        return true;
+    const destDir = destFile.get_parent();
+    if (!destDir?.get_path() || !sourceFile.get_path())
+        return false;
+
+    try {
+        // NOFOLLOW: a symlink source is recreated as a link, never walked.
+        const sourceInfo = await sourceFile.query_info_async_promise(
+            `${Gio.FILE_ATTRIBUTE_STANDARD_TYPE},${Gio.FILE_ATTRIBUTE_ID_FILE}`,
+            Gio.FileQueryInfoFlags.NOFOLLOW_SYMLINKS, GLib.PRIORITY_DEFAULT, cancellable);
+        const sourceId = sourceInfo.get_attribute_string(Gio.FILE_ATTRIBUTE_ID_FILE);
+        if (sourceInfo.get_file_type() !== Gio.FileType.DIRECTORY || !sourceId)
+            return false;
+
+        let dir = Gio.File.new_for_path(await _resolveSymlinks(destDir.get_path(), cancellable));
+        for (; dir; dir = dir.get_parent()) {
+            let info;
+            try {
+                info = await dir.query_info_async_promise(Gio.FILE_ATTRIBUTE_ID_FILE,
+                    Gio.FileQueryInfoFlags.NOFOLLOW_SYMLINKS, GLib.PRIORITY_DEFAULT, cancellable);
+            } catch (e) {
+                if (e?.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.CANCELLED))
+                    throw e;
+                // Not created yet or not readable: its ancestors still count.
+                continue;
+            }
+            if (info.get_attribute_string(Gio.FILE_ATTRIBUTE_ID_FILE) === sourceId)
+                return true;
+        }
+    } catch (e) {
+        if (e?.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.CANCELLED))
+            throw e;
+        // Falls back to the string check already done above.
+        print(`Warning: cannot check whether ${destDir.get_path()} is inside ${sourceFile.get_path()}: ${e.message}`);
+    }
+    return false;
 }
 
 async function moveItemsWithProgress(uriList, destDirUri, progressItem) {
@@ -102,7 +188,14 @@ async function moveItemsWithProgress(uriList, destDirUri, progressItem) {
                 .replace('%s', sourceFile.get_basename()));
         // Checked before the move: rename() fails with EINVAL for a folder
         // moved into itself, and the copy fallback below would then recurse.
-        if (destFile.has_prefix(sourceFile)) {
+        let intoItself;
+        try {
+            intoItself = await _isInsideSource(sourceFile, destFile, cancellable);
+        } catch (e) {
+            progressItem.setCancelled();
+            return false;
+        }
+        if (intoItself) {
             progressItem.setError(_('Cannot move %s into itself').replace('%s', sourceFile.get_basename()));
             return false;
         }
@@ -111,7 +204,7 @@ async function moveItemsWithProgress(uriList, destDirUri, progressItem) {
                 Gio.FileCopyFlags.OVERWRITE | Gio.FileCopyFlags.ALLOW_METADATA_COPY,
                 GLib.PRIORITY_DEFAULT, cancellable, null);
         } catch (e) {
-            if (e.matches(Gio.IOErrorEnum, Gio.IOErrorEnum.CANCELLED)) {
+            if (e?.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.CANCELLED)) {
                 progressItem.setCancelled();
                 return false;
             }
@@ -179,7 +272,14 @@ async function copyItemsWithProgress(uriList, destDirUri, progressItem) {
         // _copyDirRecursive creates the destination before listing the source,
         // so a destination inside the source lists itself and recurses until
         // ENAMETOOLONG, copying the whole tree again at every level.
-        if (destFile.has_prefix(sourceFile)) {
+        let intoItself;
+        try {
+            intoItself = await _isInsideSource(sourceFile, destFile, cancellable);
+        } catch (e) {
+            progressItem.setCancelled();
+            return false;
+        }
+        if (intoItself) {
             progressItem.setError(_('Cannot copy %s into itself').replace('%s', baseName));
             return false;
         }
@@ -208,7 +308,7 @@ async function copyItemsWithProgress(uriList, destDirUri, progressItem) {
                     _('[%d/%d] %s - done').replace('%d', String(i + 1))
                         .replace('%d', String(uriList.length)).replace('%s', baseName));
         } catch (e) {
-            if (e.matches(Gio.IOErrorEnum, Gio.IOErrorEnum.CANCELLED)) {
+            if (e?.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.CANCELLED)) {
                 progressItem.setCancelled();
                 return false;
             }
@@ -255,7 +355,7 @@ async function _copyDirRecursive(sourceDir, destDir, progressItem, cancellable,
     try {
         await destDir.make_directory_async_promise(GLib.PRIORITY_DEFAULT, cancellable);
     } catch (e) {
-        if (!e.matches(Gio.IOErrorEnum, Gio.IOErrorEnum.EXISTS))
+        if (!e?.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.EXISTS))
             throw e;
     }
 

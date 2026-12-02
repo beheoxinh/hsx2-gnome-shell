@@ -7,6 +7,34 @@ const FileQueryInfoFlags = Gio.FileQueryInfoFlags;
 const FileCopyFlags = Gio.FileCopyFlags;
 const FileTest = GLib.FileTest;
 
+// The stream comes from replace_async(), which writes a temp file and renames
+// it over the target on close. After a failed write the close runs cancelled:
+// GIO then drops the temp file and keeps the old one, where a plain close
+// would install the partial write. Either way the stream is closed, so its fd
+// is not left open until GC.
+function writeBytesAndClose (stream, bytes, done) {
+    stream.write_bytes_async(bytes, GLib.PRIORITY_DEFAULT, null, (obj, res) => {
+        let failed = false;
+        try {
+            obj.write_bytes_finish(res);
+        } catch (e) {
+            console.error(e);
+            failed = true;
+        } finally {
+            const cancellable = new Gio.Cancellable();
+            if (failed)
+                cancellable.cancel();
+            try {
+                stream.close(cancellable);
+            } catch (e) {
+                if (!failed)
+                    console.error(e);
+            }
+            done();
+        }
+    });
+}
+
 export class Registry {
     constructor ({ settings, uuid }) {
         this.uuid = uuid;
@@ -19,6 +47,8 @@ export class Registry {
         // replace_async() calls on the same path race, and a read must not
         // observe a registry that names image files still being written.
         this._writeQueue = Promise.resolve();
+        // The queued registry write that has not started yet, if any.
+        this._pendingWrite = null;
     }
 
     write (entries) {
@@ -55,9 +85,23 @@ export class Registry {
         // Make sure dir exists
         GLib.mkdir_with_parents(this.REGISTRY_DIR, parseInt('0775', 8));
 
-        this._enqueue(async () => {
-            await Promise.allSettled(pendingImages);
-            await this._replaceRegistryFile(contents);
+        // Every write carries the whole registry, so a write that has not
+        // started yet is superseded by this one. Only its image writes still
+        // have to land before the registry that names them.
+        if (this._pendingWrite) {
+            this._pendingWrite.contents = contents;
+            this._pendingWrite.images.push(...pendingImages);
+            return this._writeQueue;
+        }
+
+        const pending = {contents, images: [...pendingImages]};
+        this._pendingWrite = pending;
+        return this._enqueue(async () => {
+            // Detached before the first await: a write arriving while this
+            // job runs must queue its own job, not edit contents already sent.
+            this._pendingWrite = null;
+            await Promise.allSettled(pending.images);
+            await this._replaceRegistryFile(pending.contents);
         });
     }
 
@@ -84,16 +128,7 @@ export class Registry {
                     return;
                 }
 
-                stream.write_bytes_async(contents, GLib.PRIORITY_DEFAULT,
-                                    null, (w_obj, w_res) => {
-                    try {
-                        w_obj.write_bytes_finish(w_res);
-                        stream.close(null);
-                    } catch (e) {
-                        console.error(e);
-                    }
-                    resolve();
-                });
+                writeBytesAndClose(stream, contents, resolve);
             });
         });
     }
@@ -158,17 +193,34 @@ export class Registry {
                         } else {
                             registry = JSON.parse(cacheTextData);
                         }
+                        // Valid JSON can still be null, an object or a string;
+                        // the .map() calls below would throw on it.
+                        if (!Array.isArray(registry)) {
+                            console.error('Clipboard Indicator: registry file is not a list');
+                            resolve({entries: [], referenced: null});
+                            return;
+                        }
+                        // One malformed item drops itself, not the whole history.
+                        registry = registry.filter(jsonEntry =>
+                            jsonEntry !== null && typeof jsonEntry === 'object');
                     } catch (e) {
                         console.error(e);
                         resolve({entries: [], referenced: null});
                         return;
                     }
 
-                    const referenced = new Set(registry
-                        .map(jsonEntry => jsonEntry?.contents)
-                        .filter(c => typeof c === 'string')
-                        .map(c => c.split('/').pop()));
-                    let max_size = this.settings.get_int(PrefsFields.HISTORY_SIZE);
+                    let referenced, max_size;
+                    try {
+                        referenced = new Set(registry
+                            .map(jsonEntry => jsonEntry.contents)
+                            .filter(c => typeof c === 'string')
+                            .map(c => c.split('/').pop()));
+                        max_size = this.settings.get_int(PrefsFields.HISTORY_SIZE);
+                    } catch (e) {
+                        console.error(e);
+                        resolve({entries: [], referenced: null});
+                        return;
+                    }
 
                     Promise.all(registry.map(jsonEntry => ClipboardEntry.fromJSON(jsonEntry)))
                         .then(clipboardEntries => {
@@ -282,7 +334,7 @@ export class Registry {
     }
 
     getEntryFilename (entry) {
-        return `${this.REGISTRY_DIR}/${entry.asBytes().hash()}`;
+        return `${this.REGISTRY_DIR}/${entry.bytesHash()}`;
     }
 
     async writeEntryFile (entry) {
@@ -302,16 +354,7 @@ export class Registry {
                     return;
                 }
 
-                stream.write_bytes_async(entry.asBytes(), GLib.PRIORITY_DEFAULT,
-                                         null, (w_obj, w_res) => {
-                    try {
-                        w_obj.write_bytes_finish(w_res);
-                        stream.close(null);
-                    } catch (e) {
-                        console.error(e);
-                    }
-                    resolve();
-                });
+                writeBytesAndClose(stream, entry.asBytes(), resolve);
             });
         });
     }
@@ -420,9 +463,19 @@ export class ClipboardEntry {
 
     getStringValue () {
         if (this.isImage()) {
-            return `[Image ${this.asBytes().hash()}]`;
+            return `[Image ${this.bytesHash()}]`;
         }
         return new TextDecoder().decode(this.#bytes);
+    }
+
+    // Every clipboard change runs equals() and Registry.write() over the whole
+    // history, and each call hashed every image byte by byte on the shell's
+    // main loop. #bytes is only reassigned by setText(), which drops the cache.
+    #hash = null;
+
+    bytesHash () {
+        this.#hash ??= this.asBytes().hash();
+        return this.#hash;
     }
 
     mimetype () {
@@ -448,6 +501,7 @@ export class ClipboardEntry {
     setText (text) {
         if (!this.isText()) return;
         this.#bytes = new TextEncoder().encode(text);
+        this.#hash = null;
     }
 
     #tag = null;
