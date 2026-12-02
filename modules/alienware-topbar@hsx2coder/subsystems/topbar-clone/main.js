@@ -6,6 +6,7 @@ import St from 'gi://St';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 
 import {PanelHost} from '../panel/host.js';
+import {isShellClosing} from '../../../../lib/shellClosing.js';
 import * as CtrlAltTab from 'resource:///org/gnome/shell/ui/ctrlAltTab.js';
 
 const LOG_PREFIX = '[alienware-topbar/clone] ';
@@ -170,12 +171,17 @@ export class TopbarCloneSubsystem {
     }
 
     _scheduleRebuild() {
+        // the shell's last monitors-changed comes after Main.panel is gone
+        if (isShellClosing())
+            return;
         if (this._rebuildIdleId) {
             GLib.source_remove(this._rebuildIdleId);
             this._rebuildIdleId = 0;
         }
         this._rebuildIdleId = GLib.timeout_add(GLib.PRIORITY_DEFAULT, 200, () => {
             this._rebuildIdleId = 0;
+            if (isShellClosing())
+                return GLib.SOURCE_REMOVE;
             if (Main.layoutManager.monitors.length <= 1) {
                 this._teardown();
             } else {
@@ -186,10 +192,12 @@ export class TopbarCloneSubsystem {
     }
 
     _syncGeometry() {
-        if (this._syncGeometryIdle)
+        if (this._syncGeometryIdle || isShellClosing())
             return;
         this._syncGeometryIdle = GLib.idle_add(GLib.PRIORITY_DEFAULT_IDLE, () => {
             this._syncGeometryIdle = 0;
+            if (isShellClosing())
+                return GLib.SOURCE_REMOVE;
             const monitors = Main.layoutManager.monitors || [];
             for (const box of this._boxes) {
                 const idx = box._monitorIndex;

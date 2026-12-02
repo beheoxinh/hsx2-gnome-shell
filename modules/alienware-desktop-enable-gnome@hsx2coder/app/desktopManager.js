@@ -1663,6 +1663,25 @@ var DesktopManager = class {
                         }
                         let info;
                         while ((info = fileEnum.next_file(null))) {
+                            if (!this._showHidden && (info.get_is_hidden() || info.get_is_backup())) {
+                                /* Hidden and not shown: skip it before a FileItem is built,
+                                   which loads its icon, queues a thumbnail and creates GTK
+                                   widgets only to destroy them again on every desktop reload.
+                                   Its saved coordinates are still dropped, so that if the user
+                                   enables showing hidden files they won't fight with other
+                                   icons for the same place. */
+                                if (info.get_attribute_string('metadata::nautilus-icon-position')) {
+                                    try {
+                                        const clear = new Gio.FileInfo();
+                                        clear.set_attribute_string('metadata::nautilus-icon-position', '');
+                                        fileEnum.get_child(info).set_attributes_from_info(clear,
+                                            Gio.FileQueryInfoFlags.NONE, null);
+                                    } catch (e) {
+                                        print(`Failed to clear the coordinates of hidden ${info.get_name()}: ${e.message}`);
+                                    }
+                                }
+                                continue;
+                            }
                             let fileItem = new FileItem.FileItem(this,
                                 fileEnum.get_child(info),
                                 info,

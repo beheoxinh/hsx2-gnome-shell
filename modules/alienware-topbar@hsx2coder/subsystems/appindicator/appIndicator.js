@@ -1330,7 +1330,9 @@ class AppIndicatorsIconActor extends St.Icon {
             } else {
                 const currentSearchPath = this._iconTheme.get_search_path();
 
-                if (!currentSearchPath.includes(newSearchPath))
+                // compare by value: set_search_path() drops the theme's
+                // directory cache, so only call it when the path changed
+                if (currentSearchPath.length !== 1 || currentSearchPath[0] !== themePath)
                     this._iconTheme.set_search_path(newSearchPath);
             }
 

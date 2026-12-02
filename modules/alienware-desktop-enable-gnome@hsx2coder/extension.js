@@ -31,6 +31,7 @@ import * as VisibleArea from './visibleArea.js';
 import * as GnomeShellOverride from './gnomeShellOverride.js';
 import * as NautilusSync from './nautilusSync.js';
 import {AppsMenuEntry} from './appsMenuEntry.js';
+import {isShellClosing} from '../../lib/shellClosing.js';
 
 const Clipboard = St.Clipboard.get_default();
 const CLIPBOARD_TYPE = St.ClipboardType.CLIPBOARD;
@@ -473,13 +474,18 @@ export default class DING extends Extension {
      *
      */
     updateDesktopGeometry() {
-
+        // the shell emits monitors/workareas-changed while tearing down,
+        // after panelBox is disposed and without calling disable()
+        if (isShellClosing())
+            return;
         try {
         if (this._geomIdleId) {
             GLib.source_remove(this._geomIdleId);
         }
         this._geomIdleId = GLib.idle_add(GLib.PRIORITY_DEFAULT_IDLE, () => {
             this._geomIdleId = 0;
+            if (isShellClosing())
+                return GLib.SOURCE_REMOVE;
             if (this.data.actionGroup && (Main.layoutManager.monitors.length != 0)) {
                 this.data.actionGroup.change_action_state('desktopGeometry', this.getDesktopGeometry());
                 this.data.x11Manager.refreshWindowsPosition();

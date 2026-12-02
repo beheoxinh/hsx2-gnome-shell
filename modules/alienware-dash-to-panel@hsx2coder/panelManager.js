@@ -55,6 +55,7 @@ import {
   SecondaryMonitorDisplay,
   WorkspacesView,
 } from 'resource:///org/gnome/shell/ui/workspacesView.js'
+import { isShellClosing } from '../../lib/shellClosing.js'
 
 // vfunc overrides go through Gi.hook_up_vfunc, and GJS keeps every function
 // it ever hooked up for the life of the shell, restore or not. A function
@@ -798,7 +799,9 @@ export const PanelManager = class {
   }
 
   async _onMonitorsChanged() {
-    if (this._disabled || !Main.layoutManager.primaryMonitor) return
+    // the shell's last monitors-changed arrives after the panels are disposed
+    if (this._disabled || isShellClosing() || !Main.layoutManager.primaryMonitor)
+      return
 
     // SETTINGS is nulled by the extension's disable(); capture it now.
     const settings = SETTINGS
@@ -819,6 +822,7 @@ export const PanelManager = class {
     }
     this._resetTimeoutId = GLib.timeout_add(GLib.PRIORITY_DEFAULT, 250, () => {
       this._resetTimeoutId = 0
+      if (isShellClosing()) return GLib.SOURCE_REMOVE
       this._reset()
       return GLib.SOURCE_REMOVE
     })

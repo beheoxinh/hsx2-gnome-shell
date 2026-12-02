@@ -182,12 +182,16 @@ export const ProximityManager = class {
 
       if (focusedWindow.is_attached_dialog()) {
         let mainMetaWindow = focusedWindow.get_transient_for()
+        // the parent can be gone, or not yet/no longer have an actor; follow
+        // the dialog itself then instead of throwing in notify::focus-window
+        let mainActor = mainMetaWindow?.get_compositor_private()
 
         if (
+          mainActor &&
           focusedWindowInfo.metaWindow.get_frame_rect().height <
-          mainMetaWindow.get_frame_rect().height
+            mainMetaWindow.get_frame_rect().height
         ) {
-          focusedWindowInfo.window = mainMetaWindow.get_compositor_private()
+          focusedWindowInfo.window = mainActor
           focusedWindowInfo.metaWindow = mainMetaWindow
         }
       }

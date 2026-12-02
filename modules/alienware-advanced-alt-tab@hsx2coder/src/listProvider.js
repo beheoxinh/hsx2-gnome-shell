@@ -225,8 +225,11 @@ export class ListProvider {
             winList.sort((a, b) => (isCurrent(a) ? 0 : 1) - (isCurrent(b) ? 0 : 1));
         } else if (this._groupByApps) {
             // let apps = _getAppList(winList);
-            let apps = this._getRunningAppsIds();
-            winList.sort((a, b) => apps.indexOf(this._getWindowApp(a)?.get_id()) - apps.indexOf(this._getWindowApp(b)?.get_id()));
+            // rank every window once instead of two tracker lookups and two
+            // indexOf scans per comparison
+            const apps = this._getRunningAppsIds();
+            const rank = new Map(winList.map(w => [w, apps.indexOf(this._getWindowApp(w)?.get_id())]));
+            winList.sort((a, b) => rank.get(a) - rank.get(b));
         }
 
         return winList;
@@ -285,13 +288,20 @@ export class ListProvider {
         return favorites.map(fav => Shell.AppSystem.get_default().lookup_app(fav)).filter(app => app);
     }
 
-    _getInstalledApps(searchQuery) {
-        let appInfoList = Shell.AppSystem.get_default().get_installed();
-        return appInfoList.filter(appInfo => {
+    // Searchable launchers with their folded search text. Built on the first
+    // search of this popup and reused for every following keystroke: the
+    // provider lives as long as the popup, and re-reading ~all desktop files'
+    // keys and normalizing them per key press made typing lag.
+    _getInstalledSearchIndex() {
+        if (this._installedSearchIndex)
+            return this._installedSearchIndex;
+
+        const index = [];
+        for (const appInfo of Shell.AppSystem.get_default().get_installed()) {
             try {
                 appInfo.get_id(); // catch invalid file encodings
             } catch {
-                return false;
+                continue;
             }
 
             let exec = appInfo.get_commandline();
@@ -299,7 +309,7 @@ export class ListProvider {
             // show only launchers that should be visible in this DE and invisible launchers of Gnome Settings items
             const shouldShow = appInfo.should_show() || exec?.includes('gnome-control-center');
             if (!shouldShow)
-                return false;
+                continue;
 
             let string = '';
             if (appInfo.get_display_name) {
@@ -311,8 +321,18 @@ export class ListProvider {
                 let keywords = appInfo.get_string('Keywords') || '';
                 string = `${dispName} ${gName} ${exec} ${description} ${categories} ${keywords}`;
             }
-            return this._match(string, searchQuery);
-        }).map(appInfo => this._convertAppInfoToShellApp(appInfo))
+            index.push({appInfo, text: this._fold(string)});
+        }
+
+        this._installedSearchIndex = index;
+        return index;
+    }
+
+    _getInstalledApps(searchQuery) {
+        const words = this._queryWords(searchQuery);
+        return this._getInstalledSearchIndex()
+            .filter(({text}) => words.every(w => text.includes(w)))
+            .map(({appInfo}) => this._convertAppInfoToShellApp(appInfo))
             .filter(app => app); // lookup_app() may return null
     }
 
@@ -413,28 +433,32 @@ export class ListProvider {
         return Shell.AppSystem.get_default().lookup_app(appInfo.get_id());
     }
 
-    _match(string, searchQuery) {
-        // remove diacritics and accents from letters
-        let s = string.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
-        let p = searchQuery.toLowerCase();
-        let ps = p.split(/ +/);
+    // remove diacritics and accents from letters, fold to lower case
+    _fold(string) {
+        return string.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+    }
 
-        // allows to use multiple exact searchQuerys separated by space in arbitrary order
-        for (let w of ps) {
-            if (!s.includes(w))
-                return false;
-        }
-        return true;
+    // allows to use multiple exact search words separated by space in arbitrary order
+    _queryWords(searchQuery) {
+        return searchQuery.toLowerCase().split(/ +/);
+    }
+
+    _match(string, searchQuery) {
+        const s = this._fold(string);
+        return this._queryWords(searchQuery).every(w => s.includes(w));
     }
 
     // Sort comparator: negative when stringA is more relevant, positive when stringB is.
     // 0 = first word starts with the query, 1 = another word does, 2 = none does.
     _isMoreRelevant(stringA, stringB, searchQuery) {
+        // the names are folded to lower case, so the query has to be too,
+        // otherwise any capital letter in the query ranks every result as 2
+        const query = searchQuery.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
         const rank = str => {
-            const words = str.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().split(/[^a-zA-Z\d]/);
-            if (words[0].startsWith(searchQuery))
+            const words = (str || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().split(/[^a-zA-Z\d]/);
+            if (words[0].startsWith(query))
                 return 0;
-            return words.some(w => w.startsWith(searchQuery)) ? 1 : 2;
+            return words.some(w => w.startsWith(query)) ? 1 : 2;
         };
         return rank(stringA) - rank(stringB);
     }

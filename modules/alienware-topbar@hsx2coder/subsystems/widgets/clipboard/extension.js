@@ -563,8 +563,20 @@ const ClipboardIndicator = GObject.registerClass({
             });
         }
         else {
-        this._getAllIMenuItems().forEach((mItem) => {
-                let text = mItem.clipContents;
+            // Compile once per keystroke, not once per item. A half-typed
+            // pattern such as "[" or "(" is not a valid RegExp: fall back to
+            // a plain substring search instead of throwing from the handler.
+            let re = null;
+            if (REGEX_SEARCH) {
+                try {
+                    re = new RegExp(searchedText, 'm' + (CASE_SENSITIVE_SEARCH ? '' : 'i'));
+                } catch {
+                    re = null;
+                }
+            }
+
+            this._getAllIMenuItems().forEach((mItem) => {
+                let text = mItem.clipContents || '';
                 let tag = mItem.entry.getTag() || '';
                 if (!CASE_SENSITIVE_SEARCH) {
                     text = text.toLowerCase();
@@ -572,9 +584,7 @@ const ClipboardIndicator = GObject.registerClass({
                 }
 
                 let isMatching = false;
-                if (REGEX_SEARCH) {
-                    const flags = 'm' + (CASE_SENSITIVE_SEARCH ? '' : 'i');
-                    const re = new RegExp(searchedText, flags);
+                if (re) {
                     isMatching = re.test(text) || re.test(tag);
                 } else {
                     isMatching = text.includes(searchedText) || tag.includes(searchedText);
@@ -1053,8 +1063,14 @@ const ClipboardIndicator = GObject.registerClass({
 
         if (wmClass && EXCLUDED_APPS.includes(wmClass)) return; // Excluded app, do not.
 
-        if (this._refreshInProgress) return;
+        // A copy made while the previous read is still in flight would be
+        // lost; remember it and read the clipboard again when that finishes.
+        if (this._refreshInProgress) {
+            this._refreshPending = true;
+            return;
+        }
         this._refreshInProgress = true;
+        this._refreshPending = false;
 
         try {
             const result = await this._getClipboardContent();
@@ -1092,6 +1108,10 @@ const ClipboardIndicator = GObject.registerClass({
         }
         finally {
             this._refreshInProgress = false;
+            if (this._refreshPending && !this._destroyed) {
+                this._refreshPending = false;
+                this._refreshIndicator();
+            }
         }
     }
 

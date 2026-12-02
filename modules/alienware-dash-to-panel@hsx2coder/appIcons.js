@@ -925,7 +925,16 @@ export const TaskbarAppIcon = GObject.registerClass(
       return false
     }
 
+    // Every icon listens to notify::focus-window, but a focus change only
+    // alters the indicator of the icons whose focus state actually flips;
+    // the rest skip the restyle (about ten GSettings reads, style and size
+    // writes per icon, on every focus change).
+    _focusIndicatorKey() {
+      return `${this._isFocusedWindow()}|${this._checkIfFocusedApp()}|${!!this._checkIfMonitorHasFocus()}`
+    }
+
     _onFocusAppChanged() {
+      if (this._focusIndicatorKey() === this._lastFocusIndicatorKey) return
       this._displayProperIndicator()
     }
 
@@ -950,6 +959,7 @@ export const TaskbarAppIcon = GObject.registerClass(
     }
 
     _displayProperIndicator() {
+      this._lastFocusIndicatorKey = this._focusIndicatorKey()
       let isFocused = this._isFocusedWindow()
       let position = SETTINGS.get_string('dot-position')
       let isHorizontalDots =

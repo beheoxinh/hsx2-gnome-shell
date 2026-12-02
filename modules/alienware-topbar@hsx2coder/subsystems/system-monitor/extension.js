@@ -2136,12 +2136,32 @@ const Disk = class SystemMonitor_Disk extends ElementBase {
     update_mounts(mounts) {
         this.mounts = mounts;
     }
+    // /proc/diskstats lists every whole disk *and* each of its partitions,
+    // plus dm-crypt/LVM, md, loop and zram devices stacked on top of them,
+    // so summing every line counts the same I/O two or three times. Only
+    // count physical disks: they are the block devices with a backing
+    // device in sysfs (/sys/block/<name>/device). The answer per name is
+    // cached; a hot-plugged disk gets a new name and is looked up once.
+    _isPhysicalDisk(name) {
+        this._physicalDisk ??= new Map();
+        let physical = this._physicalDisk.get(name);
+        if (physical === undefined) {
+            physical = GLib.file_test(`/sys/block/${name}/device`, GLib.FileTest.EXISTS);
+            this._physicalDisk.set(name, physical);
+        }
+        return physical;
+    }
     refresh() {
         let accum = [0, 0];
 
         let file = Gio.file_new_for_path('/proc/diskstats');
         file.load_contents_async(null, (source, result) => {
-            let as_r = source.load_contents_finish(result);
+            let as_r;
+            try {
+                as_r = source.load_contents_finish(result);
+            } catch (e) {
+                return;
+            }
             let lines = parse_bytearray(as_r[1]).toString().split('\n');
 
             for (let i = 0; i < lines.length; i++) {
@@ -2150,6 +2170,9 @@ const Disk = class SystemMonitor_Disk extends ElementBase {
                 if (typeof (entry[1]) === 'undefined') {
                     break;
                 }
+                if (!this._isPhysicalDisk(entry[2]))
+                    continue;
+                // fields 6 and 10: sectors read / written
                 accum[0] += parseInt(entry[5]);
                 accum[1] += parseInt(entry[9]);
             }
@@ -2158,7 +2181,10 @@ const Disk = class SystemMonitor_Disk extends ElementBase {
             let delta = (time - this.last_time) / 1000;
             if (delta > 0) {
                 for (let i = 0; i < 2; i++) {
-                    this.usage[i] = ((accum[i] - this.last[i]) / delta / 1024 / 8);
+                    // diskstats sectors are always 512 bytes: MiB = sectors / 2048
+                    this.usage[i] = this.last_time
+                        ? Math.max(0, (accum[i] - this.last[i]) / delta / 2048)
+                        : 0;
                     this.last[i] = accum[i];
                 }
             }
@@ -3041,7 +3067,12 @@ const Thermal = class SystemMonitor_Thermal extends ElementBase {
             this.menu_sensors.push(mf || null);
         }
 
-        this.read_menu_temps();
+        // The extra sensors are only shown in the open menu; read them then,
+        // plus once so the menu never opens on empty values.
+        if (this.extension?._menuIsOpen || !this._menuTempsRead) {
+            this._menuTempsRead = true;
+            this.read_menu_temps();
+        }
 
         this.fahrenheit_unit = Schema.get_boolean(this.elt + '-fahrenheit-unit');
     }

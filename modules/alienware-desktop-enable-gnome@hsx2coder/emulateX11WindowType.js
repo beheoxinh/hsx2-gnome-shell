@@ -238,9 +238,11 @@ class ManageWindow {
                     this._window.unmake_above();
                 }
             }
-            if (this._keepAtBottom) {
-                this._window.lower();
-            }
+            // No lower() here: this runs from the constructor inside the 'map'
+            // handler, before Mutter has put the window in its stack, and
+            // lowering it then trips "stack_position >= 0" on every DING
+            // start. _changedStatusCB() schedules refreshState(), which
+            // lowers it from an idle once it is stacked.
             if (this._fixed && (this._x !== null) && (this._y !== null)) {
                 this._window.move_frame(true, this._x, this._y);
             }

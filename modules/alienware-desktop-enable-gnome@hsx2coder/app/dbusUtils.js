@@ -288,8 +288,12 @@ class DBusManager {
         } else {
             this._pendingSystemSignal = true;
         }
+        // Batch every change seen within one second of the first one. The
+        // timer is not restarted per signal: NameOwnerChanged arrives in
+        // bursts (every short-lived bus client), and a restarted debounce
+        // on a busy bus could postpone the availability update forever.
         if (this._signalTimerID) {
-            GLib.source_remove(this._signalTimerID);
+            return;
         }
         this._signalTimerID = GLib.timeout_add(GLib.PRIORITY_DEFAULT, 1000, () => {
             this._signalTimerID = 0;

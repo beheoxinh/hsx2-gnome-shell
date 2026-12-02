@@ -11,3 +11,8 @@ modules/alienware-desktop-enable-gnome@hsx2coder/app/*
 #   Same dead GNOME-3 prefs boilerplate (`imports.package.initFormat()`) that
 #   the suite prefs.js carried. The module is out of scope for this suite-shell
 #   wave; drop this line together with the block when that module is revisited.
+#
+# tests/e2e/*.js
+#   E2E drivers run as standalone `gjs <file>` scripts (Gtk3, legacy imports)
+#   outside the Shell process, like the DING app they exercise.
+tests/e2e/*

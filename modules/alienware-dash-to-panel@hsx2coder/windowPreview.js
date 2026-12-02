@@ -762,9 +762,14 @@ export const PreviewMenu = GObject.registerClass(
         workspace = Utils.getCurrentWorkspace()
       }
 
+      // a throw from activate() must not leave workspace animations off
+      // for the rest of the session
       Main.wm._shouldAnimate = () => false
-      workspace.activate(global.display.get_current_time_roundtrip())
-      Main.wm._shouldAnimate = shouldAnimate
+      try {
+        workspace.activate(global.display.get_current_time_roundtrip())
+      } finally {
+        Main.wm._shouldAnimate = shouldAnimate
+      }
     }
 
     _focusMetaWindow(dimOpacity, window, immediate, ignoreFocus) {

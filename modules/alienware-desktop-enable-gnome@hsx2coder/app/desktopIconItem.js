@@ -578,7 +578,7 @@ var desktopIconItem = class desktopIconItem extends SignalManager.SignalManager 
                 let customIconFile = Gio.File.new_for_uri(customIcon);
                 if (customIconFile.query_exists(null)) {
                     let loadedImage = await this._loadImageAsIcon(customIconFile);
-                    if (loadedImage | this._destroyed) {
+                    if (loadedImage || this._destroyed) {
                         return;
                     }
                 }

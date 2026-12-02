@@ -11,6 +11,7 @@
  * @license GPL-3.0-only
  */
 import {addWorkspacesBoxPatch} from '../../../../lib/workspacesBoxLayout.js';
+import {isShellClosing} from '../../../../lib/shellClosing.js';
 
 const PANEL_POSITION = {
     TOP: 0,
@@ -511,7 +512,10 @@ export class PanelApi
         this._hidePanelWorkareasChangedSignal = global.display.connect(
             'workareas-changed',
             () => {
-                this.panelHide(this._panelHideMode);
+                // panelBox is already disposed by the time the shell's
+                // last workareas-changed fires
+                if (!isShellClosing())
+                    this.panelHide(this._panelHideMode);
             }
         );
 
@@ -1136,6 +1140,8 @@ export class PanelApi
         if (!this._workareasChangedSignal) {
             this._workareasChangedSignal
             = global.display.connect('workareas-changed', () => {
+                if (isShellClosing())
+                    return;
                 this.panelSetPosition(PANEL_POSITION.BOTTOM, true);
             });
         }
