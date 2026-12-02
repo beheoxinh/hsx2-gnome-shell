@@ -46,6 +46,8 @@ alienware-dash-to-panel@hsx2coder/
 ├── panelPositions.js         ← Position calculations
 ├── taskbar.js                ← Taskbar rendering
 ├── appIcons.js               ← Application icon rendering
+├── confirmDialog.js          ← Dialog xác nhận cho hành động phá huỷ (mục 4.2.1)
+├── aloneProcesses.js         ← Quét/kill app scope bị bỏ rơi (mục 4.2.1)
 ├── windowPreview.js          ← Window preview popup
 ├── intellihide.js            ← Auto-hide logic
 ├── overview.js               ← Overview integration
@@ -178,6 +180,45 @@ PanelManager
        ├── SecondaryMenu (right-click)
        └── ShowDesktop button
 ```
+
+### 4.2.1 Hành động phá huỷ trong context menu
+
+`Hide on Panel`, `Force Quit App` (menu chuột phải của app) và
+`Kill Alone Process` (menu chuột phải của Show Apps) luôn hỏi lại bằng
+`confirmDialog.js`. Nút Cancel được focus sẵn nên Enter/Space/Esc theo phản
+xạ đều là huỷ. Dialog tự đóng nếu menu hoặc icon bị destroy trong lúc đang mở
+(app thoát, khoá màn hình).
+
+- **Force Quit App**: đọc pid của app lúc bấm xác nhận (không phải lúc mở
+  menu), bỏ qua pid của gnome-shell, `kill -9` dạng argv.
+- **Kill Alone Process** (`aloneProcesses.js`): chỉ kill **app scope bị bỏ
+  rơi**. GNOME chạy mỗi app trong `app.slice/app-<launcher>-<id>-<pid>.scope`.
+  Một scope chỉ bị coi là bỏ rơi khi thoả **tất cả**:
+  1. process được launch (`<pid>` trong tên scope) đã chết. Chrome/Electron
+     chuyển process chính sang scope khác nhưng nó vẫn sống, nên helper ở
+     scope cũ được giữ;
+  2. không process nào có cửa sổ (kể cả minimized), tray icon
+     (StatusNotifierItem) hay thuộc app Shell báo đang chạy;
+  3. mọi process đều mồ côi (cha nằm trong scope hoặc là systemd/init);
+  4. app không phải terminal emulator, không phải autostart;
+  5. không process nào có tty, bị `nohup`, là shell/ssh/tmux/screen, hay
+     thuộc user khác.
+
+  Chỉ cần nghi ngờ một process là giữ cả scope. Bỏ qua scope Flatpak (sandbox
+  chết cùng app, số trong tên scope không phải pid). Dialog liệt kê từng app
+  kèm số process và RAM; khi xác nhận thì quét lại và chỉ kill scope vẫn còn
+  bỏ rơi, qua `StopUnit` của systemd (SIGTERM, hết `TimeoutStopSec` của scope
+  thì SIGKILL). systemd tự leo thang nên không có timer nào phải sống qua chu
+  kỳ khoá/mở khoá.
+
+  **Zombie không được xử lý, cố ý.** Zombie không tốn RAM/CPU; cách duy nhất
+  dọn nó là kết thúc process cha, mà cha là chương trình đang chạy (language
+  server của IDE, shell đang mở). Gửi lại SIGCHLD cũng vô ích vì kernel đã gửi
+  khi con chết. Bản cũ SIGTERM cha của zombie và đã kill nhầm như vậy.
+
+  Hiệu năng: quét chạy trên main loop của shell nên chỉ đọc thư mục
+  `app.slice` và file `/proc` của các scope qua được bước lọc theo tên/pid
+  (~2 ms). Walk toàn bộ `/proc` để tìm zombie từng tốn 50–80 ms mỗi lần.
 
 ### 4.3 Intellihide flow
 

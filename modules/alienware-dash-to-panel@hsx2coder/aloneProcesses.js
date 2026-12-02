@@ -33,9 +33,15 @@
  * dialog lists every scope before anything is signalled, and the scan is
  * repeated on confirm so only scopes that are still abandoned get killed.
  *
- * Zombies (state Z) hold no memory or CPU, only a pid. Their parent is a
- * running program, often one in use, so it is never terminated here; it is
- * sent SIGCHLD instead, which asks it to reap them and is harmless otherwise.
+ * Zombies (state Z) are not handled: they hold no memory or CPU, only a pid,
+ * and the only way to clear one is to end its parent, which is a live
+ * program and often one in use. Re-sending SIGCHLD does not help either: the
+ * kernel already sent it when the child died. Zombies inside an abandoned
+ * scope go away with the scope.
+ *
+ * The scan runs on the shell's main loop, so it reads only what it must:
+ * the few app scopes, and per-process files only for scopes that pass the
+ * cheap name/pid checks. A full /proc walk took 50-80 ms there.
  */
 
 import GLib from 'gi://GLib'
@@ -45,9 +51,6 @@ import Shell from 'gi://Shell'
 const SCOPE_RE = /^app-(.+)-(\d+)\.scope$/
 // Prefixes launchers put in front of the desktop id in the scope name.
 const LAUNCHER_PREFIXES = ['gnome-', 'flatpak-', 'kde-', 'xfce-']
-const SIGTERM = 15
-const SIGKILL = 9
-const KILL_GRACE_SECONDS = 3
 
 // /proc comm values (cut by the kernel to 15 characters) of processes that
 // are interactive or session plumbing; a scope containing one is kept.
@@ -220,17 +223,12 @@ async function trayIconPids() {
   return pids
 }
 
-// pids that are visibly in use: window owners and apps the shell tracks as running.
-function pidsInUse() {
-  const pids = new Set()
-  let windows
-  try {
-    windows = global.display.list_all_windows()
-  } catch (_) {
-    windows = global.get_window_actors().map((a) => a.meta_window)
-  }
-  for (const w of windows) {
-    const pid = w?.get_pid?.()
+// pids that are visibly in use: window owners, tray icons and apps the
+// shell tracks as running.
+async function pidsInUse() {
+  const pids = await trayIconPids()
+  for (const w of global.display.list_all_windows()) {
+    const pid = w.get_pid()
     if (pid > 0) pids.add(pid)
   }
   for (const app of Shell.AppSystem.get_default().get_running()) {
@@ -259,24 +257,26 @@ function sessionInfo() {
   // systemd among them is where orphaned processes get re-parented.
   const ancestors = new Set([selfPid])
   const reapers = new Set([1])
-  for (let pid = selfPid, hops = 0; pid > 1 && hops < 64; hops++) {
-    const status = readText(`/proc/${pid}/status`)
-    pid = parseInt(statusField(status, 'PPid'))
-    if (!Number.isInteger(pid) || pid < 1) break
+  let status = readText(`/proc/${selfPid}/status`)
+  for (let hops = 0; hops < 64; hops++) {
+    const pid = parseInt(statusField(status, 'PPid'))
+    if (!(pid > 1)) break
     ancestors.add(pid)
-    if (statusName(readText(`/proc/${pid}/status`)) === 'systemd') reapers.add(pid)
+    status = readText(`/proc/${pid}/status`)
+    if (statusName(status) === 'systemd') reapers.add(pid)
   }
 
   return { selfPid, selfUid, ancestors, reapers }
 }
 
-function scanAbandonedScopes(session, inUse) {
+// Cheap pass on scope names only: rules (1) and (4), Flatpak.
+function candidateScopes() {
   const sliceDir = appSliceDir()
   if (!sliceDir) return []
 
   const appSystem = Shell.AppSystem.get_default()
-  const autostart = autostartIds()
-  const scopes = []
+  let autostart = null
+  const candidates = []
 
   for (const unit of listDir(sliceDir)) {
     const m = unit.match(SCOPE_RE)
@@ -288,167 +288,102 @@ function scanAbandonedScopes(session, inUse) {
     if (m[1].startsWith('flatpak-')) continue
 
     // (1) the launched process is still alive (possibly in another scope)
-    const launchPid = parseInt(m[2])
-    if (GLib.file_test(`/proc/${launchPid}`, GLib.FileTest.EXISTS)) continue
+    if (GLib.file_test(`/proc/${m[2]}`, GLib.FileTest.EXISTS)) continue
 
     // (4) terminals and autostart entries run windowless work on purpose
     const ids = desktopIdCandidates(m[1])
+    autostart ??= autostartIds()
     if (ids.some((id) => autostart.has(id))) continue
     const app = lookupApp(appSystem, ids)
     const categories = app?.app_info?.get_categories?.() ?? ''
     if (categories.split(';').includes('TerminalEmulator')) continue
 
-    const pids = readPids(`${sliceDir}/${unit}/cgroup.procs`)
-    if (!pids.length) continue
-
-    const members = new Set(pids)
-    let rssKb = 0
-    let alive = 0
-    let keep = false
-
-    for (const pid of pids) {
-      // (2) owns a window or belongs to a running app
-      if (inUse.has(pid) || session.ancestors.has(pid)) {
-        keep = true
-        break
-      }
-
-      const stat = readStat(pid)
-      const status = readText(`/proc/${pid}/status`)
-      if (!stat || !status) continue // exited meanwhile
-      if (stat.state === 'Z') continue // already dead, goes with its parent
-
-      // (3) a live parent outside the scope still uses it
-      if (!members.has(stat.ppid) && !session.reapers.has(stat.ppid)) {
-        keep = true
-        break
-      }
-
-      // (5) interactive, nohup'ed, shells/ssh/tmux, or someone else's
-      const sigIgn = statusField(status, 'SigIgn')
-      if (
-        stat.tty !== 0 ||
-        (sigIgn && (parseInt(sigIgn, 16) & 1) !== 0) ||
-        PROTECTED_NAMES.has(statusName(status)) ||
-        statusField(status, 'Uid') !== session.selfUid
-      ) {
-        keep = true
-        break
-      }
-
-      rssKb += parseInt(statusField(status, 'VmRSS')) || 0
-      alive++
-    }
-
-    if (keep || alive === 0) continue
-
-    scopes.push({
-      unit,
-      name: app?.get_name() ?? ids[0],
-      count: alive,
-      rssKb,
-    })
+    candidates.push({ unit, dir: `${sliceDir}/${unit}`, name: app?.get_name() ?? ids[0] })
   }
 
-  return scopes.sort((a, b) => b.rssKb - a.rssKb)
+  return candidates
 }
 
-function scanZombieParents(session) {
-  const parents = new Set()
-  let zombies = 0
+// Per-process pass: rules (2), (3) and (5). null keeps the scope.
+function inspectScope(scope, session, inUse) {
+  const pids = readPids(`${scope.dir}/cgroup.procs`)
+  const members = new Set(pids)
+  let rssKb = 0
+  let count = 0
 
-  for (const name of listDir('/proc')) {
-    if (!/^\d+$/.test(name)) continue
-    const stat = readStat(name)
-    if (stat?.state !== 'Z') continue
-    zombies++
-    if (stat.ppid > 1 && !session.ancestors.has(stat.ppid)) parents.add(stat.ppid)
+  for (const pid of pids) {
+    // (2) owns a window or tray icon, or belongs to a running app
+    if (inUse.has(pid) || session.ancestors.has(pid)) return null
+
+    const stat = readStat(pid)
+    const status = readText(`/proc/${pid}/status`)
+    if (!stat || !status) continue // exited meanwhile
+    if (stat.state === 'Z') continue // goes away with the scope
+
+    // (3) a live parent outside the scope still uses it
+    if (!members.has(stat.ppid) && !session.reapers.has(stat.ppid)) return null
+
+    // (5) interactive, nohup'ed, shells/ssh/tmux, or someone else's
+    const sigIgn = statusField(status, 'SigIgn')
+    if (
+      stat.tty !== 0 ||
+      (sigIgn && (parseInt(sigIgn, 16) & 1) !== 0) ||
+      PROTECTED_NAMES.has(statusName(status)) ||
+      statusField(status, 'Uid') !== session.selfUid
+    )
+      return null
+
+    rssKb += parseInt(statusField(status, 'VmRSS')) || 0
+    count++
   }
 
-  // only our own processes can be signalled
-  const ownParents = [...parents].filter(
-    (pid) => statusField(readText(`/proc/${pid}/status`), 'Uid') === session.selfUid,
-  )
-
-  return { zombies, parents: ownParents }
+  return count ? { unit: scope.unit, name: scope.name, count, rssKb } : null
 }
 
 /**
- * @returns {{scopes: {unit: string, name: string, count: number, rssKb: number}[],
- *            zombies: number, zombieParents: number[]}}
+ * @returns {Promise<{unit: string, name: string, count: number, rssKb: number}[]>}
+ *          abandoned scopes, largest memory first
  */
 export async function scanAloneProcesses() {
+  const candidates = candidateScopes()
+  // Usually empty: every app scope still has its launched process.
+  if (!candidates.length) return []
+
   const session = sessionInfo()
-  const inUse = pidsInUse()
-  for (const pid of await trayIconPids()) inUse.add(pid)
-
-  const { zombies, parents } = scanZombieParents(session)
-  return {
-    scopes: scanAbandonedScopes(session, inUse),
-    zombies,
-    zombieParents: parents,
-  }
-}
-
-// SIGCHLD only asks the parent to reap; it never terminates it.
-export function nudgeZombieParents(pids) {
-  if (!pids.length) return
-  try {
-    GLib.spawn_async(
-      null,
-      ['kill', '-s', 'CHLD', ...pids.map(String)],
-      null,
-      GLib.SpawnFlags.SEARCH_PATH |
-        GLib.SpawnFlags.STDOUT_TO_DEV_NULL |
-        GLib.SpawnFlags.STDERR_TO_DEV_NULL,
-      null,
-    )
-  } catch (e) {
-    logError(e, 'DTP aloneProcesses:nudgeZombieParents')
-  }
-}
-
-function killUnit(unit, signal) {
-  // systemd signals every process of the scope by cgroup, so there is no
-  // window in which a recycled pid could be hit.
-  Gio.DBus.session.call(
-    'org.freedesktop.systemd1',
-    '/org/freedesktop/systemd1',
-    'org.freedesktop.systemd1.Manager',
-    'KillUnit',
-    new GLib.Variant('(ssi)', [unit, 'all', signal]),
-    null,
-    Gio.DBusCallFlags.NONE,
-    -1,
-    null,
-    (conn, res) => {
-      try {
-        conn.call_finish(res)
-      } catch (e) {
-        // NoSuchUnit: the scope already ended on its own, nothing left to kill
-        if (Gio.DBusError.get_remote_error(e) !== 'org.freedesktop.systemd1.NoSuchUnit')
-          console.log(`DTP: could not signal ${unit}: ${e.message}`)
-      }
-    },
-  )
+  const inUse = await pidsInUse()
+  return candidates
+    .map((scope) => inspectScope(scope, session, inUse))
+    .filter((scope) => scope)
+    .sort((a, b) => b.rssKb - a.rssKb)
 }
 
 /**
- * SIGTERM every scope, then SIGKILL the ones still running after a grace period.
- * @param {string[]} units
- * @param {Function} [onEscalated] runs once the SIGKILL pass is done
- * @returns {number} GLib source id of the escalation timer (remove it to skip SIGKILL)
+ * Stop each scope through systemd: SIGTERM to every process in its cgroup,
+ * then SIGKILL once the scope's own stop timeout runs out. systemd does the
+ * escalation, so nothing here has to outlive a lock/unlock cycle, and a
+ * recycled pid outside the cgroup can never be hit.
  */
-export function terminateScopes(units, onEscalated) {
-  units.forEach((unit) => killUnit(unit, SIGTERM))
-
-  const sliceDir = appSliceDir()
-  return GLib.timeout_add_seconds(GLib.PRIORITY_DEFAULT, KILL_GRACE_SECONDS, () => {
-    for (const unit of units) {
-      if (sliceDir && readPids(`${sliceDir}/${unit}/cgroup.procs`).length)
-        killUnit(unit, SIGKILL)
-    }
-    onEscalated?.()
-    return GLib.SOURCE_REMOVE
-  })
+export function stopScopes(units) {
+  for (const unit of units) {
+    Gio.DBus.session.call(
+      'org.freedesktop.systemd1',
+      '/org/freedesktop/systemd1',
+      'org.freedesktop.systemd1.Manager',
+      'StopUnit',
+      new GLib.Variant('(ss)', [unit, 'replace']),
+      null,
+      Gio.DBusCallFlags.NONE,
+      -1,
+      null,
+      (conn, res) => {
+        try {
+          conn.call_finish(res)
+        } catch (e) {
+          // NoSuchUnit: the scope already ended on its own
+          if (Gio.DBusError.get_remote_error(e) !== 'org.freedesktop.systemd1.NoSuchUnit')
+            console.log(`DTP: could not stop ${unit}: ${e.message}`)
+        }
+      },
+    )
+  }
 }

@@ -42,11 +42,7 @@ import { EventEmitter } from 'resource:///org/gnome/shell/misc/signals.js'
 
 import { Hold } from './intellihide.js'
 import { openConfirmDialog } from './confirmDialog.js'
-import {
-  scanAloneProcesses,
-  nudgeZombieParents,
-  terminateScopes,
-} from './aloneProcesses.js'
+import { scanAloneProcesses, stopScopes } from './aloneProcesses.js'
 import { showAppProperty } from '../alienware-desktop-enable-gnome@hsx2coder/appsModify/appProperty.js'
 import * as Utils from './utils.js'
 import * as Taskbar from './taskbar.js'
@@ -2540,63 +2536,50 @@ export const MyShowAppsIconMenu = class extends PopupMenu.PopupMenu {
   }
 
   destroy() {
-    this._destroyed = true
-    // SIGTERM has already been sent; only the SIGKILL follow-up is dropped.
-    if (this._killEscalationId) {
-      GLib.source_remove(this._killEscalationId)
-      this._killEscalationId = 0
-    }
     // an open confirmation closes itself on our 'destroy' (owner: this)
+    this._destroyed = true
     super.destroy()
   }
 
   // Kill Alone Process: scan, list what would be killed, ask, then scan again
   // and kill only what is still left behind. The rules for "left behind" are
   // in aloneProcesses.js; running apps, tray/autostart apps and terminal jobs
-  // are never listed. Zombies cost no memory or CPU and their parent is a live
-  // program, so the parent is only asked to reap them (SIGCHLD), never killed.
+  // are never listed, and parents of zombies are never touched.
   async _killAloneProcess() {
     if (this._aloneBusy) return
     this._aloneBusy = true
     try {
-      const scan = await scanAloneProcesses()
+      const scopes = await scanAloneProcesses()
       if (this._destroyed) return
 
-      nudgeZombieParents(scan.zombieParents)
-      const zombieNote = scan.zombies
-        ? ngettext(
-            '%d zombie process: its parent was asked to reap it (the parent is never killed).',
-            '%d zombie processes: their parents were asked to reap them (parents are never killed).',
-            scan.zombies,
-          ).format(scan.zombies)
-        : ''
-
-      if (!scan.scopes.length) {
-        Main.notify(_('No alone processes found'), zombieNote)
+      if (!scopes.length) {
+        Main.notify(
+          _('No alone processes found'),
+          _('Every app process still belongs to a running app.'),
+        )
         return
       }
 
-      const totalMb = scan.scopes.reduce((sum, s) => sum + s.rssKb, 0) / 1024
+      const totalMb = scopes.reduce((sum, s) => sum + s.rssKb, 0) / 1024
       openConfirmDialog({
-        title: ngettext(
-          'Kill %d alone app?',
-          'Kill %d alone apps?',
-          scan.scopes.length,
-        ).format(scan.scopes.length),
+        title: ngettext('Kill %d alone app?', 'Kill %d alone apps?', scopes.length).format(
+          scopes.length,
+        ),
         description:
           _(
             'These processes were left behind by apps that are no longer running: the app has exited, has no window or tray icon, and no running program uses them. Together they hold %s MB of memory.',
           ).format(totalMb.toFixed(1)) +
           '\n' +
           _('Running apps, tray and autostart apps, terminals and their jobs are never included.'),
-        items: scan.scopes.map((s) => ({
+        items: scopes.map((s) => ({
           title: s.name,
-          description: ngettext('%d process', '%d processes', s.count).format(s.count) +
+          description:
+            ngettext('%d process', '%d processes', s.count).format(s.count) +
             ` · ${(s.rssKb / 1024).toFixed(1)} MB`,
         })),
         confirmLabel: _('Kill'),
         owner: this,
-        onConfirm: () => this._terminateAloneProcesses(scan.scopes),
+        onConfirm: () => this._terminateAloneProcesses(scopes),
       })
     } catch (e) {
       logError(e, 'DTP appIcons:_killAloneProcess')
@@ -2606,29 +2589,31 @@ export const MyShowAppsIconMenu = class extends PopupMenu.PopupMenu {
     }
   }
 
+  // Uses nothing of the menu, so it finishes even if the menu is destroyed
+  // (lock screen) after the user confirmed.
   async _terminateAloneProcesses(confirmed) {
     try {
       // The dialog may have been open for a while: an app could have been
       // reopened or a process re-parented meanwhile. Kill only scopes that
       // the user saw and that still qualify now.
       const shown = new Set(confirmed.map((s) => s.unit))
-      const targets = (await scanAloneProcesses()).scopes.filter((s) => shown.has(s.unit))
-      if (this._destroyed) return
+      const targets = (await scanAloneProcesses()).filter((s) => shown.has(s.unit))
 
       if (!targets.length) {
-        Main.notify(_('Nothing to kill'), _('The listed processes have already exited or are in use again.'))
+        Main.notify(
+          _('Nothing to kill'),
+          _('The listed processes have already exited or are in use again.'),
+        )
         return
       }
 
-      if (this._killEscalationId) GLib.source_remove(this._killEscalationId)
-      this._killEscalationId = terminateScopes(
-        targets.map((s) => s.unit),
-        () => (this._killEscalationId = 0),
-      )
+      stopScopes(targets.map((s) => s.unit))
 
       const freedMb = targets.reduce((sum, s) => sum + s.rssKb, 0) / 1024
       Main.notify(
-        ngettext('Killed %d alone app', 'Killed %d alone apps', targets.length).format(targets.length),
+        ngettext('Killed %d alone app', 'Killed %d alone apps', targets.length).format(
+          targets.length,
+        ),
         _('%s (about %s MB freed)').format(
           targets.map((s) => s.name).join(', '),
           freedMb.toFixed(1),
