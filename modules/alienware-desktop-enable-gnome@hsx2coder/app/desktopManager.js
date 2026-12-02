@@ -1588,6 +1588,10 @@ var DesktopManager = class {
                 if (this._forceDraw) {
                     this._drawDesktop(fileList);
                     this._lastDesktopUpdateRequest = GLib.get_monotonic_time();
+                } else {
+                    // Superseded by the next read: these items were never
+                    // drawn, so _removeAllFilesFromGrids() will not free them.
+                    this._discardFileItems(fileList);
                 }
             } else if (!this._desktopFilesChanged) {
                 /* The read failed without the folder changing. Retrying forever keeps
@@ -1613,6 +1617,18 @@ var DesktopManager = class {
         this._drawDesktop(fileList);
     }
 
+    // FileItems own GTK widgets, signal handlers and, for the Trash, a
+    // directory monitor; only an explicit destroy releases them.
+    _discardFileItems(fileList) {
+        for (const fileItem of fileList) {
+            try {
+                fileItem.removeFromGrid(true);
+            } catch (e) {
+                print(`Failed to discard ${fileItem.uri}: ${e.message}`);
+            }
+        }
+    }
+
     _doReadAsync() {
         if (this._desktopEnumerateCancellable) {
             this._desktopEnumerateCancellable.cancel();
@@ -1629,6 +1645,7 @@ var DesktopManager = class {
                     try {
                         let fileEnum = source.enumerate_children_finish(result);
                         if (this._desktopFilesChanged && !this._forceDraw) {
+                            fileEnum.close(null);
                             resolve(null);
                             return;
                         }
@@ -1660,6 +1677,7 @@ var DesktopManager = class {
                                     // only overwrite them if needed
                                     fileItem.savedCoordinates = null;
                                 }
+                                fileItem.removeFromGrid(true);
                                 continue;
                             }
                             fileList.push(fileItem);
@@ -1682,6 +1700,7 @@ var DesktopManager = class {
                                 print(`Failed with ${e} while adding volume ${newFolder}`);
                             }
                         }
+                        fileEnum.close(null);
                         resolve(fileList);
                         return;
                     } catch (e) {
@@ -2230,19 +2249,26 @@ var DesktopManager = class {
         const finalName = this.getDesktopUniqueFileName(fullName);
 
         let destination = Gio.File.new_for_path(GLib.build_filenamev([GLib.get_user_special_dir(GLib.UserDirectory.DIRECTORY_DESKTOP), finalName]));
+        // Read now: another click may move them before the copy finishes.
+        const dropPosition = `${this._clickX},${this._clickY}`;
 
-        try {
-            file.copy(destination, Gio.FileCopyFlags.NONE, null, null);
-            const info = new Gio.FileInfo();
-            info.set_attribute_string('metadata::nautilus-drop-position', `${this._clickX},${this._clickY}`);
-            info.set_attribute_string('metadata::nautilus-icon-position', '');
-            destination.set_attributes_from_info(info, Gio.FileQueryInfoFlags.NONE, null);
-        } catch (e) {
-            console.error(e, `Failed to create template ${e.message}`);
-            const header = _('Template Creation Failed');
-            const text = _('Error while trying to create a Document');
-            this.dbusManager.doNotify(header, text);
-        }
+        // Async: a synchronous copy of a large template froze the desktop
+        // window (no redraw, no input) until it finished.
+        file.copy_async(destination, Gio.FileCopyFlags.NONE, GLib.PRIORITY_DEFAULT, null, null,
+            (source, result) => {
+                try {
+                    source.copy_finish(result);
+                    const info = new Gio.FileInfo();
+                    info.set_attribute_string('metadata::nautilus-drop-position', dropPosition);
+                    info.set_attribute_string('metadata::nautilus-icon-position', '');
+                    destination.set_attributes_from_info(info, Gio.FileQueryInfoFlags.NONE, null);
+                } catch (e) {
+                    console.error(e, `Failed to create template ${e.message}`);
+                    const header = _('Template Creation Failed');
+                    const text = _('Error while trying to create a Document');
+                    this.dbusManager?.doNotify(header, text);
+                }
+            });
     }
 
     _addSortingMenu() {

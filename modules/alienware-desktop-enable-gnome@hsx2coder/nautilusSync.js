@@ -95,6 +95,20 @@ function readText(file) {
     }
 }
 
+// For files about to be replaced or deleted: only a missing file reads as
+// null. readText() also returned null for EACCES or EIO, and install() then
+// treated an unreadable user file as absent and overwrote it without a backup.
+function readTextForWrite(file) {
+    try {
+        const [, bytes] = file.load_contents(null);
+        return decoder.decode(bytes);
+    } catch (e) {
+        if (e.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.NOT_FOUND))
+            return null;
+        throw e;
+    }
+}
+
 function isManaged(text) {
     return text !== null && text.slice(0, 400).includes(MARKER);
 }
@@ -191,7 +205,7 @@ export function install(moduleDir) {
             // Legacy user plugins doing the same job would show a second entry.
             for (const name of plugin.replaces) {
                 const old = dir.get_child(name);
-                const text = readText(old);
+                const text = readTextForWrite(old);
                 if (text === null)
                     continue;
                 if (isManaged(text))
@@ -203,7 +217,7 @@ export function install(moduleDir) {
 
             const dest = dir.get_child(plugin.file);
             const wanted = renderPlugin(moduleDir, plugin);
-            const current = readText(dest);
+            const current = readTextForWrite(dest);
             if (current === wanted)
                 continue;
             if (current !== null && !isManaged(current))

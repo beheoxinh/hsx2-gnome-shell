@@ -231,6 +231,19 @@ export default [
         if (D.resolvePath(sysPath, DIRS) !== sysPath)
             throw new Error('installed file not found again');
     }],
+    ['installedFor finds an installed launcher in a subdirectory', () => {
+        // fixture: ${sys}/applications/sub/tool.desktop, ID "sub-tool.desktop"
+        const mine = `${home}/applications/sub-tool.desktop`;
+        write(mine, entry('Tool', 'tool --mine'));
+        try {
+            if (D.installedFor(mine, DIRS) !== `${sys}/applications/sub/tool.desktop`)
+                throw new Error(String(D.installedFor(mine, DIRS)));
+            if (D.installedFor(`${home}/applications/only-mine.desktop`, DIRS) !== null)
+                throw new Error('user-only launcher reported as installed');
+        } finally {
+            GLib.unlink(mine);
+        }
+    }],
     ['desktopIdFor is relative to the applications dir it is in', () => {
         if (D.desktopIdFor(`${home}/applications/vendor/applications/x.desktop`) !== 'vendor-applications-x.desktop')
             throw new Error(D.desktopIdFor(`${home}/applications/vendor/applications/x.desktop`));

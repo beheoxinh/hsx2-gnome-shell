@@ -1095,7 +1095,11 @@ export const WindowSwitcherPopup = {
                         scale_y: 1,
                         duration: ANIMATION_TIME * opt.ANIMATION_TIME_FACTOR / 2,
                         mode: Clutter.AnimationMode.EASE_OUT_QUAD,
+                        // Also runs when the popup is destroyed mid-ease,
+                        // after destroy() has cleared _wsTmb.
                         onStopped: () => {
+                            if (!this._wsTmb)
+                                return;
                             this._wsTmb.opacity = 255;
                             this._wsTmb.scale_y = 1;
                         },
@@ -1105,11 +1109,15 @@ export const WindowSwitcherPopup = {
                     this._itemCaption.opacity = 255;
 
                 this._inAnimation = false;
+                // destroy() removes only the stored id: a replaced one would
+                // fire after _inputHandler is null.
+                if (this._timeoutIds.setInputDelay)
+                    GLib.source_remove(this._timeoutIds.setInputDelay);
                 this._timeoutIds.setInputDelay = GLib.timeout_add(
                     GLib.PRIORITY_DEFAULT,
                     20,
                     () => {
-                        this._inputHandler.setInput();
+                        this._inputHandler?.setInput();
                         this._timeoutIds.setInputDelay = 0;
                         return GLib.SOURCE_REMOVE;
                     }

@@ -316,15 +316,40 @@ export function isOverride(entry) {
     return entry.writable && entry.shadowed.length > 0;
 }
 
-/** The installed file a user launcher replaces, or null. */
+// Relative paths that map to `id`: every '-' may have been a '/' (kde/foo.desktop
+// is "kde-foo.desktop"). The flat name comes first. IDs with many dashes stay
+// flat-only so the candidate list stays small (2^6 at most).
+function _relPathsForId(id) {
+    const parts = id.split('-');
+    const n = parts.length - 1;
+    if (n > 6)
+        return [id];
+    const out = [];
+    for (let mask = 0; mask < (1 << n); mask++) {
+        let rel = parts[0];
+        for (let i = 0; i < n; i++)
+            rel += ((mask >> i) & 1 ? '/' : '-') + parts[i + 1];
+        out.push(rel);
+    }
+    return out;
+}
+
+/**
+ * The installed file a user launcher replaces, or null. scan() finds the
+ * same file through `shadowed`; a flat lookup alone missed installed
+ * launchers in subdirectories, so the editor showed no "installed version"
+ * banner or Compare for them.
+ */
 export function installedFor(path, dirs = appDirs()) {
     if (sourceOf(path) !== Source.USER)
         return null;
-    const id = desktopIdFor(path);
+    const rels = _relPathsForId(desktopIdFor(path));
     for (const dir of dirs) {
-        const p = GLib.build_filenamev([dir, id]);
-        if (sourceOf(p) !== Source.USER && GLib.file_test(p, GLib.FileTest.EXISTS))
-            return p;
+        for (const rel of rels) {
+            const p = GLib.build_filenamev([dir, rel]);
+            if (sourceOf(p) !== Source.USER && GLib.file_test(p, GLib.FileTest.EXISTS))
+                return p;
+        }
     }
     return null;
 }

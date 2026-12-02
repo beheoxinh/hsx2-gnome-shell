@@ -334,11 +334,39 @@ function getFilesFromNautilusDnD(selection, type) {
  * @param dropCoordinates
  */
 function writeTextFileToDesktop(text, filename, dropCoordinates) {
-    let path = GLib.build_filenamev([GLib.get_user_special_dir(GLib.UserDirectory.DIRECTORY_DESKTOP),  filename]);
-    let file = Gio.File.new_for_path(path);
+    const desktopDir = GLib.get_user_special_dir(GLib.UserDirectory.DIRECTORY_DESKTOP);
     const PERMISSIONS_MODE = 0o744;
-    if (GLib.mkdir_with_parents(file.get_parent().get_path(), PERMISSIONS_MODE) === 0) {
-        let [success, tag] = file.replace_contents(text, null, false, Gio.FileCreateFlags.REPLACE_DESTINATION, null);
+    if (GLib.mkdir_with_parents(desktopDir, PERMISSIONS_MODE) !== 0) {
+        print(`Cannot create the desktop folder ${desktopDir}`);
+        return;
+    }
+    // The callers name files by the second ("Dragged Text-<date>"): two drops
+    // in one second, or a name the user already has, replaced that file.
+    // create() fails instead of replacing, and the name gets a " (n)" suffix.
+    const dot = filename.lastIndexOf('.');
+    const [stem, ext] = dot > 0 ? [filename.slice(0, dot), filename.slice(dot)] : [filename, ''];
+    let file = null;
+    for (let n = 1; n <= 100 && !file; n++) {
+        const candidate = Gio.File.new_for_path(GLib.build_filenamev([desktopDir,
+            n === 1 ? filename : `${stem} (${n})${ext}`]));
+        try {
+            const stream = candidate.create(Gio.FileCreateFlags.NONE, null);
+            try {
+                stream.write_all(new TextEncoder().encode(text), null);
+            } finally {
+                stream.close(null);
+            }
+            file = candidate;
+        } catch (e) {
+            if (!e.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.EXISTS)) {
+                print(`Failed to write ${candidate.get_path()}: ${e.message}`);
+                return;
+            }
+        }
+    }
+    if (!file) {
+        print(`No free name for ${filename} on the desktop`);
+        return;
     }
     if (dropCoordinates != null) {
         let info = new Gio.FileInfo();

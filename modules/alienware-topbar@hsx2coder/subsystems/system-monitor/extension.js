@@ -744,12 +744,26 @@ const Bar = class SystemMonitor_Bar extends Graph {
         super(extension, extension._Style.bar_width(), 100);
         this.mounts = extension._MountsMonitor.get_mounts();
         extension._MountsMonitor.add_listener(this.update_mounts.bind(this));
+        // Started by the menu's open-state handler: a timer kept for the
+        // whole session woke the main loop every 2 s only to do nothing
+        // while the menu was closed.
+        this._refresh_timeout = null;
+    }
+    start_refresh() {
+        if (this._refresh_timeout)
+            return;
         this._refresh_timeout = GLib.timeout_add_seconds(
             GLib.PRIORITY_DEFAULT, 2, () => {
-                if (this.extension._menuIsOpen && this.actor.visible)
+                if (this.actor.visible)
                     this.actor.queue_repaint();
                 return GLib.SOURCE_CONTINUE;
             });
+    }
+    stop_refresh() {
+        if (this._refresh_timeout) {
+            GLib.Source.remove(this._refresh_timeout);
+            this._refresh_timeout = null;
+        }
     }
     _draw() {
         if (!this.actor.visible) {
@@ -844,12 +858,26 @@ const Pie = class SystemMonitor_Pie extends Graph {
         super(extension, extension._Style.pie_size(), extension._Style.pie_size());
         this.mounts = extension._MountsMonitor.get_mounts();
         extension._MountsMonitor.add_listener(this.update_mounts.bind(this));
+        // Started by the menu's open-state handler: a timer kept for the
+        // whole session woke the main loop every 2 s only to do nothing
+        // while the menu was closed.
+        this._refresh_timeout = null;
+    }
+    start_refresh() {
+        if (this._refresh_timeout)
+            return;
         this._refresh_timeout = GLib.timeout_add_seconds(
             GLib.PRIORITY_DEFAULT, 2, () => {
-                if (this.extension._menuIsOpen && this.actor.visible)
+                if (this.actor.visible)
                     this.actor.queue_repaint();
                 return GLib.SOURCE_CONTINUE;
             });
+    }
+    stop_refresh() {
+        if (this._refresh_timeout) {
+            GLib.Source.remove(this._refresh_timeout);
+            this._refresh_timeout = null;
+        }
     }
 
     _draw() {
@@ -3769,6 +3797,8 @@ export default class SystemMonitorExtension extends Extension {
                 if (isOpen) {
                     this.__sm.pie.actor.queue_repaint();
                     this.__sm.bar.actor.queue_repaint();
+                    this.__sm.pie.start_refresh();
+                    this.__sm.bar.start_refresh();
 
                     this.menuTimeout = GLib.timeout_add_seconds(
                         GLib.PRIORITY_DEFAULT,
@@ -3779,6 +3809,8 @@ export default class SystemMonitorExtension extends Extension {
                             return GLib.SOURCE_CONTINUE;
                         });
                 } else {
+                    this.__sm.pie.stop_refresh();
+                    this.__sm.bar.stop_refresh();
                     if (this.menuTimeout) {
                         GLib.Source.remove(this.menuTimeout);
                         this.menuTimeout = null;

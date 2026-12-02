@@ -93,52 +93,66 @@ export function extendDashItemContainer(dashItemContainer) {
   dashItemContainer.showLabel = AppIcons.ItemShowLabel
 }
 
+// Read on every pointer motion over the taskbar, per icon: with RIPPLE or
+// PLANK each getter unpacked a GVariant dict, about a hundred per tick for
+// twenty icons. The values are cached until an animate-appicon-hover* key
+// changes (Taskbar connects invalidate()) or SETTINGS is a new object after
+// a lock cycle.
 const iconAnimationSettings = {
-  _getDictValue(key) {
-    let type = SETTINGS.get_string('animate-appicon-hover-animation-type')
-    return SETTINGS.get_value(key).deep_unpack()[type] || 0
+  _cache: null,
+  _cacheFor: null,
+
+  invalidate() {
+    this._cache = null
+    this._cacheFor = null
+  },
+
+  _values() {
+    if (this._cache && this._cacheFor === SETTINGS) return this._cache
+
+    const type = SETTINGS.get_string('animate-appicon-hover-animation-type')
+    const dictValue = (key) =>
+      SETTINGS.get_value(`animate-appicon-hover-animation-${key}`).deep_unpack()[type] || 0
+
+    this._cache = {
+      type: SETTINGS.get_boolean('animate-appicon-hover') ? type : '',
+      convexity: Math.max(0, dictValue('convexity')),
+      duration: dictValue('duration'),
+      extent: Math.max(1, dictValue('extent')),
+      rotation: dictValue('rotation'),
+      travel: Math.max(-1, dictValue('travel')),
+      zoom: Math.max(0.5, dictValue('zoom')),
+    }
+    this._cacheFor = SETTINGS
+    return this._cache
   },
 
   get type() {
-    if (!SETTINGS.get_boolean('animate-appicon-hover')) return ''
-
-    return SETTINGS.get_string('animate-appicon-hover-animation-type')
+    return this._values().type
   },
 
   get convexity() {
-    return Math.max(
-      0,
-      this._getDictValue('animate-appicon-hover-animation-convexity'),
-    )
+    return this._values().convexity
   },
 
   get duration() {
-    return this._getDictValue('animate-appicon-hover-animation-duration')
+    return this._values().duration
   },
 
   get extent() {
-    return Math.max(
-      1,
-      this._getDictValue('animate-appicon-hover-animation-extent'),
-    )
+    return this._values().extent
   },
 
   get rotation() {
-    return this._getDictValue('animate-appicon-hover-animation-rotation')
+    return this._values().rotation
   },
 
   get travel() {
-    return Math.max(
-      -1,
-      this._getDictValue('animate-appicon-hover-animation-travel'),
-    )
+    return this._values().travel
   },
 
   get zoom() {
-    return Math.max(
-      0.5,
-      this._getDictValue('animate-appicon-hover-animation-zoom'),
-    )
+    return this._values().zoom
   },
 }
 
@@ -383,6 +397,14 @@ export const Taskbar = class extends EventEmitter {
     this.iconAnimator = new PanelManager.IconAnimator(this.dtpPanel.panel)
 
     this._signalsHandler.add(
+      [
+        SETTINGS,
+        'changed',
+        (_settings, key) => {
+          if (key.startsWith('animate-appicon-hover'))
+            iconAnimationSettings.invalidate()
+        },
+      ],
       [this.dtpPanel.panel, 'notify::height', () => this._queueRedisplay()],
       [this.dtpPanel.panel, 'notify::width', () => this._queueRedisplay()],
       [
@@ -498,6 +520,8 @@ export const Taskbar = class extends EventEmitter {
 
     this._timeoutsHandler.destroy()
     this.iconAnimator.destroy()
+    // Drops the reference to this cycle's Gio.Settings.
+    iconAnimationSettings.invalidate()
 
     this._signalsHandler.destroy()
     this._signalsHandler = 0
@@ -556,26 +580,30 @@ export const Taskbar = class extends EventEmitter {
       let distance = Math.abs(difference)
       let maxDistance = (iconAnimationSettings.extent / 2) * size
 
-      if (type == 'PLANK') {
-        // Make the position stable for items that are far from the pointer.
-        let translation =
-          distance <= maxDistance
-            ? distance / (2 + (8 * distance) / maxDistance)
-            : // the previous expression with distance = maxDistance
-              maxDistance / 10
+      // An icon detached mid-pass throws in raise() (get_parent().get_parent());
+      // without the catch the remaining icons lost their animation on every motion.
+      try {
+        if (type == 'PLANK') {
+          // Make the position stable for items that are far from the pointer.
+          let translation =
+            distance <= maxDistance
+              ? distance / (2 + (8 * distance) / maxDistance)
+              : // the previous expression with distance = maxDistance
+                maxDistance / 10
 
-        if (difference > 0) translation *= -1
+          if (difference > 0) translation *= -1
 
-        item.stretch(translation)
-      }
+          item.stretch(translation)
+        }
 
-      if (distance <= maxDistance) {
-        let level = (maxDistance - distance) / maxDistance
-        level = Math.pow(level, iconAnimationSettings.convexity)
-        item.raise(level)
-      } else {
-        item.raise(0)
-      }
+        if (distance <= maxDistance) {
+          let level = (maxDistance - distance) / maxDistance
+          level = Math.pow(level, iconAnimationSettings.convexity)
+          item.raise(level)
+        } else {
+          item.raise(0)
+        }
+      } catch (_) {}
     })
   }
 
