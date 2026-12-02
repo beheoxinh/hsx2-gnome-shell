@@ -164,6 +164,45 @@ async function _isInsideSource(sourceFile, destFile, cancellable) {
     return false;
 }
 
+/* True when both names reach the same file on disk (same path, or same
+ * device and inode through a link). Neither existing means not the same. */
+async function _isSameFile(a, b, cancellable) {
+    if (a.equal(b))
+        return true;
+    const ids = [];
+    for (const file of [a, b]) {
+        try {
+            const info = await file.query_info_async_promise(Gio.FILE_ATTRIBUTE_ID_FILE,
+                Gio.FileQueryInfoFlags.NOFOLLOW_SYMLINKS, GLib.PRIORITY_DEFAULT, cancellable);
+            ids.push(info.get_attribute_string(Gio.FILE_ATTRIBUTE_ID_FILE));
+        } catch (e) {
+            if (e?.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.CANCELLED))
+                throw e;
+            return false;
+        }
+    }
+    return !!ids[0] && ids[0] === ids[1];
+}
+
+/* Gio.File.move_async with a promise. ding.js does not promisify move_async,
+ * and the old move_async_promise call threw a TypeError for every item, so
+ * every move silently took the copy+delete path. */
+function _moveFile(source, dest, cancellable) {
+    return new Promise((resolve, reject) => {
+        source.move_async(dest,
+            Gio.FileCopyFlags.OVERWRITE | Gio.FileCopyFlags.ALLOW_METADATA_COPY,
+            GLib.PRIORITY_DEFAULT, cancellable, null,
+            (source_, result) => {
+                try {
+                    source_.move_finish(result);
+                    resolve();
+                } catch (e) {
+                    reject(e);
+                }
+            });
+    });
+}
+
 async function moveItemsWithProgress(uriList, destDirUri, progressItem) {
     /* Same-disk rename fast path (Nautilus parity: instant move, no byte
      * copy): try Gio.move per item first. Fall back to copy+delete only
@@ -199,10 +238,24 @@ async function moveItemsWithProgress(uriList, destDirUri, progressItem) {
             progressItem.setError(_('Cannot move %s into itself').replace('%s', sourceFile.get_basename()));
             return false;
         }
+        // Cut and paste into the same folder: the item is already there. The
+        // copy+delete fallback below would copy it onto itself and then
+        // delete it, losing the file.
+        let sameFile;
         try {
-            await sourceFile.move_async_promise(destFile,
-                Gio.FileCopyFlags.OVERWRITE | Gio.FileCopyFlags.ALLOW_METADATA_COPY,
-                GLib.PRIORITY_DEFAULT, cancellable, null);
+            sameFile = await _isSameFile(sourceFile, destFile, cancellable);
+        } catch (e) {
+            progressItem.setCancelled();
+            return false;
+        }
+        if (sameFile) {
+            completedItems++;
+            progressItem.incrementCompleted();
+            progressItem.setProgress(completedItems, uriList.length);
+            continue;
+        }
+        try {
+            await _moveFile(sourceFile, destFile, cancellable);
         } catch (e) {
             if (e?.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.CANCELLED)) {
                 progressItem.setCancelled();
@@ -285,6 +338,13 @@ async function copyItemsWithProgress(uriList, destDirUri, progressItem) {
         }
 
         try {
+            // Pasting a copy into its own folder: copying a file onto itself
+            // only rewrites it, so leave it as it is.
+            if (await _isSameFile(sourceFile, destFile, cancellable)) {
+                progressItem.incrementCompleted();
+                continue;
+            }
+
             const info = await sourceFile.query_info_async_promise(
                 Gio.FILE_ATTRIBUTE_STANDARD_TYPE,
                 Gio.FileQueryInfoFlags.NOFOLLOW_SYMLINKS, GLib.PRIORITY_DEFAULT, cancellable);

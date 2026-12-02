@@ -151,7 +151,10 @@ var ThumbnailLoader = class {
             print(`Timeout while generating thumbnail for ${file.displayName}`);
             job.timeoutID = 0;
             job.cancellable.cancel();
-            return false;
+            // A thumbnailer that ignores the cancel never calls back; settle after a
+            // grace period so the queue moves on. The callback removes this timer.
+            this._settleOnTimeout(job, 'cancelling');
+            return GLib.SOURCE_REMOVE;
         });
         this._thumbnailFactoryLarge.generate_thumbnail_async(file.uri, fileInfo.get_content_type(), job.cancellable, (factory, res) => {
             if (job.settled) {
@@ -175,16 +178,21 @@ var ThumbnailLoader = class {
                     if (job.settled) {
                         return;
                     }
+                    // Notify only when the thumbnail is on disk. The callbacks ask for it
+                    // again, so notifying after a failed save (cache not writable) requeued
+                    // the same file in a tight loop.
+                    let saved = false;
                     try {
                         factory2.save_thumbnail_finish(res2);
+                        saved = true;
                     } catch (e) {
                         print(`Error while saving thumbnail: ${e.message}\n${e.stack}`);
                     }
-                    this._settleJob(job, true);
+                    this._settleJob(job, saved);
                 });
             } catch (e) {
                 print(`Error while saving thumbnail: ${e.message}\n${e.stack}`);
-                this._settleJob(job, true);
+                this._settleJob(job, false);
             }
         });
     }
@@ -198,16 +206,20 @@ var ThumbnailLoader = class {
                 if (job.settled) {
                     return;
                 }
+                // Same rule as saving: without the failed-thumbnail marker on disk a
+                // callback would retry the file at once.
+                let recorded = false;
                 try {
                     factory.create_failed_thumbnail_finish(res);
+                    recorded = true;
                 } catch (e) {
                     print(`Error while creating failed thumbnail: ${e.message}\n${e.stack}`);
                 }
-                this._settleJob(job, true);
+                this._settleJob(job, recorded);
             });
         } catch (e) {
             print(`Error while creating failed thumbnail: ${e.message}\n${e.stack}`);
-            this._settleJob(job, true);
+            this._settleJob(job, false);
         }
     }
 

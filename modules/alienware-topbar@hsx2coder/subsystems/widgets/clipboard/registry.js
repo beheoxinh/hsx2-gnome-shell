@@ -35,6 +35,25 @@ function writeBytesAndClose (stream, bytes, done) {
     });
 }
 
+// Write state per registry path, kept at module level: lock/unlock disables
+// and re-enables the suite, so a new Registry can start reading (and pruning
+// image files) while the old instance still has writes in flight. Sharing the
+// chain makes that read wait for them.
+const writeStates = new Map();
+
+function writeStateFor (path) {
+    let state = writeStates.get(path);
+    if (!state) {
+        // queue: registry writes run one at a time on this chain. Parallel
+        // replace_async() calls on the same path race, and a read must not
+        // observe a registry that names image files still being written.
+        // pending: the queued registry write that has not started yet, if any.
+        state = {queue: Promise.resolve(), pending: null};
+        writeStates.set(path, state);
+    }
+    return state;
+}
+
 export class Registry {
     constructor ({ settings, uuid }) {
         this.uuid = uuid;
@@ -43,12 +62,23 @@ export class Registry {
         this.REGISTRY_DIR = GLib.get_user_cache_dir() + '/' + this.uuid;
         this.REGISTRY_PATH = this.REGISTRY_DIR + '/' + this.REGISTRY_FILE;
         this.BACKUP_REGISTRY_PATH = this.REGISTRY_PATH + '~';
-        // Registry and image writes run one at a time on this chain. Parallel
-        // replace_async() calls on the same path race, and a read must not
-        // observe a registry that names image files still being written.
-        this._writeQueue = Promise.resolve();
-        // The queued registry write that has not started yet, if any.
-        this._pendingWrite = null;
+        this._writeState = writeStateFor(this.REGISTRY_PATH);
+    }
+
+    get _writeQueue () {
+        return this._writeState.queue;
+    }
+
+    set _writeQueue (queue) {
+        this._writeState.queue = queue;
+    }
+
+    get _pendingWrite () {
+        return this._writeState.pending;
+    }
+
+    set _pendingWrite (pending) {
+        this._writeState.pending = pending;
     }
 
     write (entries) {
@@ -222,10 +252,18 @@ export class Registry {
                         return;
                     }
 
-                    Promise.all(registry.map(jsonEntry => ClipboardEntry.fromJSON(jsonEntry)))
-                        .then(clipboardEntries => {
-                            clipboardEntries = clipboardEntries
-                                .filter(entry => entry !== null);
+                    // allSettled: one item that throws (a non-string mimetype, say)
+                    // drops itself. Promise.all emptied the whole history, and the
+                    // next write then saved that empty list over the file.
+                    Promise.allSettled(registry.map(jsonEntry => ClipboardEntry.fromJSON(jsonEntry)))
+                        .then(results => {
+                            let clipboardEntries = [];
+                            for (const result of results) {
+                                if (result.status === 'fulfilled' && result.value)
+                                    clipboardEntries.push(result.value);
+                                else if (result.status === 'rejected')
+                                    console.error(result.reason);
+                            }
 
                             let registryNoFavorite = clipboardEntries
                                 .filter(entry => !entry.isFavorite());

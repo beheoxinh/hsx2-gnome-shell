@@ -28,16 +28,15 @@ export class NotificationConfiguratorSubsystem {
     }
 
     stop() {
-
-        try {
-        this.settingsManager?.dispose();
-        this.notificationsManager?.dispose();
-        this.themesManager?.dispose();
-        this.settingsManager = undefined;
-        this.notificationsManager = undefined;
-        this.themesManager = undefined;
+        // Disposed one by one: a throw in one dispose must not leave the
+        // others' signal handlers and patches attached after disable.
+        for (const key of ['notificationsManager', 'themesManager', 'settingsManager']) {
+            try {
+                this[key]?.dispose();
             } catch (e) {
-            logError(e, 'NC-SUB');
+                logError(e, 'NC-SUB');
+            }
+            this[key] = undefined;
         }
     }
 }

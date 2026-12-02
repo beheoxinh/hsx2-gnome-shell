@@ -117,29 +117,35 @@ export default class GnomeCustomizerManagerExtension extends Extension {
     }
 
     disable() {
-        try {
-            this.#notifications?.stop();
-            this.#shellTheme?.stop();
-            this.#shellTheme = null;
-        } catch (e) {
-            logError(e, '[GCM] notification subsystem stop failed');
-        }
-        this.#notifications = null;
-
-        for (const [name, part] of [['lock screen', this.#lockScreen], ['date menu', this.#dateMenu], ['quick settings', this.#quickSettings]]) {
+        // Each part stops on its own: a throw in one must not skip the rest.
+        // A skipped #api.close() left GNOME's patched workspace layout and its
+        // refcount behind, and lock/unlock runs disable() every time.
+        for (const [name, part] of [
+            ['notification subsystem', this.#notifications],
+            ['shell theme', this.#shellTheme],
+            ['lock screen', this.#lockScreen],
+            ['date menu', this.#dateMenu],
+            ['quick settings', this.#quickSettings],
+            ['customizer manager', this.#manager],
+        ]) {
             try {
                 part?.stop();
             } catch (e) {
                 logError(e, `[GCM] ${name} stop failed`);
             }
         }
+        this.#notifications = null;
+        this.#shellTheme = null;
         this.#lockScreen = null;
         this.#dateMenu = null;
         this.#quickSettings = null;
-
-        this.#manager?.stop();
         this.#manager = null;
-        this.#api?.close();
+
+        try {
+            this.#api?.close();
+        } catch (e) {
+            logError(e, '[GCM] API close failed');
+        }
         this.#api = null;
     }
 }

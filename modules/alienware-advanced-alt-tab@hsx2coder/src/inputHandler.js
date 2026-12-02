@@ -275,12 +275,14 @@ export class InputHandler {
 
     _isOverlayKeyPressed(keysym) {
         try {
-            // _originalOverlayKey is a GSettings accelerator such as 'Super_L' or '<Super>';
-            // keysymName is a single unicode character and can never equal it
-            const originalName = (this._wsp._originalOverlayKey ?? '').replace(/[<>]/g, '');
-            const originalKeysym = originalName && typeof Clutter.keysym_from_name === 'function'
-                ? Clutter.keysym_from_name(originalName)
-                : 0;
+            // _originalOverlayKey (set on this handler by _remapOverlayKeyIfNeeded) is a
+            // GSettings value such as 'Super_L', 'Super_R' or 'Super'. Clutter has no
+            // keysym_from_name in GJS, so the name is looked up as a KEY_* constant;
+            // plain 'Super' means either Super key.
+            const originalName = (this._originalOverlayKey ?? '').replace(/[<>]/g, '');
+            if (originalName === 'Super' && keysym === Clutter.KEY_Super_R)
+                return true;
+            const originalKeysym = originalName ? Clutter[`KEY_${originalName}`] ?? 0 : 0;
             return (!!originalKeysym && keysym === originalKeysym) || keysym === Clutter.KEY_Super_L;
         } catch (e) {
             logError(e, 'AltTab inputHandler:_isOverlayKeyPressed');
