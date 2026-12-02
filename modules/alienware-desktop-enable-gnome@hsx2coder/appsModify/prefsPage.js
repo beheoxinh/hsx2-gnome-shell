@@ -42,13 +42,16 @@ const FILTERS = [
     ['Removed', e => e.hidden],
     ['Your Files', e => e.writable && !e.shadowed.length],
     ['Your Copies', e => D.isOverride(e)],
+    ['Outdated Copies', e => e.outdated],
     ['System', e => e.source === D.Source.SYSTEM],
     ['Flatpak / Snap', e => e.source === D.Source.FLATPAK || e.source === D.Source.SNAP],
     ['Errors', e => !!e.error],
 ];
 
-// A row is rebuilt only when what it shows can have changed.
-const rowKey = e => `${e.path}|${e.mtime}|${e.shadowed.join(':')}`;
+// A row is rebuilt only when what it shows can have changed: its file, the
+// files it replaces, and what depends on other files (TryExec programs, a
+// newer installed version).
+const rowKey = e => `${e.path}|${e.mtime}|${e.shadowed.join(':')}|${e.visible}|${e.outdated}`;
 
 export class AppsModifyPage {
     constructor(schema) {
@@ -61,6 +64,7 @@ export class AppsModifyPage {
         this._filterFn = FILTERS[0][1];
         this._loaded = false;
         this._destroyed = false;
+        this._monitors = [];
 
         this._buildMenuGroup();
         this._buildToolsGroup();
@@ -94,8 +98,9 @@ export class AppsModifyPage {
             this._schema.disconnect(this._editorChangedId);
             this._editorChangedId = 0;
         }
-        this._monitor?.cancel();
-        this._monitor = null;
+        for (const m of this._monitors)
+            m.cancel();
+        this._monitors = [];
         this._rows.clear();
     }
 
@@ -162,6 +167,18 @@ export class AppsModifyPage {
         this._cleanRow.connect('activated', () => this._openCleanup());
         this.toolsGroup.add(this._cleanRow);
 
+        this._outdatedRow = new Adw.ActionRow({
+            title: 'Outdated Copies',
+            subtitle: '',
+            activatable: true,
+            visible: false,
+        });
+        this._outdatedRow.add_prefix(new Gtk.Image({icon_name: 'software-update-available-symbolic'}));
+        this._outdatedRow.add_suffix(new Gtk.Image({icon_name: 'go-next-symbolic'}));
+        this._outdatedRow.connect('activated', () => {
+            this._kinds.selected = FILTERS.findIndex(([label]) => label === 'Outdated Copies');
+        });
+        this.toolsGroup.add(this._outdatedRow);
     }
 
     _buildListGroup() {
@@ -169,7 +186,7 @@ export class AppsModifyPage {
         this._search.connect('search-changed', () => this._filter());
         this.listGroup = new Adw.PreferencesGroup({title: 'Installed Apps'});
         const suffix = new Gtk.Box({spacing: 6});
-        const kinds = new Gtk.DropDown({
+        const kinds = this._kinds = new Gtk.DropDown({
             model: Gtk.StringList.new(FILTERS.map(([label]) => label)),
             valign: Gtk.Align.CENTER,
             tooltip_text: 'Filter',
@@ -184,15 +201,23 @@ export class AppsModifyPage {
         this.listGroup.set_header_suffix(suffix);
     }
 
-    // Edits from the shell's "Edit Desktop" window, a text editor or package
-    // tools land in the user dir while prefs is open.
+    // Edits from the shell's "Edit Desktop" window or a text editor land in
+    // the user dir, package installs and updates in the system dirs, while
+    // prefs is open.
     _startMonitor() {
         try {
             GLib.mkdir_with_parents(D.userDir(), 0o755);
-            this._monitor = Gio.File.new_for_path(D.userDir()).monitor_directory(Gio.FileMonitorFlags.NONE, null);
-            this._monitor.connect('changed', () => this._queueRefresh());
-        } catch (e) {
-            console.warn(`[DING] Apps Modify: cannot watch ${D.userDir()}: ${e.message}`);
+        } catch {}
+        for (const dir of D.appDirs()) {
+            if (!GLib.file_test(dir, GLib.FileTest.IS_DIR))
+                continue;
+            try {
+                const m = Gio.File.new_for_path(dir).monitor_directory(Gio.FileMonitorFlags.NONE, null);
+                m.connect('changed', () => this._queueRefresh());
+                this._monitors.push(m);
+            } catch (e) {
+                console.warn(`[DING] Apps Modify: cannot watch ${dir}: ${e.message}`);
+            }
         }
     }
 
@@ -235,6 +260,11 @@ export class AppsModifyPage {
             [d.sameName.length, 'same-name group', 'same-name groups'],
         ].filter(([n]) => n).map(([n, one, many]) => `${n} ${n === 1 ? one : many}`);
         this._cleanRow.subtitle = parts.length ? parts.join(', ') : 'Nothing to clean up.';
+
+        const outdated = this._entries.filter(e => e.outdated).length;
+        this._outdatedRow.visible = outdated > 0;
+        this._outdatedRow.subtitle = `${outdated} of your copies ${outdated === 1 ? 'hides' : 'hide'} a newer installed version. ` +
+            'Open one and use Compare to take over the new values, or Reset it.';
     }
 
     // findDuplicates() reads every override twice; only once per scan.
@@ -259,7 +289,7 @@ export class AppsModifyPage {
         const own = e.writable && !e.shadowed.length;
         const tags = [SOURCE_LABEL[e.source] ?? e.source];
         if (D.isOverride(e))
-            tags.push('your copy');
+            tags.push(e.outdated ? 'outdated copy' : 'your copy');
         if (e.hidden)
             tags.push('removed');
         else if (!e.visible)
@@ -271,7 +301,8 @@ export class AppsModifyPage {
             subtitle: esc(`${e.id} · ${tags.join(' · ')}`),
             subtitle_lines: 1,
             activatable: true,
-            tooltip_text: e.path + (e.shadowed.length ? `\nreplaces ${e.shadowed.join(', ')}` : ''),
+            tooltip_text: e.path + (e.shadowed.length ? `\nreplaces ${e.shadowed.join(', ')}` : '') +
+                (e.outdated ? '\nThe installed version was updated after this copy was made.' : ''),
         });
         row.add_prefix(iconImage(e.icon, 32));
         row.connect('activated', () => this._edit(e));
@@ -327,7 +358,7 @@ export class AppsModifyPage {
         if (!app)
             return false;
         try {
-            const target = D.ensureWritable(D.currentPath(entry));
+            const target = D.ensureWritable(D.resolvePath(entry.path) ?? entry.path);
             const ctx = this._window()?.get_display()?.get_app_launch_context() ?? null;
             app.launch([Gio.File.new_for_path(target)], ctx);
         } catch (e) {

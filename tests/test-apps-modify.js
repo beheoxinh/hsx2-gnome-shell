@@ -1,5 +1,6 @@
 // Apps Modify: .desktop scan/override/hide/duplicate logic against throwaway
 // XDG dirs. Run: gjs -m tests/run.js tests/test-apps-modify.js
+import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
 
 const MOD = 'modules/alienware-desktop-enable-gnome@hsx2coder';
@@ -212,5 +213,68 @@ export default [
             throw new Error(D.suggestId('Fresh App'));
         if (D.suggestId('Ứng dụng') !== 'ung-dung.desktop')
             throw new Error(D.suggestId('Ứng dụng'));
+    }],
+    ['suggestId and create keep clear of installed IDs', () => {
+        if (D.suggestId('Term', new Set(), DIRS) !== 'term-2.desktop')
+            throw new Error(D.suggestId('Term', new Set(), DIRS));
+        let threw = false;
+        try { D.create('term.desktop', entry('Mine', 'mine'), DIRS); } catch { threw = true; }
+        if (!threw || exists(`${home}/applications/term.desktop`))
+            throw new Error('create replaced an installed launcher');
+    }],
+    ['resolvePath prefers a user copy made after the path was cached', () => {
+        const sysPath = `${sys}/applications/term.desktop`;
+        write(`${home}/applications/term.desktop`, entry('Terminal', 'term --mine'));
+        if (D.resolvePath(sysPath, DIRS) !== `${home}/applications/term.desktop`)
+            throw new Error(D.resolvePath(sysPath, DIRS));
+        GLib.unlink(`${home}/applications/term.desktop`);
+        if (D.resolvePath(sysPath, DIRS) !== sysPath)
+            throw new Error('installed file not found again');
+    }],
+    ['desktopIdFor is relative to the applications dir it is in', () => {
+        if (D.desktopIdFor(`${home}/applications/vendor/applications/x.desktop`) !== 'vendor-applications-x.desktop')
+            throw new Error(D.desktopIdFor(`${home}/applications/vendor/applications/x.desktop`));
+    }],
+    ['outdated: installed file newer and different', () => {
+        const mine = `${home}/applications/upd.desktop`, inst = `${sys}/applications/upd.desktop`;
+        write(inst, entry('Upd', 'upd', 'Actions=a;\n\n[Desktop Action a]\nName=A\nExec=upd -a\n'));
+        write(mine, entry('Upd', 'upd --gpu'));
+        const setTime = (p, sec) => Gio.File.new_for_path(p).set_attribute_uint64(
+            'time::modified', sec, Gio.FileQueryInfoFlags.NONE, null);
+        setTime(mine, 1000000);
+        if (byId().get('upd.desktop').outdated !== true)
+            throw new Error('newer installed file not flagged');
+        if (D.installedFor(mine, DIRS) !== inst)
+            throw new Error(D.installedFor(mine, DIRS));
+        setTime(inst, 900000);
+        if (byId().get('upd.desktop').outdated)
+            throw new Error('older installed file flagged');
+
+        const diff = D.diffKeys(D.loadKeyFile(mine), D.loadKeyFile(inst));
+        const keys = diff.map(d => `${d.group}/${d.key}`).sort().join();
+        if (keys !== 'Desktop Action a/Exec,Desktop Action a/Name,Desktop Entry/Actions,Desktop Entry/Exec')
+            throw new Error(keys);
+        const kf = D.takeInstalled(D.loadKeyFile(mine), D.loadKeyFile(inst),
+            diff.filter(d => d.key !== 'Exec' || d.group !== D.GROUP));
+        if (D.getString(kf, 'Exec') !== 'upd --gpu' || kf.get_string('Desktop Action a', 'Exec') !== 'upd -a')
+            throw new Error(D.toText(kf));
+        // Taking "not set" back removes the key, and an emptied action group.
+        const back = D.takeInstalled(kf, D.loadKeyFile(mine), D.diffKeys(kf, D.loadKeyFile(mine)));
+        if (back.has_group('Desktop Action a') || D.getString(back, 'Actions'))
+            throw new Error(D.toText(back));
+    }],
+    ['replaceExecProgram keeps the arguments', () => {
+        const cases = [
+            ['editor %F', '/opt/ed', '/opt/ed %F'],
+            ['"/a b/c" --x %U', '/z', '/z --x %U'],
+            ['"/a \\"q\\" b" -n', '/my app/run', '"/my app/run" -n'],
+            ['', '/p q', '"/p q"'],
+            ['single', '/new', '/new'],
+        ];
+        for (const [exec, prog, want] of cases) {
+            const got = D.replaceExecProgram(exec, prog);
+            if (got !== want)
+                throw new Error(`${exec} + ${prog} -> ${got}`);
+        }
     }],
 ];

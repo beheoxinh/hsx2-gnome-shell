@@ -78,6 +78,9 @@ class DesktopEditor {
         this._validateCancel = null;
         this._problems = [];
         this._switching = false;
+        this._actionRows = [];
+        this._closePrompt = false;
+        this._destroyed = false;
         // What was on disk at the target when the editor opened, to notice
         // a save made elsewhere (prefs Hide, another editor) in between.
         this._targetTag = this._target ? D.fileTag(this._target) : null;
@@ -186,11 +189,28 @@ class DesktopEditor {
             note.add_prefix(new Gtk.Image({icon_name: 'dialog-information-symbolic'}));
             fileGroup.add(note);
         }
+        const installed = this._srcPath && this._target === this._srcPath ? D.installedFor(this._srcPath) : null;
+        if (installed) {
+            // Same test as the "installed version is newer" tag in Apps Modify.
+            const newer = (D.mtimeOf(installed) ?? 0) > (D.mtimeOf(this._srcPath) ?? 0);
+            const note = new Adw.ActionRow({
+                title: newer ? 'Installed version is newer' : 'Your copy of an installed launcher',
+                subtitle: newer
+                    ? `${installed} was updated after this copy was made; the copy hides that update. Compare to take over new values.`
+                    : `Replaces ${installed}.`,
+                use_markup: false,
+            });
+            note.add_prefix(new Gtk.Image({icon_name: newer ? 'software-update-available-symbolic' : 'edit-copy-symbolic'}));
+            const compare = new Gtk.Button({label: 'Compare', valign: Gtk.Align.CENTER});
+            compare.connect('clicked', () => this._compare(installed));
+            note.add_suffix(compare);
+            fileGroup.add(note);
+        }
         page.add(fileGroup);
 
         const basics = new Adw.PreferencesGroup({
             title: 'Launcher',
-            description: 'Fields show what GNOME displays for your language. Other translations and app actions are kept; edit them in Source.',
+            description: 'Fields show what GNOME displays for your language. Other translations and keys are kept; edit them in Source.',
         });
         this._iconPreview = new Gtk.Image({pixel_size: 48, margin_top: 6, margin_bottom: 6});
         for (const [key, title, kind, , required] of TEXT_FIELDS) {
@@ -225,6 +245,15 @@ class DesktopEditor {
             this._rows.set(key, row);
         }
         page.add(flags);
+
+        this._actionsGroup = new Adw.PreferencesGroup({
+            title: 'Actions',
+            description: 'Extra items in the app\'s right-click menu, such as New Window.',
+        });
+        const add = new Gtk.Button({icon_name: 'list-add-symbolic', tooltip_text: 'Add Action', valign: Gtk.Align.CENTER, css_classes: ['flat']});
+        add.connect('clicked', () => this._addAction());
+        this._actionsGroup.set_header_suffix(add);
+        page.add(this._actionsGroup);
         return page;
     }
 
@@ -385,17 +414,17 @@ class DesktopEditor {
     // ── Form <-> key file ──
 
     // The locale GNOME displays for `key` (Name[vi] over Name), or null.
-    _localeOf(key) {
+    _localeOf(key, group = G) {
         try {
-            return this._kf.get_locale_for_key(G, key, null);
+            return this._kf.get_locale_for_key(group, key, null);
         } catch {
             return null;
         }
     }
 
-    _readField(key, localized) {
+    _readField(key, localized, group = G) {
         try {
-            return localized ? this._kf.get_locale_string(G, key, null) : this._kf.get_string(G, key);
+            return localized ? this._kf.get_locale_string(group, key, null) : this._kf.get_string(group, key);
         } catch {
             return '';
         }
@@ -419,6 +448,7 @@ class DesktopEditor {
                 this._orig.set(key, v);
                 this._rows.get(key).active = v;
             }
+            this._loadActions();
             if (this._isNew && !this._idTouched)
                 this._idRow.text = D.suggestId(this._idSeed());
             this._updateIcon();
@@ -434,15 +464,7 @@ class DesktopEditor {
             const v = this._rows.get(key).text;
             if (v === this._orig.get(key))
                 continue;
-            const locale = localized ? this._localeOf(key) : null;
-            if (locale && v.trim())
-                this._kf.set_locale_string(G, key, locale, v.trim());
-            else if (locale)
-                this._removeKey(`${key}[${locale}]`);
-            else if (v.trim())
-                this._kf.set_string(G, key, v.trim());
-            else
-                this._removeKey(key);
+            this._setText(G, key, localized ? this._localeOf(key) : null, v);
             this._orig.set(key, v);
         }
         for (const [key] of BOOL_FIELDS) {
@@ -455,13 +477,237 @@ class DesktopEditor {
                 this._removeKey(key);
             this._orig.set(key, on);
         }
+        this._applyActions();
         this._formChanged = false;
     }
 
-    _removeKey(key) {
+    _removeKey(key, group = G) {
         try {
-            this._kf.remove_key(G, key);
+            this._kf.remove_key(group, key);
         } catch {}
+    }
+
+    // Set a value the form shows for the user's language: the translation
+    // GNOME displays when there is one, else the untranslated key.
+    _setText(group, key, locale, v) {
+        if (locale && v.trim())
+            this._kf.set_locale_string(group, key, locale, v.trim());
+        else if (locale)
+            this._removeKey(`${key}[${locale}]`, group);
+        else if (v.trim())
+            this._kf.set_string(group, key, v.trim());
+        else
+            this._removeKey(key, group);
+    }
+
+    // ── Desktop actions ──
+
+    _actionList() {
+        return D.getString(this._kf, 'Actions').split(';').map(s => s.trim()).filter(Boolean);
+    }
+
+    _loadActions() {
+        for (const a of this._actionRows)
+            this._actionsGroup.remove(a.row);
+        this._actionRows = [];
+        const esc = t => GLib.markup_escape_text(t, -1);
+        for (const id of this._actionList()) {
+            const group = `Desktop Action ${id}`;
+            if (!this._kf.has_group(group))
+                continue;
+            const name = this._readField('Name', true, group);
+            const exec = this._readField('Exec', false, group);
+            const row = new Adw.ExpanderRow({title: esc(name || id), subtitle: esc(id)});
+            const nameRow = new Adw.EntryRow({title: 'Name', text: name, use_markup: false});
+            const execRow = new Adw.EntryRow({title: 'Command (Exec)', text: exec, use_markup: false});
+            nameRow.connect('changed', () => {
+                row.title = esc(nameRow.text || id);
+                this._changed('form');
+            });
+            execRow.connect('changed', () => this._changed('form'));
+            execRow.add_suffix(this._pickButton('Choose a program', () => this._pickFile(execRow, 'exec')));
+            const del = new Gtk.Button({icon_name: 'user-trash-symbolic', tooltip_text: 'Remove Action', valign: Gtk.Align.CENTER, css_classes: ['flat']});
+            del.connect('clicked', () => this._removeAction(id));
+            row.add_suffix(del);
+            row.add_row(nameRow);
+            row.add_row(execRow);
+            this._actionsGroup.add(row);
+            this._actionRows.push({id, group, row, nameRow, execRow, name, exec});
+        }
+    }
+
+    _applyActions() {
+        for (const a of this._actionRows) {
+            const name = a.nameRow.text, exec = a.execRow.text;
+            if (name !== a.name) {
+                this._setText(a.group, 'Name', this._localeOf('Name', a.group), name);
+                a.name = name;
+            }
+            if (exec !== a.exec) {
+                this._setText(a.group, 'Exec', null, exec);
+                a.exec = exec;
+            }
+        }
+    }
+
+    // Adding or removing an action changes groups, not just values: apply
+    // pending edits, change the key file, then reload form and source.
+    _restructure(fn) {
+        if (!this._kf) {
+            this._toast('Fix the source first');
+            return;
+        }
+        if (this._stack.visible_child_name === 'source' && this._sourceChanged) {
+            try {
+                this._kf = D.parseText(this._sourceText());
+            } catch (e) {
+                this._toast(`Fix the source first: ${e.message}`);
+                return;
+            }
+        }
+        this._applyForm();
+        fn();
+        this._setSource(D.toText(this._kf));
+        this._loadForm();
+        this._dirty = true;
+        this._queueValidate();
+    }
+
+    _addAction() {
+        let added = null;
+        this._restructure(() => {
+            const ids = this._actionList();
+            let n = 1;
+            do
+                added = `action-${n++}`;
+            while (ids.includes(added) || this._kf.has_group(`Desktop Action ${added}`));
+            const group = `Desktop Action ${added}`;
+            this._kf.set_string(group, 'Name', 'New Action');
+            this._kf.set_string(group, 'Exec', D.getString(this._kf, 'Exec'));
+            this._kf.set_string(G, 'Actions', `${[...ids, added].join(';')};`);
+        });
+        const a = this._actionRows.find(r => r.id === added);
+        if (a) {
+            a.row.expanded = true;
+            a.nameRow.grab_focus();
+        }
+    }
+
+    _removeAction(id) {
+        this._restructure(() => {
+            const ids = this._actionList().filter(x => x !== id);
+            if (ids.length)
+                this._kf.set_string(G, 'Actions', `${ids.join(';')};`);
+            else
+                this._removeKey('Actions');
+            try {
+                this._kf.remove_group(`Desktop Action ${id}`);
+            } catch {}
+        });
+    }
+
+    // ── Compare with the installed file ──
+
+    _compare(installedPath) {
+        let mine, installed;
+        try {
+            mine = D.parseText(this._currentText());
+            installed = D.loadKeyFile(installedPath);
+        } catch (e) {
+            this._toast(`Cannot compare: ${e.message}`);
+            return;
+        }
+        const diff = D.diffKeys(mine, installed);
+        if (!diff.length) {
+            this._toast('Your copy matches the installed file');
+            return;
+        }
+        const dialog = new Adw.Dialog({title: 'Compare with Installed', content_width: 680, content_height: 600});
+        const view = new Adw.ToolbarView();
+        const header = new Adw.HeaderBar();
+        const apply = new Gtk.Button({css_classes: ['suggested-action']});
+        header.pack_end(apply);
+        view.add_top_bar(header);
+        const page = new Adw.PreferencesPage();
+        view.set_content(page);
+        dialog.set_child(view);
+
+        page.add(new Adw.PreferencesGroup({
+            description: `Ticked keys take the value from ${installedPath}. Keys the update added are ticked; ` +
+                'untick what you changed on purpose. Nothing is written until you Save.',
+        }));
+        const list = s => (s ?? '').split(';').map(x => x.trim()).filter(Boolean);
+        const show = v => v === null ? '(not set)' : v || '(empty)';
+        const groups = new Map();
+        const checks = []; // [check, [diff…]]
+        const update = () => {
+            const n = checks.filter(([c]) => c.active).reduce((sum, [, ds]) => sum + ds.length, 0);
+            apply.sensitive = n > 0;
+            apply.label = n ? `Use Installed (${n})` : 'Use Installed';
+        };
+        // Package updates mostly add translations; dozens of Name[xx] rows
+        // would bury the keys that matter, so other languages are one row.
+        const languages = new Set(GLib.get_language_names());
+        const isOther = d => {
+            const m = /\[([^\]]+)\]$/.exec(d.key);
+            return !!m && !languages.has(m[1]);
+        };
+        const others = diff.filter(isOther);
+        for (const d of diff.filter(x => !isOther(x))) {
+            let group = groups.get(d.group);
+            if (!group) {
+                group = new Adw.PreferencesGroup({title: GLib.markup_escape_text(d.group, -1)});
+                groups.set(d.group, group);
+                page.add(group);
+            }
+            // New keys and a grown action list come from the update; a value
+            // both sides have may be the user's own edit.
+            const grown = d.group === G && d.key === 'Actions' &&
+                list(d.mine).every(a => list(d.installed).includes(a));
+            const check = new Gtk.CheckButton({active: d.mine === null || grown, valign: Gtk.Align.CENTER});
+            check.connect('toggled', update);
+            const row = new Adw.ActionRow({
+                title: d.key,
+                subtitle: `Yours: ${show(d.mine)}\nInstalled: ${show(d.installed)}`,
+                subtitle_lines: 6,
+                use_markup: false,
+                activatable_widget: check,
+            });
+            row.add_prefix(check);
+            group.add(row);
+            checks.push([check, [d]]);
+        }
+        if (others.length) {
+            const group = new Adw.PreferencesGroup({title: 'Translations'});
+            const check = new Gtk.CheckButton({active: true, valign: Gtk.Align.CENTER});
+            check.connect('toggled', update);
+            const names = [...new Set(others.map(d => d.key))];
+            const row = new Adw.ActionRow({
+                title: `Other languages (${others.length} ${others.length === 1 ? 'key' : 'keys'})`,
+                subtitle: names.slice(0, 12).join(', ') + (names.length > 12 ? ', …' : ''),
+                subtitle_lines: 3,
+                use_markup: false,
+                activatable_widget: check,
+            });
+            row.add_prefix(check);
+            group.add(row);
+            page.add(group);
+            checks.push([check, others]);
+        }
+        update();
+        apply.connect('clicked', () => {
+            const picks = checks.filter(([c]) => c.active).flatMap(([, ds]) => ds);
+            D.takeInstalled(mine, installed, picks);
+            this._kf = mine;
+            this._setSource(D.toText(mine));
+            this._loadForm();
+            this._updateTitle();
+            this._dirty = true;
+            this._queueValidate();
+            dialog.close();
+            this._toast(`${picks.length} ${picks.length === 1 ? 'value' : 'values'} taken from the installed file; Save to keep them`);
+        });
+        dialog.present(this.window);
     }
 
     // Fields -> Source regenerates the text only when a field changed, and
@@ -551,7 +797,15 @@ class DesktopEditor {
     _updateTarget() {
         if (this._isNew) {
             const id = this._currentId();
-            this._targetRow.subtitle = id ? D.userPathFor(id) : '—';
+            // Saving would replace that launcher in the app grid; create()
+            // refuses it, so say so while typing.
+            const taken = !!id && D.isValidId(id) && D.idInUse(id);
+            this._targetRow.subtitle = !id ? '—'
+                : taken ? `${D.userPathFor(id)} — this name is already used by another launcher` : D.userPathFor(id);
+            if (taken)
+                this._idRow.add_css_class('error');
+            else
+                this._idRow.remove_css_class('error');
         } else {
             this._targetRow.subtitle = this._target;
         }
@@ -578,8 +832,10 @@ class DesktopEditor {
             } catch {
                 return; // dismissed
             }
+            // The program is only the first word of Exec; arguments and
+            // field codes (%U) after it stay.
             if (path)
-                row.text = kind === 'exec' ? D.quoteExecArg(path) : path;
+                row.text = kind === 'exec' ? D.replaceExecProgram(row.text, path) : path;
         };
         if (kind === 'folder')
             dialog.select_folder(this.window, null, done);
@@ -751,12 +1007,20 @@ class DesktopEditor {
     }
 
     _confirmClose() {
-        if (!this._dirty || this._saving)
-            return this._saving;
+        // Escape, Cancel and the window's close button can all fire while the
+        // question is already showing.
+        if (this._saving || this._closePrompt)
+            return true;
+        if (!this._dirty)
+            return false;
+        this._closePrompt = true;
         this._ask('Discard changes?', 'The launcher has unsaved changes.',
             [['cancel', 'Cancel'], ['discard', 'Discard', Adw.ResponseAppearance.DESTRUCTIVE],
                 ['save', 'Save', Adw.ResponseAppearance.SUGGESTED]],
             'save').then(r => {
+            this._closePrompt = false;
+            if (this._destroyed)
+                return;
             if (r === 'discard') {
                 this._dirty = false;
                 this.window.close();
@@ -768,6 +1032,7 @@ class DesktopEditor {
     }
 
     _cleanup() {
+        this._destroyed = true;
         if (this._validateId) {
             GLib.source_remove(this._validateId);
             this._validateId = 0;

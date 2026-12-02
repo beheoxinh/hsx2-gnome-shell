@@ -39,22 +39,14 @@ function _formatSize(bytes) {
     return `${bytes} B`;
 }
 
-// The system file a user copy replaces; same lookup order as scan().
-function _shadowedBy(path) {
-    const id = D.desktopIdFor(path);
-    for (const dir of D.appDirs().slice(1)) {
-        const p = GLib.build_filenamev([dir, id]);
-        if (GLib.file_test(p, GLib.FileTest.EXISTS))
-            return p;
-    }
-    return null;
-}
-
 /** Everything the dialog shows, as [label, value] pairs plus the file to edit. */
 export function collectAppProperty(app) {
     const info = app.get_app_info();
     const windows = app.get_windows();
-    const desktopFile = info?.get_filename() ?? null;
+    // The shell keeps the file name it loaded; a copy made or removed since
+    // then is what Edit opens, so show that one.
+    const loaded = info?.get_filename() ?? null;
+    const desktopFile = loaded ? D.resolvePath(loaded) ?? loaded : null;
 
     // Exec's first word, resolved like the launcher would (relative names
     // go through PATH), rather than split(' ') on the raw command line.
@@ -86,9 +78,12 @@ export function collectAppProperty(app) {
     let origin = NA;
     if (source) {
         origin = SOURCE_LABEL[source];
-        const original = source === D.Source.USER ? _shadowedBy(desktopFile) : null;
-        if (original)
+        const original = D.installedFor(desktopFile);
+        if (original) {
             origin += ` copy, replaces ${original}`;
+            if ((D.mtimeOf(original) ?? 0) > (D.mtimeOf(desktopFile) ?? 0))
+                origin += ' (installed version is newer)';
+        }
     }
 
     const pids = app.get_pids();

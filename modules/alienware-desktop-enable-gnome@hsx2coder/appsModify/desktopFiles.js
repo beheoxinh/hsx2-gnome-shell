@@ -8,6 +8,14 @@
 import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
 
+// DesktopAppInfo moved to GioUnix (GLib 2.80); the Gio alias warns.
+let DesktopAppInfo = null;
+try {
+    DesktopAppInfo = (await import('gi://GioUnix')).default.DesktopAppInfo;
+} catch {
+    DesktopAppInfo = Gio.DesktopAppInfo;
+}
+
 // GSettings keys (ding schema). They live here because prefs cannot import
 // the shell-side appsMenuEntry.js.
 export const MENU_KEY = 'apps-menu-edit-desktop';
@@ -54,8 +62,14 @@ export function sourceOf(path) {
     return Source.SYSTEM;
 }
 
-// Desktop ID = path below the applications dir, '/' replaced by '-'.
+// Desktop ID = path below the applications dir, '/' replaced by '-'. The
+// known dirs come first, so a subfolder that happens to be called
+// "applications" does not cut the ID short.
 export function desktopIdFor(path) {
+    for (const dir of appDirs()) {
+        if (path.startsWith(`${dir}/`))
+            return path.slice(dir.length + 1).split('/').join('-');
+    }
     const marker = '/applications/';
     const at = path.lastIndexOf(marker);
     const rel = at >= 0 ? path.slice(at + marker.length) : GLib.path_get_basename(path);
@@ -74,6 +88,22 @@ export function targetFor(path) {
 // Only for new files: existing IDs keep whatever name their package chose.
 export function isValidId(id) {
     return /^[A-Za-z0-9_][A-Za-z0-9_.+-]*\.desktop$/.test(id);
+}
+
+// Microseconds: whole seconds miss a second write within the same second.
+const MTIME_ATTRS = 'time::modified,time::modified-usec';
+function _mtime(info) {
+    return info.get_attribute_uint64('time::modified') * 1000000 +
+        info.get_attribute_uint32('time::modified-usec');
+}
+
+/** Modification time in microseconds, null when the file is missing. */
+export function mtimeOf(path) {
+    try {
+        return _mtime(Gio.File.new_for_path(path).query_info(MTIME_ATTRS, Gio.FileQueryInfoFlags.NONE, null));
+    } catch {
+        return null;
+    }
 }
 
 export function loadKeyFile(path) {
@@ -163,6 +193,7 @@ function _entry(path, id, mtime, kf, error = null) {
         source,
         writable: source === Source.USER,
         shadowed: [],
+        outdated: false,
         type: kf ? getString(kf, 'Type') : '',
         name: (kf && _localeString(kf, 'Name')) || id.replace(/\.desktop$/, ''),
         comment: kf ? _localeString(kf, 'Comment') : '',
@@ -176,11 +207,17 @@ function _entry(path, id, mtime, kf, error = null) {
     };
 }
 
-function _walk(dir, prefix, out) {
+// Real application trees are one or two levels deep; the limit only stops a
+// symlink loop.
+const MAX_DEPTH = 6;
+
+function _walk(dir, prefix, out, depth = 0) {
+    if (depth > MAX_DEPTH)
+        return;
     let en;
     try {
         en = Gio.File.new_for_path(dir).enumerate_children(
-            'standard::name,standard::type,time::modified',
+            `standard::name,standard::type,${MTIME_ATTRS}`,
             Gio.FileQueryInfoFlags.NONE, null);
     } catch {
         return;
@@ -190,9 +227,9 @@ function _walk(dir, prefix, out) {
         const name = info.get_name();
         const path = GLib.build_filenamev([dir, name]);
         if (info.get_file_type() === Gio.FileType.DIRECTORY)
-            _walk(path, `${prefix}${name}-`, out);
+            _walk(path, `${prefix}${name}-`, out, depth + 1);
         else if (name.endsWith('.desktop'))
-            out.push([path, `${prefix}${name}`, info.get_attribute_uint64('time::modified')]);
+            out.push([path, `${prefix}${name}`, _mtime(info)]);
     }
     en.close(null);
 }
@@ -222,6 +259,8 @@ export function scan(dirs = appDirs()) {
             byId.set(id, entry);
         }
     }
+    for (const e of byId.values())
+        e.outdated = isOutdated(e);
     return [...byId.values()].sort((a, b) =>
         a.name.localeCompare(b.name, undefined, {sensitivity: 'base'}) || a.id.localeCompare(b.id));
 }
@@ -232,17 +271,19 @@ export function scan(dirs = appDirs()) {
  * by Clean Up or Reset), so the path it hands over can be stale.
  */
 export function resolvePath(path, dirs = appDirs()) {
-    if (GLib.file_test(path, GLib.FileTest.EXISTS))
-        return path;
+    // By ID first: a user copy made after the shell cached `path` wins over
+    // it, and editing the installed file would overwrite that copy.
     const id = desktopIdFor(path);
     for (const dir of dirs) {
         const p = GLib.build_filenamev([dir, id]);
         if (GLib.file_test(p, GLib.FileTest.EXISTS))
             return p;
     }
+    if (GLib.file_test(path, GLib.FileTest.EXISTS))
+        return path;
     // IDs of launchers in subdirectories ("kde-foo.desktop" from kde/foo.desktop).
     try {
-        return Gio.DesktopAppInfo.new(id)?.get_filename() ?? null;
+        return DesktopAppInfo.new(id)?.get_filename() ?? null;
     } catch {
         return null;
     }
@@ -268,18 +309,47 @@ export function fileTag(path) {
 
 /** True when the file behind `entry` changed after it was scanned. */
 export function isStale(entry) {
-    if (currentPath(entry) !== entry.path)
-        return true;
-    try {
-        const info = Gio.File.new_for_path(entry.path).query_info('time::modified', Gio.FileQueryInfoFlags.NONE, null);
-        return info.get_attribute_uint64('time::modified') !== entry.mtime;
-    } catch {
-        return true;
-    }
+    return currentPath(entry) !== entry.path || mtimeOf(entry.path) !== entry.mtime;
 }
 
 export function isOverride(entry) {
     return entry.writable && entry.shadowed.length > 0;
+}
+
+/** The installed file a user launcher replaces, or null. */
+export function installedFor(path, dirs = appDirs()) {
+    if (sourceOf(path) !== Source.USER)
+        return null;
+    const id = desktopIdFor(path);
+    for (const dir of dirs) {
+        const p = GLib.build_filenamev([dir, id]);
+        if (sourceOf(p) !== Source.USER && GLib.file_test(p, GLib.FileTest.EXISTS))
+            return p;
+    }
+    return null;
+}
+
+/**
+ * A user copy older than the file it replaces, with different content. The
+ * copy freezes the launcher as it was when copied, so a package update
+ * (new Exec, icon, actions) never reaches the app grid.
+ */
+export function isOutdated(entry) {
+    if (!isOverride(entry) || entry.error)
+        return false;
+    const installed = entry.shadowed[0];
+    if ((mtimeOf(installed) ?? 0) <= entry.mtime)
+        return false;
+    try {
+        return !sameContent(loadKeyFile(entry.path), loadKeyFile(installed));
+    } catch {
+        return false;
+    }
+}
+
+/** Any applications dir already has `id` (a new file would replace it). */
+export function idInUse(id, dirs = appDirs()) {
+    return dirs.some(d => GLib.file_test(GLib.build_filenamev([d, id]), GLib.FileTest.EXISTS));
 }
 
 // mimeinfo.cache maps types to desktop IDs; a stale one keeps offering a
@@ -317,12 +387,16 @@ export function write(path, text) {
 }
 
 /** A new launcher; never overwrites. */
-export function create(id, text) {
+export function create(id, text, dirs = appDirs()) {
     if (!isValidId(id))
         throw new Error(`invalid file name "${id}": use letters, digits, . _ + - and end in .desktop`);
     const path = userPathFor(id);
     if (GLib.file_test(path, GLib.FileTest.EXISTS))
         throw new Error(`${id} already exists`);
+    // The installed launcher with this ID would silently be replaced in
+    // the app grid instead of a new one being added.
+    if (idInUse(id, dirs))
+        throw new Error(`${id} is the file name of an installed launcher; choose another name`);
     return write(path, text);
 }
 
@@ -368,7 +442,11 @@ export function unhide(entry) {
         kf.remove_key(GROUP, 'Hidden');
     } catch {}
     const system = entry.shadowed[0] ?? (path !== entry.path ? entry.path : null);
-    if (system && sourceOf(path) === Source.USER && sameContent(kf, loadKeyFile(system))) {
+    let same = false;
+    try {
+        same = !!system && sourceOf(path) === Source.USER && sameContent(kf, loadKeyFile(system));
+    } catch {} // installed file gone or unreadable since the scan: keep the copy
+    if (same) {
         trash(path);
         return system;
     }
@@ -411,6 +489,80 @@ function _canonical(kf) {
 
 export function sameContent(a, b) {
     return _canonical(a) === _canonical(b);
+}
+
+function _values(kf) {
+    const map = new Map();
+    const [groups] = kf.get_groups();
+    for (const g of groups) {
+        const [keys] = kf.get_keys(g);
+        for (const k of keys)
+            map.set(`${g}\0${k}`, kf.get_value(g, k).trim());
+    }
+    return map;
+}
+
+/**
+ * Keys whose value differs between a user copy and the installed file, as
+ * {group, key, mine, installed}; null marks a key that side does not have.
+ * Desktop Entry keys first, then actions, in file order.
+ */
+export function diffKeys(mine, installed) {
+    const a = _values(mine), b = _values(installed);
+    const out = [];
+    for (const k of new Set([...b.keys(), ...a.keys()])) {
+        const x = a.get(k) ?? null, y = b.get(k) ?? null;
+        if (x === y)
+            continue;
+        const [group, key] = k.split('\0');
+        out.push({group, key, mine: x, installed: y});
+    }
+    return out.sort((p, q) => (p.group !== GROUP) - (q.group !== GROUP));
+}
+
+/** Copy the installed value of each picked {group, key} into `kf` (removing keys it lacks). */
+export function takeInstalled(kf, installed, picks) {
+    for (const {group, key} of picks) {
+        let v = null;
+        try {
+            v = installed.get_value(group, key);
+        } catch {}
+        if (v !== null) {
+            kf.set_value(group, key, v);
+            continue;
+        }
+        try {
+            kf.remove_key(group, key);
+        } catch {}
+        try {
+            if (group !== GROUP && !kf.get_keys(group)[0].length)
+                kf.remove_group(group);
+        } catch {}
+    }
+    return kf;
+}
+
+/**
+ * Exec with its program (first argument) replaced by `program`, keeping the
+ * arguments and field codes after it.
+ */
+export function replaceExecProgram(exec, program) {
+    const quoted = quoteExecArg(program);
+    const s = (exec ?? '').trimStart();
+    if (!s)
+        return quoted;
+    let end;
+    if (s[0] === '"') {
+        end = 1;
+        while (end < s.length && s[end] !== '"')
+            end += s[end] === '\\' ? 2 : 1;
+        end = Math.min(end + 1, s.length);
+    } else {
+        end = s.search(/\s/);
+        if (end < 0)
+            end = s.length;
+    }
+    return `${quoted}${s.slice(end)}`;
 }
 
 // Field codes and Flatpak's @@ file-forwarding markers differ between
@@ -572,13 +724,17 @@ export function newTemplate() {
     return kf;
 }
 
-/** A free user ID derived from `name`: "My App" -> my-app.desktop, my-app-2.desktop… */
-export function suggestId(name, taken = new Set()) {
+/**
+ * A free ID derived from `name`: "My App" -> my-app.desktop, my-app-2.desktop…
+ * Free in every applications dir, so a new launcher never replaces an
+ * installed one with the same file name.
+ */
+export function suggestId(name, taken = new Set(), dirs = appDirs()) {
     const base = name.toLowerCase().normalize('NFKD').replace(/[̀-ͯ]/g, '')
         .replace(/đ/g, 'd')
         .replace(/[^a-z0-9._-]+/g, '-').replace(/^[-.]+|[-.]+$/g, '') || 'app';
     let id = `${base}.desktop`;
-    for (let n = 2; taken.has(id) || GLib.file_test(userPathFor(id), GLib.FileTest.EXISTS); n++)
+    for (let n = 2; taken.has(id) || idInUse(id, [userDir(), ...dirs]); n++)
         id = `${base}-${n}.desktop`;
     return id;
 }
