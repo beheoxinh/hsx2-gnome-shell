@@ -5,8 +5,10 @@ import 'gi://Gtk?version=4.0';
 import 'gi://Adw?version=1';
 import Adw from 'gi://Adw';
 import Gio from 'gi://Gio';
+import GLib from 'gi://GLib';
 import Gtk from 'gi://Gtk';
 
+import * as D from './desktopFiles.js';
 import {openEditor} from './editorWindow.js';
 
 const app = new Adw.Application({
@@ -22,9 +24,24 @@ const fail = (what, message) => {
         .choose(null, null, () => app.release());
 };
 
+// A prefilled launcher from the shell ("Create Desktop") is read and
+// deleted at once: it is only a hand-over, never the file being edited.
+const openTemplate = path => {
+    let template;
+    try {
+        template = D.readText(path);
+    } finally {
+        GLib.unlink(path);
+    }
+    openEditor({template, application: app});
+};
+
 const open = path => {
     try {
-        openEditor({path, application: app});
+        if (path && D.isTemplatePath(path))
+            openTemplate(path);
+        else
+            openEditor({path, application: app});
     } catch (e) {
         fail(path ?? '', e.message);
     }

@@ -8,7 +8,7 @@ import * as PopupMenu from 'resource:///org/gnome/shell/ui/popupMenu.js';
 
 import * as D from './appsModify/desktopFiles.js';
 import {showAppProperty} from './appsModify/appProperty.js';
-import {editDesktopFile} from './appsModify/launch.js';
+import {createDesktopFor, editDesktopFile, needsDesktopFile} from './appsModify/launch.js';
 
 // AppMenu.prototype is shared: a second instance (module reloaded while the
 // old one is still enabled) would stack a second override and item.
@@ -70,7 +70,15 @@ export class AppsMenuEntry {
                 edit: new PopupMenu.PopupMenuItem('Edit Desktop'),
             };
             items.property.connect('activate', () => menu._app && showAppProperty(menu._app));
-            items.edit.connect('activate', () => editDesktopFile(menu._app?.get_app_info()?.get_filename() ?? null));
+            // One item: "Edit Desktop" for apps with a launcher, "Create
+            // Desktop" for a running program that has none.
+            items.edit.connect('activate', () => {
+                const app = menu._app;
+                if (needsDesktopFile(app))
+                    createDesktopFor(app);
+                else
+                    editDesktopFile(app?.get_app_info()?.get_filename() ?? null);
+            });
             // Destroying the menu destroys both items; forget the pair once.
             items.edit.connect('destroy', () => this._items.delete(menu));
             const at = menu._getMenuItems().indexOf(menu._detailsItem);
@@ -80,7 +88,9 @@ export class AppsMenuEntry {
             this._items.set(menu, items);
         }
         const path = menu._app?.get_app_info()?.get_filename() ?? null;
-        items.edit.visible = !!path && this._settings.get_boolean(D.MENU_KEY);
+        const create = needsDesktopFile(menu._app);
+        items.edit.label.text = create ? 'Create Desktop' : 'Edit Desktop';
+        items.edit.visible = (!!path || create) && this._settings.get_boolean(D.MENU_KEY);
         // dash-to-panel's taskbar menu already has its own App Property item.
         items.property.visible = !!menu._app && !menu._appPropertyItem &&
             this._settings.get_boolean(D.PROPERTY_KEY);

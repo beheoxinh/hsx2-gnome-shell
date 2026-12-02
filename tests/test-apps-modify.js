@@ -169,6 +169,30 @@ export default [
         if (trashed && exists(`${home}/applications/term.desktop`))
             throw new Error('override should be gone after unhide');
     }],
+    ['resolvePath follows the desktop ID when the user copy is gone', () => {
+        const gone = `${home}/applications/term.desktop`;
+        GLib.unlink(gone);
+        const p = D.resolvePath(gone, DIRS);
+        if (p !== `${sys}/applications/term.desktop`)
+            throw new Error(`resolved to ${p}`);
+        if (D.resolvePath(`${home}/applications/never-existed-xyz.desktop`, DIRS) !== null)
+            throw new Error('unknown ID resolved');
+    }],
+    ['windowTemplate builds a valid launcher from a window', () => {
+        const kf = D.parseText(D.windowTemplate({
+            name: 'My Tool', argv: ['/opt/my tool/run', '--x=50%'], wmClass: 'MyTool', icon: '',
+        }));
+        const get = k => kf.get_string(D.GROUP, k);
+        if (get('Exec') !== '"/opt/my tool/run" --x=50%%')
+            throw new Error(get('Exec'));
+        if (get('StartupWMClass') !== 'MyTool' || get('Name') !== 'My Tool' || get('Icon') !== 'application-x-executable')
+            throw new Error(D.windowTemplate({name: 'My Tool', wmClass: 'MyTool'}));
+        const flat = D.parseText(D.windowTemplate({name: 'F', argv: ['/app/bin/f'], sandboxId: 'org.x.F'}));
+        if (flat.get_string(D.GROUP, 'Exec') !== 'flatpak run org.x.F')
+            throw new Error('sandboxed app should run through flatpak');
+        if (!D.isTemplatePath(`${D.templateDir()}/a.desktop`) || D.isTemplatePath(`${home}/applications/a.desktop`))
+            throw new Error('isTemplatePath');
+    }],
     ['trash refuses files outside the user dir', () => {
         try {
             D.trash(`${sys}/applications/term.desktop`);

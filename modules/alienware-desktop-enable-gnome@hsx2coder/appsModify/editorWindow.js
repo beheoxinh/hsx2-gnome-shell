@@ -42,6 +42,7 @@ const BOOL_FIELDS = [
 /**
  * @param {object} p
  * @param {string} [p.path] - existing .desktop file; omitted for a new one
+ * @param {string} [p.template] - prefilled text for a new launcher
  * @param {Gtk.Application} [p.application]
  * @param {Gtk.Window} [p.transientFor]
  * @param {(path: string) => void} [p.onSaved]
@@ -54,7 +55,13 @@ export function openEditor(p = {}) {
 }
 
 class DesktopEditor {
-    constructor({path = null, application = null, transientFor = null, onSaved = null}) {
+    constructor({path = null, template = null, application = null, transientFor = null, onSaved = null}) {
+        if (path) {
+            const current = D.resolvePath(path);
+            if (!current)
+                throw new Error(`${path} no longer exists, and no other launcher has the ID ${D.desktopIdFor(path)}`);
+            path = current;
+        }
         this._onSaved = onSaved;
         this._isNew = !path;
         this._srcPath = path;
@@ -77,7 +84,7 @@ class DesktopEditor {
 
         // Throws only when the file cannot be read; a file that does not
         // parse still opens, in the Source tab, so it can be fixed.
-        const text = path ? D.readText(path) : D.toText(D.newTemplate());
+        const text = path ? D.readText(path) : template ?? D.toText(D.newTemplate());
         let loadError = null;
         try {
             this._kf = D.parseText(text);
@@ -413,7 +420,7 @@ class DesktopEditor {
                 this._rows.get(key).active = v;
             }
             if (this._isNew && !this._idTouched)
-                this._idRow.text = D.suggestId(this._rows.get('Name').text || 'app');
+                this._idRow.text = D.suggestId(this._idSeed());
             this._updateIcon();
             this._updateTarget();
         });
@@ -509,10 +516,16 @@ class DesktopEditor {
     _onNameChanged() {
         if (this._isNew && !this._idTouched) {
             this._withoutTracking(() => {
-                this._idRow.text = D.suggestId(this._rows.get('Name').text || 'app');
+                this._idRow.text = D.suggestId(this._idSeed());
             });
         }
         this._updateTitle();
+    }
+
+    // A file named after the window class lets GNOME match windows to the
+    // launcher even without StartupWMClass, so it beats the display name.
+    _idSeed() {
+        return this._rows.get('StartupWMClass').text.trim() || this._rows.get('Name').text || 'app';
     }
 
     _updateTitle() {

@@ -198,7 +198,7 @@
     <key type="b" name="apps-menu-edit-desktop">
         <default>true</default>
         <summary>Edit Desktop entry in the app menu</summary>
-        <description>Adds "Edit Desktop" to the right-click menu of apps in the app grid, the dash and the taskbar. It opens an editor for the app's .desktop file.</description>
+        <description>Adds "Edit Desktop" to the right-click menu of apps in the app grid, the dash and the taskbar. It opens an editor for the app's .desktop file. For a running program without one, the entry is "Create Desktop" and starts a new launcher prefilled from its window.</description>
     </key>
     <key type="b" name="apps-menu-app-property">
         <default>true</default>

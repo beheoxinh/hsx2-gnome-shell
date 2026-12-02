@@ -9,7 +9,7 @@ import St from 'gi://St';
 import * as ModalDialog from 'resource:///org/gnome/shell/ui/modalDialog.js';
 
 import * as D from './desktopFiles.js';
-import {editDesktopFile} from './launch.js';
+import {createDesktopFor, editDesktopFile, needsDesktopFile} from './launch.js';
 
 const NA = 'N/A';
 
@@ -175,6 +175,11 @@ export function showAppProperty(app) {
         dialog.close();
         editDesktopFile(p.desktopFile);
     };
+    const canCreate = !p.desktopFile && needsDesktopFile(app);
+    const create = () => {
+        dialog.close();
+        createDesktopFor(app);
+    };
 
     const grid = new St.BoxLayout({vertical: true, style: 'spacing: 4px;', x_expand: true});
     for (const [label, value] of p.rows) {
@@ -188,13 +193,13 @@ export function showAppProperty(app) {
         const val = new St.Label({text: value, style: 'font-size: 12px;', x_expand: true, y_align: Clutter.ActorAlign.CENTER});
         val.clutter_text.line_wrap = true;
         row.add_child(val);
-        if (label === 'Desktop File' && p.desktopFile) {
+        if (label === 'Desktop File' && (p.desktopFile || canCreate)) {
             const btn = new St.Button({
-                label: 'Edit',
+                label: p.desktopFile ? 'Edit' : 'Create',
                 y_align: Clutter.ActorAlign.CENTER,
                 style: 'font-size: 11px; color: #8af; padding: 2px 10px; background-color: rgba(136,170,255,0.15); border-radius: 0;',
             });
-            btn.connect('clicked', edit);
+            btn.connect('clicked', p.desktopFile ? edit : create);
             row.add_child(btn);
         }
         grid.add_child(row);
@@ -206,6 +211,7 @@ export function showAppProperty(app) {
             label: 'Copy All',
             action: () => _copy([`App: ${p.name}`, ...p.rows.map(([l, v]) => `${l}: ${v}`)].join('\n')),
         },
+        ...canCreate ? [{label: 'Create Desktop', action: create}] : [],
         {
             label: 'Close',
             action: () => dialog.close(),

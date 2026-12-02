@@ -106,7 +106,7 @@ export class AppsModifyPage {
         });
         const menuRow = new Adw.SwitchRow({
             title: 'Edit Desktop',
-            subtitle: 'Show "Edit Desktop" in the app menu. It opens that app\'s .desktop file.',
+            subtitle: 'Show "Edit Desktop" in the app menu, or "Create Desktop" for a running program that has no .desktop file.',
         });
         menuRow.add_prefix(new Gtk.Image({icon_name: 'document-edit-symbolic'}));
         this._schema.bind(D.MENU_KEY, menuRow, 'active', Gio.SettingsBindFlags.DEFAULT);

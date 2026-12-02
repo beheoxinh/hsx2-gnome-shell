@@ -226,6 +226,28 @@ export function scan(dirs = appDirs()) {
         a.name.localeCompare(b.name, undefined, {sensitivity: 'base'}) || a.id.localeCompare(b.id));
 }
 
+/**
+ * The file that is in effect for `path`'s desktop ID now, or null. The shell
+ * keeps an app's old file name after that file is gone (a user copy removed
+ * by Clean Up or Reset), so the path it hands over can be stale.
+ */
+export function resolvePath(path, dirs = appDirs()) {
+    if (GLib.file_test(path, GLib.FileTest.EXISTS))
+        return path;
+    const id = desktopIdFor(path);
+    for (const dir of dirs) {
+        const p = GLib.build_filenamev([dir, id]);
+        if (GLib.file_test(p, GLib.FileTest.EXISTS))
+            return p;
+    }
+    // IDs of launchers in subdirectories ("kde-foo.desktop" from kde/foo.desktop).
+    try {
+        return Gio.DesktopAppInfo.new(id)?.get_filename() ?? null;
+    } catch {
+        return null;
+    }
+}
+
 /** The file that wins for `entry.id` right now (an override may have appeared since the scan). */
 export function currentPath(entry) {
     if (entry.writable)
@@ -506,6 +528,35 @@ export async function validate(text, id = 'launcher.desktop', cancellable = null
         GLib.unlink(tmp);
         GLib.rmdir(dir);
     }
+}
+
+/**
+ * Where the shell drops a prefilled launcher for the editor process
+ * (editDesktop.js opens files from here as new, unsaved launchers).
+ */
+export function templateDir() {
+    return GLib.build_filenamev([GLib.get_user_runtime_dir(), 'alienware-desktop-editor']);
+}
+
+export function isTemplatePath(path) {
+    return path.startsWith(`${templateDir()}/`);
+}
+
+/**
+ * A launcher for a running program that has none: what the window and its
+ * process tell about it. StartupWMClass lets GNOME match the window to it.
+ */
+export function windowTemplate({name, argv = [], wmClass = '', icon = '', sandboxId = ''}) {
+    const kf = newTemplate();
+    kf.set_string(GROUP, 'Name', name || wmClass || 'Application');
+    let exec = argv.map(quoteExecArg).join(' ');
+    if (sandboxId)
+        exec = `flatpak run ${quoteExecArg(sandboxId)}`;
+    kf.set_string(GROUP, 'Exec', exec);
+    kf.set_string(GROUP, 'Icon', icon || 'application-x-executable');
+    if (wmClass)
+        kf.set_string(GROUP, 'StartupWMClass', wmClass);
+    return toText(kf);
 }
 
 export function newTemplate() {
