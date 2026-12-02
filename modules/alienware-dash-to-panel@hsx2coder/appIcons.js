@@ -41,6 +41,12 @@ import * as BoxPointer from 'resource:///org/gnome/shell/ui/boxpointer.js'
 import { EventEmitter } from 'resource:///org/gnome/shell/misc/signals.js'
 
 import { Hold } from './intellihide.js'
+import { openConfirmDialog } from './confirmDialog.js'
+import {
+  scanAloneProcesses,
+  nudgeZombieParents,
+  terminateScopes,
+} from './aloneProcesses.js'
 import { showAppProperty } from '../alienware-desktop-enable-gnome@hsx2coder/appsModify/appProperty.js'
 import * as Utils from './utils.js'
 import * as Taskbar from './taskbar.js'
@@ -1940,12 +1946,12 @@ export class TaskbarSecondaryMenu extends AppMenu.AppMenu {
     if (source.app.state === Shell.AppState.RUNNING) {
       // appsMenuEntry.js checks this to not add a second "App Property".
       this._appPropertyItem = this.addAction(_('App Property'), () => this._showAppProperty(source))
-      this.addAction(_('Hide on panel'), () => this._hideApp(source.app))
+      this.addAction(_('Hide on Panel'), () => this._confirmHideApp(source.app))
     }
 
     // replace quit item
     delete this._quitItem
-    this._forceQuitItem = this.addAction(_('Force Quit App'), () => this._forceQuitFromTaskbar())
+    this._forceQuitItem = this.addAction(_('Force Quit App'), () => this._confirmForceQuit())
 
     this._quitItem = this.addAction(_('Quit'), () => this._quitFromTaskbar())
 
@@ -1967,6 +1973,21 @@ export class TaskbarSecondaryMenu extends AppMenu.AppMenu {
     return super._getNonDefaultLaunchGpu()
   }
 
+  // Hiding and force quitting are one click away from "Quit" and hard to
+  // undo, so both ask first. The dialog closes by itself if this menu (and
+  // with it the app icon) goes away while it is open.
+  _confirmHideApp(app) {
+    openConfirmDialog({
+      title: _('Hide %s on Panel?').format(app.get_name()),
+      description: _(
+        'Its icon will no longer be shown on the panel. You can show it again in Panel Settings › Hidden Applications.',
+      ),
+      confirmLabel: _('Hide'),
+      owner: this,
+      onConfirm: () => this._hideApp(app),
+    })
+  }
+
   _hideApp(app) {
     let appId = app.get_id()
     let settings = SETTINGS
@@ -1977,6 +1998,21 @@ export class TaskbarSecondaryMenu extends AppMenu.AppMenu {
       settings.set_strv('hidden-apps', hiddenApps);
       this.sourceActor.destroy();
     }
+  }
+
+  _confirmForceQuit() {
+    const app = this._app
+    if (!app?.get_pids().length) return
+
+    openConfirmDialog({
+      title: _('Force Quit %s?').format(app.get_name()),
+      description: _(
+        'All of its processes will be killed immediately. Any unsaved work in it will be lost.',
+      ),
+      confirmLabel: _('Force Quit'),
+      owner: this,
+      onConfirm: () => this._forceQuitFromTaskbar(app),
+    })
   }
 
   // Shared with the app grid menu (Apps Modify), so "Edit" opens the same
@@ -2035,18 +2071,26 @@ export class TaskbarSecondaryMenu extends AppMenu.AppMenu {
     }
   }
 
-  _forceQuitFromTaskbar() {
+  _forceQuitFromTaskbar(app) {
     try {
-      let pids = this._app.get_pids()
-      if (pids && pids.length > 0) {
-        pids.forEach((pid) => {
-          try {
-            GLib.spawn_command_line_async('kill -9 ' + pid);
-          } catch (e) {
-            console.log('Dash to Panel: Could not force quit pid ' + pid + ': ' + e)
-          }
-        })
-      }
+      // Read the pids now, not when the dialog opened: windows may have
+      // closed (and their pids been reused) meanwhile. Never signal the
+      // shell itself, which owns some windows of its own.
+      const selfPid = new Gio.Credentials().get_unix_pid()
+      const pids = app
+        .get_pids()
+        .filter((pid) => pid > 1 && pid !== selfPid)
+        .map(String)
+      if (!pids.length) return
+
+      // argv form: no shell parsing
+      GLib.spawn_async(
+        null,
+        ['kill', '-9', ...pids],
+        null,
+        GLib.SpawnFlags.SEARCH_PATH | GLib.SpawnFlags.STDERR_TO_DEV_NULL,
+        null,
+      )
     } catch (e) {
       logError(e, 'DTP appIcons:_forceQuitFromTaskbar');
     }
@@ -2495,115 +2539,104 @@ export const MyShowAppsIconMenu = class extends PopupMenu.PopupMenu {
     return item
   }
 
-  _killAloneProcess() {
+  destroy() {
+    this._destroyed = true
+    // SIGTERM has already been sent; only the SIGKILL follow-up is dropped.
+    if (this._killEscalationId) {
+      GLib.source_remove(this._killEscalationId)
+      this._killEscalationId = 0
+    }
+    // an open confirmation closes itself on our 'destroy' (owner: this)
+    super.destroy()
+  }
+
+  // Kill Alone Process: scan, list what would be killed, ask, then scan again
+  // and kill only what is still left behind. The rules for "left behind" are
+  // in aloneProcesses.js; running apps, tray/autostart apps and terminal jobs
+  // are never listed. Zombies cost no memory or CPU and their parent is a live
+  // program, so the parent is only asked to reap them (SIGCHLD), never killed.
+  async _killAloneProcess() {
+    if (this._aloneBusy) return
+    this._aloneBusy = true
     try {
-      let zombieParents = new Map()
+      const scan = await scanAloneProcesses()
+      if (this._destroyed) return
 
-      // gnome-shell is often the parent of unreaped children; signalling it would end the session.
-      // If our own pid cannot be read, refuse to signal anything.
-      const selfPid = parseInt(GLib.file_read_link('/proc/self'))
-      if (!Number.isInteger(selfPid) || selfPid <= 1)
-        throw new Error('cannot determine own pid')
+      nudgeZombieParents(scan.zombieParents)
+      const zombieNote = scan.zombies
+        ? ngettext(
+            '%d zombie process: its parent was asked to reap it (the parent is never killed).',
+            '%d zombie processes: their parents were asked to reap them (parents are never killed).',
+            scan.zombies,
+          ).format(scan.zombies)
+        : ''
 
-      const readStatus = (pid) => {
-        try {
-          const [ok, raw] = GLib.file_get_contents(`/proc/${pid}/status`)
-          return ok ? new TextDecoder().decode(raw) : null
-        } catch (_) {
-          return null
-        }
+      if (!scan.scopes.length) {
+        Main.notify(_('No alone processes found'), zombieNote)
+        return
       }
-      // Whole value: Name may contain spaces ("tmux: server"); Uid starts with the real uid.
-      const field = (text, key) => text?.match(new RegExp(`^${key}:[ \\t]+(.*)$`, 'm'))?.[1].split('\t')[0]
 
-      // A zombie's parent can be session infrastructure (systemd --user,
-      // gnome-session, the D-Bus broker), a terminal server or an
-      // interactive shell. SIGTERM to any of them ends the session or
-      // closes every terminal, so only other processes of this user qualify.
-      const selfUid = field(readStatus(selfPid), 'Uid')
-      const protectedPids = new Set([selfPid])
-      for (let pid = selfPid, hops = 0; pid > 1 && hops < 64; hops++) {
-        pid = parseInt(field(readStatus(pid), 'PPid'))
-        if (!Number.isInteger(pid)) break
-        protectedPids.add(pid)
+      const totalMb = scan.scopes.reduce((sum, s) => sum + s.rssKb, 0) / 1024
+      openConfirmDialog({
+        title: ngettext(
+          'Kill %d alone app?',
+          'Kill %d alone apps?',
+          scan.scopes.length,
+        ).format(scan.scopes.length),
+        description:
+          _(
+            'These processes were left behind by apps that are no longer running: the app has exited, has no window or tray icon, and no running program uses them. Together they hold %s MB of memory.',
+          ).format(totalMb.toFixed(1)) +
+          '\n' +
+          _('Running apps, tray and autostart apps, terminals and their jobs are never included.'),
+        items: scan.scopes.map((s) => ({
+          title: s.name,
+          description: ngettext('%d process', '%d processes', s.count).format(s.count) +
+            ` · ${(s.rssKb / 1024).toFixed(1)} MB`,
+        })),
+        confirmLabel: _('Kill'),
+        owner: this,
+        onConfirm: () => this._terminateAloneProcesses(scan.scopes),
+      })
+    } catch (e) {
+      logError(e, 'DTP appIcons:_killAloneProcess')
+      Main.notify(_('Kill Alone Process failed'), e.message)
+    } finally {
+      this._aloneBusy = false
+    }
+  }
+
+  async _terminateAloneProcesses(confirmed) {
+    try {
+      // The dialog may have been open for a while: an app could have been
+      // reopened or a process re-parented meanwhile. Kill only scopes that
+      // the user saw and that still qualify now.
+      const shown = new Set(confirmed.map((s) => s.unit))
+      const targets = (await scanAloneProcesses()).scopes.filter((s) => shown.has(s.unit))
+      if (this._destroyed) return
+
+      if (!targets.length) {
+        Main.notify(_('Nothing to kill'), _('The listed processes have already exited or are in use again.'))
+        return
       }
-      const protectedNames = new Set([
-        'systemd', 'gnome-session-b', 'gnome-session-c', 'gnome-session-s',
-        'dbus-daemon', 'dbus-broker', 'dbus-broker-lau', 'gdm-wayland-ses',
-        'gdm-x-session', 'Xwayland', 'gnome-shell', 'pipewire', 'wireplumber',
-        'gnome-terminal-', 'ptyxis-agent', 'kgx', 'konsole', 'tmux: server',
-        'screen', 'sshd', 'sudo', 'su', 'login', 'bash', 'zsh', 'fish', 'sh',
-        'dash', 'flatpak-session', 'bwrap',
-        // Terminal emulators own every shell in their tabs. Names are /proc
-        // comm values, cut by the kernel to 15 characters.
-        'ptyxis', 'kitty', 'alacritty', 'foot', 'wezterm-gui', 'xterm',
-        'tilix', 'terminator', 'blackbox',
-      ])
 
-      let procDir = Gio.File.new_for_path('/proc')
-      let enumerator = procDir.enumerate_children(
-        'standard::name',
-        Gio.FileQueryInfoFlags.NONE,
-        null,
+      if (this._killEscalationId) GLib.source_remove(this._killEscalationId)
+      this._killEscalationId = terminateScopes(
+        targets.map((s) => s.unit),
+        () => (this._killEscalationId = 0),
       )
 
-      try {
-        let info
-        while ((info = enumerator.next_file(null)) !== null) {
-          let name = info.get_name()
-          if (!/^\d+$/.test(name))
-            continue
-
-          // A process can exit between the listing and this read; readStatus
-          // returns null then, so that pid is skipped instead of the scan.
-          const text = readStatus(name)
-          if (!text) continue
-
-          let stateMatch = text.match(/^State:\s+(\S)/m)
-          if (!stateMatch || stateMatch[1] !== 'Z')
-            continue
-
-          let ppidMatch = text.match(/^PPid:\s+(\d+)/m)
-          if (!ppidMatch) continue
-
-          let parentPid = parseInt(ppidMatch[1])
-          if (parentPid <= 1 || protectedPids.has(parentPid) || zombieParents.has(parentPid))
-            continue
-
-          const parentStatus = readStatus(parentPid)
-          const parentName = field(parentStatus, 'Name')
-          if (!parentName || protectedNames.has(parentName) ||
-              !selfUid || field(parentStatus, 'Uid') !== selfUid)
-            continue
-
-          zombieParents.set(parentPid, parentName)
-        }
-      } finally {
-        try {
-          enumerator.close(null)
-        } catch (_) { /* the scan result is what matters */ }
-      }
-
-      if (zombieParents.size > 0) {
-        // argv form: no shell parsing of the pid
-        zombieParents.forEach((name, pid) => {
-          GLib.spawn_async(
-            null,
-            ['kill', '-15', `${pid}`],
-            null,
-            GLib.SpawnFlags.SEARCH_PATH,
-            null,
-          )
-        })
-        Main.notify(
-          _(`Terminated ${zombieParents.size} zombie app parent(s)`),
-          [...zombieParents].map(([pid, name]) => `${name} (${pid})`).join(', '),
-        )
-      } else {
-        Main.notify(_('No zombie apps found'))
-      }
+      const freedMb = targets.reduce((sum, s) => sum + s.rssKb, 0) / 1024
+      Main.notify(
+        ngettext('Killed %d alone app', 'Killed %d alone apps', targets.length).format(targets.length),
+        _('%s (about %s MB freed)').format(
+          targets.map((s) => s.name).join(', '),
+          freedMb.toFixed(1),
+        ),
+      )
     } catch (e) {
-      Main.notify(_(`Error killing zombie apps: ${e.message}`))
+      logError(e, 'DTP appIcons:_terminateAloneProcesses')
+      Main.notify(_('Kill Alone Process failed'), e.message)
     }
   }
 }
