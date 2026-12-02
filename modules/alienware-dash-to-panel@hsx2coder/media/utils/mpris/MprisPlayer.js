@@ -16,6 +16,15 @@ export class MprisPlayer {
     this._manager = manager;
     this._cleanupProcessTimeout = null;
     this._nextCleanupTimeout = null;
+    // "<call>:<bus name>" keys already logged; a player that keeps failing
+    // on every reconnect would otherwise repeat the same journal line.
+    this._warnedKeys = new Set();
+  }
+
+  _warnOnce(key, message) {
+    if (this._warnedKeys.has(key)) return;
+    this._warnedKeys.add(key);
+    console.warn(message);
   }
 
   async addPlayer(name) {
@@ -148,7 +157,8 @@ export class MprisPlayer {
         "Get",
         new GLib.Variant("(ss)", [MprisConstants.MPRIS_IFACE, "Identity"]),
         null,
-        Gio.DBusCallFlags.NONE,
+        // NO_AUTO_START: a metadata read must not launch the player's service.
+        Gio.DBusCallFlags.NO_AUTO_START,
         MprisConstants.DBUS_TIMEOUT,
         null,
         (conn, result) => {
@@ -185,7 +195,7 @@ export class MprisPlayer {
         "Get",
         new GLib.Variant("(ss)", [MprisConstants.MPRIS_IFACE, "DesktopEntry"]),
         null,
-        Gio.DBusCallFlags.NONE,
+        Gio.DBusCallFlags.NO_AUTO_START,
         MprisConstants.DBUS_TIMEOUT,
         null,
         (conn, result) => {
@@ -201,15 +211,16 @@ export class MprisPlayer {
             if (typeof desktopEntry !== "string" || desktopEntry.length === 0) {
               // Property missing / player gone mid-call: return early so a NULL
               // value is never cached and later re-wrapped as a GObject.
-              if (!this._desktopEntryMissLogged) {
-                this._desktopEntryMissLogged = true;
-                console.warn('[dash-to-panel] _fetchDesktopEntry: no DesktopEntry value for ' + name);
-              }
+              this._warnOnce(`DesktopEntry-missing:${name}`,
+                '[dash-to-panel] _fetchDesktopEntry: no DesktopEntry value for ' + name);
               resolve();
               return;
             }
             this._manager._desktopEntries.set(name, desktopEntry);
-          } catch (e) {console.warn('[dash-to-panel] _fetchDesktopEntry: ' + ((e && e.message) ? e.message : e)) }
+          } catch (e) {
+            this._warnOnce(`DesktopEntry:${name}`,
+              '[dash-to-panel] _fetchDesktopEntry: ' + ((e && e.message) ? e.message : e));
+          }
           resolve();
         },
       );
@@ -324,6 +335,7 @@ export class MprisPlayer {
     this._manager._desktopEntries.delete(name);
     this._manager._instanceMetadata.delete(name);
     this._manager._errorCounts.delete(name);
+    this._manager._playerPositions.delete(name);
 
     if (!this._manager._operationsPaused) {
       this._manager._onPlayerRemoved?.(name);

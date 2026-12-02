@@ -256,6 +256,12 @@ class CancellableChild extends Gio.Cancellable {
         });
     }
 
+    // Only for operations that finished on their own: a cancelled child
+    // already disconnects in cancel().
+    disconnectFromParent() {
+        this._disconnectFromParent();
+    }
+
     _disconnectFromParent() {
         if (this._disconnectIdle) {
             GLib.source_remove(this._disconnectIdle);

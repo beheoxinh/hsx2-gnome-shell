@@ -141,27 +141,43 @@ export class NotificationsManager {
         this.patchAnimations();
         const messageTrayContainer = getMessageTrayContainer();
         this.positionSignalId = messageTrayContainer?.connect("child-added", () => {
-            const widgets = resolveNotificationWidgets(messageTrayContainer);
-            if (!widgets)
-                return;
-            const { sourceName, titleText, bodyText } = widgets;
-            const position = settingsManager.getPositionFor(sourceName, titleText, bodyText);
-            Main.messageTray.bannerAlignment =
-                NotificationsManager.HORIZONTAL_ALIGNMENT_MAP[position];
-            const verticalPosition = settingsManager.getVerticalPositionFor(sourceName, titleText, bodyText);
-            bannerBin?.set_y_align(NotificationsManager.VERTICAL_ALIGNMENT_MAP[verticalPosition]);
-            const shouldHideAppTitleRow = settingsManager.shouldHideAppTitleRowFor(sourceName, titleText, bodyText);
-            const margins = settingsManager.getMarginsFor(sourceName, titleText, bodyText);
-            if (margins) {
-                widgets.container.set_style(`margin-top: ${margins.top}px; margin-bottom: ${margins.bottom}px; margin-left: ${margins.left}px; margin-right: ${margins.right}px;`);
-            }
-            if (shouldHideAppTitleRow) {
-                GLib.idle_add(GLib.PRIORITY_DEFAULT_IDLE, () => {
-                    hideBannerAppTitleRow();
-                    return GLib.SOURCE_REMOVE;
-                });
+            // Runs inside the shell's banner code: a throw here would abort
+            // showing the notification itself.
+            try {
+                this.applyBannerRules(settingsManager, messageTrayContainer, bannerBin);
+            } catch (e) {
+                console.error(`[notifications] banner rules: ${e}`);
             }
         });
+    }
+    applyBannerRules(settingsManager, messageTrayContainer, bannerBin) {
+        const widgets = resolveNotificationWidgets(messageTrayContainer);
+        if (!widgets)
+            return;
+        const { sourceName, titleText, bodyText } = widgets;
+        const position = settingsManager.getPositionFor(sourceName, titleText, bodyText);
+        Main.messageTray.bannerAlignment =
+            NotificationsManager.HORIZONTAL_ALIGNMENT_MAP[position];
+        const verticalPosition = settingsManager.getVerticalPositionFor(sourceName, titleText, bodyText);
+        bannerBin?.set_y_align(NotificationsManager.VERTICAL_ALIGNMENT_MAP[verticalPosition]);
+        const shouldHideAppTitleRow = settingsManager.shouldHideAppTitleRowFor(sourceName, titleText, bodyText);
+        const margins = settingsManager.getMarginsFor(sourceName, titleText, bodyText);
+        if (margins) {
+            widgets.container.set_style(`margin-top: ${margins.top}px; margin-bottom: ${margins.bottom}px; margin-left: ${margins.left}px; margin-right: ${margins.right}px;`);
+        }
+        if (shouldHideAppTitleRow && !this.hideTitleIdleId) {
+            // Kept so dispose() can drop it: the callback reaches into
+            // banner actors that a disable may already have destroyed.
+            this.hideTitleIdleId = GLib.idle_add(GLib.PRIORITY_DEFAULT_IDLE, () => {
+                this.hideTitleIdleId = 0;
+                try {
+                    hideBannerAppTitleRow();
+                } catch (e) {
+                    console.error(`[notifications] hide title row: ${e}`);
+                }
+                return GLib.SOURCE_REMOVE;
+            });
+        }
     }
     enable() {
         this.messageTrayManager.enable();
@@ -181,6 +197,10 @@ export class NotificationsManager {
         if (typeof this.positionSignalId === "number") {
             getMessageTrayContainer()?.disconnect(this.positionSignalId);
             this.positionSignalId = undefined;
+        }
+        if (this.hideTitleIdleId) {
+            GLib.source_remove(this.hideTitleIdleId);
+            this.hideTitleIdleId = 0;
         }
         this.fullscreenAdapter.dispose();
         this.groupingAdapter.dispose();

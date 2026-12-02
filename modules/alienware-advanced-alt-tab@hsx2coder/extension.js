@@ -95,40 +95,61 @@ export default class AATWS extends Extension {
     }
 
     disable() {
+        // Each step is isolated: a throw in one must not skip the overlay-key
+        // restore, barrier removal or handler stop, which would leave Super
+        // remapped or pressure barriers alive after the extension is gone.
+        const step = (fn) => {
+            try {
+                fn();
+            } catch (e) {
+                logError(e, 'ALTTAB');
+            }
+        };
 
-        try {
-        if (this._wmFocusToActiveHandlerId)
-            global.display.disconnect(this._wmFocusToActiveHandlerId);
+        step(() => {
+            if (this._wmFocusToActiveHandlerId)
+                global.display.disconnect(this._wmFocusToActiveHandlerId);
+        });
 
-        Main.layoutManager.aatws?.destroy();
-        Main.layoutManager.aatws = null;
+        step(() => {
+            Main.layoutManager.aatws?.destroy();
+            Main.layoutManager.aatws = null;
+        });
 
-        if (this._overrides) {
-            this._overrides.removeOverride('WindowSwitcherPopup');
-            this._overrides.removeOverride('AppSwitcherPopup');
-        }
-        this._overrides = null;
+        step(() => {
+            // Reverse order of addOverride: 'AppSwitcherPopupInit' saved the
+            // already-patched _init, so it must be restored before the original.
+            if (this._overrides) {
+                this._overrides.removeOverride('WindowSwitcherPopup');
+                this._overrides.removeOverride('AppSwitcherPopupInit');
+                this._overrides.removeOverride('AppSwitcherPopup');
+            }
+            this._overrides = null;
+        });
 
-        this._restoreOverlayKeyHandler();
-        this._removePressureBarrier();
-        this._updateDashVisibility(true);
+        step(() => this._restoreOverlayKeyHandler());
+        step(() => this._removePressureBarrier());
+        step(() => this._updateDashVisibility(true));
 
-        WindowSwitcherPopup.cleanGlobal();
-        SwitcherList.cleanGlobal();
-        SwitcherItems.cleanGlobal();
-        WindowMenu.cleanGlobal();
+        step(() => {
+            WindowSwitcherPopup.cleanGlobal();
+            SwitcherList.cleanGlobal();
+            SwitcherItems.cleanGlobal();
+            WindowMenu.cleanGlobal();
+        });
 
-        this._opt.destroy();
-        this._opt = null;
-        this.Me = null;
+        step(() => {
+            this._opt.destroy();
+            this._opt = null;
+            this.Me = null;
+        });
 
         console.debug(`${this.metadata.name}: disabled`);
 
-        this._jpHandler?.stop();
-        this._jpHandler = null;
-            } catch (e) {
-            logError(e, 'ALTTAB');
-        }
+        step(() => {
+            this._jpHandler?.stop();
+            this._jpHandler = null;
+        });
     }
 
     _updateSettings(settings, key) {

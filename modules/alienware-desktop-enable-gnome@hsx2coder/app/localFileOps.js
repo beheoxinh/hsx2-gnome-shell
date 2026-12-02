@@ -35,7 +35,7 @@ async function calculateTotalSize(uriList, cancellable) {
         try {
             const info = await file.query_info_async_promise(
                 Gio.FILE_ATTRIBUTE_STANDARD_SIZE + ',' + Gio.FILE_ATTRIBUTE_STANDARD_TYPE,
-                Gio.FileQueryInfoFlags.NONE, GLib.PRIORITY_DEFAULT, cancellable);
+                Gio.FileQueryInfoFlags.NOFOLLOW_SYMLINKS, GLib.PRIORITY_DEFAULT, cancellable);
             if (info.get_file_type() === Gio.FileType.DIRECTORY) {
                 const dirSize = await _calculateDirSize(file, cancellable);
                 if (dirSize < 0)
@@ -134,13 +134,9 @@ async function moveItemsWithProgress(uriList, destDirUri, progressItem) {
 }
 
 async function _deleteSourceTree(sourceFile, cancellable) {
-    const info = await sourceFile.query_info_async_promise(
-        Gio.FILE_ATTRIBUTE_STANDARD_TYPE,
-        Gio.FileQueryInfoFlags.NONE, GLib.PRIORITY_DEFAULT, cancellable);
-    if (info.get_file_type() === Gio.FileType.DIRECTORY)
-        await FileUtils.recursivelyDeleteDir(sourceFile, true, cancellable);
-    else
-        await sourceFile.delete_async_promise(GLib.PRIORITY_DEFAULT, cancellable);
+    /* Uses the NOFOLLOW walker: FileUtils.recursivelyDeleteDir on a symlink-to-directory
+     * source would delete the link target's contents, which is data loss. */
+    await _deleteTreeRecursive(sourceFile, cancellable);
 }
 
 async function copyItemsWithProgress(uriList, destDirUri, progressItem) {
@@ -177,7 +173,7 @@ async function copyItemsWithProgress(uriList, destDirUri, progressItem) {
         try {
             const info = await sourceFile.query_info_async_promise(
                 Gio.FILE_ATTRIBUTE_STANDARD_TYPE,
-                Gio.FileQueryInfoFlags.NONE, GLib.PRIORITY_DEFAULT, cancellable);
+                Gio.FileQueryInfoFlags.NOFOLLOW_SYMLINKS, GLib.PRIORITY_DEFAULT, cancellable);
 
             let itemBytes;
             if (info.get_file_type() === Gio.FileType.DIRECTORY) {
@@ -213,45 +209,40 @@ async function copyItemsWithProgress(uriList, destDirUri, progressItem) {
 
 async function _copyFileWithProgress(source, dest, progressItem, cancellable,
     baseCompletedBytes, totalBytes) {
-    try {
-        await new Promise((resolve, reject) => {
-            source.copy_async(dest, DEFAULT_COPY_FLAGS, GLib.PRIORITY_DEFAULT,
-                cancellable,
-                (currentNumBytes, totalNumBytes) => {
-                    const completed = baseCompletedBytes + Math.max(currentNumBytes, 0);
-                    const total = Math.max(totalBytes, 1);
-                    progressItem.setProgress(completed, total);
-                },
-                (source_, result) => {
-                    try {
-                        source_.copy_finish(result);
-                        resolve();
-                    } catch (e) {
-                        reject(e);
-                    }
-                });
-        });
-    } catch (e) {
-        if (e.matches(Gio.IOErrorEnum, Gio.IOErrorEnum.CANCELLED)) {
-            return;
-        }
-        throw e;
-    }
+    /* NOFOLLOW_SYMLINKS: a symlink is recreated as a link. Following it would copy the target's
+     * content (or fail for a directory target), and a loop back into the tree would never end. */
+    /* A cancelled copy must reject with CANCELLED. Swallowing it reported success, so a move
+     * would then delete the source of a truncated copy. */
+    await new Promise((resolve, reject) => {
+        source.copy_async(dest, DEFAULT_COPY_FLAGS | Gio.FileCopyFlags.NOFOLLOW_SYMLINKS,
+            GLib.PRIORITY_DEFAULT,
+            cancellable,
+            (currentNumBytes, totalNumBytes) => {
+                const completed = baseCompletedBytes + Math.max(currentNumBytes, 0);
+                const total = Math.max(totalBytes, 1);
+                progressItem.setProgress(completed, total);
+            },
+            (source_, result) => {
+                try {
+                    source_.copy_finish(result);
+                    resolve();
+                } catch (e) {
+                    reject(e);
+                }
+            });
+    });
 }
 
 async function _copyDirRecursive(sourceDir, destDir, progressItem, cancellable,
     baseCompletedBytes, totalBytes) {
     if (cancellable.is_cancelled())
-        return 0;
+        throw new GLib.Error(Gio.IOErrorEnum, Gio.IOErrorEnum.CANCELLED, 'Operation cancelled');
 
     try {
         await destDir.make_directory_async_promise(GLib.PRIORITY_DEFAULT, cancellable);
     } catch (e) {
-        if (!e.matches(Gio.IOErrorEnum, Gio.IOErrorEnum.EXISTS)) {
-            if (e.matches(Gio.IOErrorEnum, Gio.IOErrorEnum.CANCELLED))
-                return 0;
+        if (!e.matches(Gio.IOErrorEnum, Gio.IOErrorEnum.EXISTS))
             throw e;
-        }
     }
 
     const children = await FileUtils.enumerateDir(sourceDir, cancellable);
@@ -259,7 +250,7 @@ async function _copyDirRecursive(sourceDir, destDir, progressItem, cancellable,
 
     for (const info of children) {
         if (cancellable.is_cancelled())
-            return dirBytes;
+            throw new GLib.Error(Gio.IOErrorEnum, Gio.IOErrorEnum.CANCELLED, 'Operation cancelled');
 
         const childName = info.get_name();
         const childSource = sourceDir.get_child(childName);
@@ -291,7 +282,7 @@ async function _getFileSize(file, cancellable) {
     try {
         const info = await file.query_info_async_promise(
             Gio.FILE_ATTRIBUTE_STANDARD_SIZE,
-            Gio.FileQueryInfoFlags.NONE, GLib.PRIORITY_DEFAULT, cancellable);
+            Gio.FileQueryInfoFlags.NOFOLLOW_SYMLINKS, GLib.PRIORITY_DEFAULT, cancellable);
         return Math.max(info.get_size(), 0);
     } catch (_e) {
         return 0;

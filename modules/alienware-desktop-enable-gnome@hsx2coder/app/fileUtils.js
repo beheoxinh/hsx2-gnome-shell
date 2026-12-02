@@ -32,8 +32,11 @@ const DEFAULT_QUERY_ATTRIBUTES = [
  */
 async function enumerateDir(dir, cancellable = null, priority = GLib.PRIORITY_DEFAULT,
     queryAttributes = DEFAULT_QUERY_ATTRIBUTES) {
+    // NOFOLLOW_SYMLINKS: a symlink to a directory must be reported as a link, not descended into.
+    // Otherwise deleting a folder would delete the link target's contents, and a `loop -> ..` link
+    // would make every walker recurse forever.
     const childrenEnumerator = await dir.enumerate_children_async_promise(queryAttributes,
-        Gio.FileQueryInfoFlags.NONE, priority, cancellable);
+        Gio.FileQueryInfoFlags.NOFOLLOW_SYMLINKS, priority, cancellable);
 
     try {
         const children = [];
@@ -89,7 +92,7 @@ async function deleteFile(file, info = null, cancellable = null,
     priority = GLib.PRIORITY_DEFAULT) {
     if (!info) {
         info = await file.query_info_async_promise(
-            Gio.FILE_ATTRIBUTE_STANDARD_TYPE, Gio.FileQueryInfoFlags.NONE,
+            Gio.FILE_ATTRIBUTE_STANDARD_TYPE, Gio.FileQueryInfoFlags.NOFOLLOW_SYMLINKS,
             priority, cancellable);
     }
 

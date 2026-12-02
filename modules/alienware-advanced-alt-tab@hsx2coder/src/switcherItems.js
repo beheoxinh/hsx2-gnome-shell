@@ -123,6 +123,7 @@ export const WindowIcon = GObject.registerClass({
         let tracker = Shell.WindowTracker.get_default();
         this.app = tracker.get_window_app(window);
 
+        // a window being closed may have no compositor actor yet/anymore
         let mutterWindow = this.window.get_compositor_private();
         let scaleFactor = St.ThemeContext.get_for_stage(global.stage).scale_factor;
         let switched = false;
@@ -134,10 +135,14 @@ export const WindowIcon = GObject.registerClass({
         if (!this._switcherParams.singleAppMode && this._opt.APP_ICON_SIZE > size) {
             size = this._opt.APP_ICON_SIZE;
             switched = true;
-            cloneSize = Math.floor((mutterWindow.width / mutterWindow.height) * this._switcherParams.winPrevSize);
+            if (mutterWindow)
+                cloneSize = Math.floor((mutterWindow.width / mutterWindow.height) * this._switcherParams.winPrevSize);
         }
 
-        let clone = _createWindowClone(mutterWindow, cloneSize * scaleFactor);
+        // an empty placeholder keeps the item layout, the app icon still shows
+        let clone = mutterWindow
+            ? _createWindowClone(mutterWindow, cloneSize * scaleFactor)
+            : new St.Widget();
         let icon;
 
         if (this.app && this._opt.APP_ICON_SIZE) {
@@ -415,8 +420,16 @@ export const AppIcon = GObject.registerClass({
         // if user activates an action that includes destroying the switcher from the app menu
         // when appIcon is destroyed, the fading app menu jumps to the top left corner of the monitor (lost parent / relative position).
         // hiding the menu immediately hides this visual glitch
+        // the menu lives in Main.uiGroup and is not a child of this icon, so it must be
+        // removed from its manager and destroyed here, otherwise it outlives every switcher
         this.connect('destroy', () => {
-            this._menu?.actor.hide();
+            const menu = this._menu;
+            if (!menu)
+                return;
+            menu.actor.hide();
+            this._menuManager.removeMenu(menu);
+            menu.destroy();
+            this._menu = null;
         });
     }
 

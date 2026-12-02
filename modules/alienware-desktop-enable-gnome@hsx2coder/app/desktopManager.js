@@ -1568,6 +1568,7 @@ var DesktopManager = class {
         this._forceDraw = false;
         this._lastDesktopUpdateRequest = GLib.get_monotonic_time();
         let fileList = [];
+        let readFailures = 0;
         /* eslint-disable no-await-in-loop */
         while (true) {
             this._desktopFilesChanged = false;
@@ -1580,12 +1581,24 @@ var DesktopManager = class {
                 return;
             }
             if (fileList !== null) {
+                readFailures = 0;
                 if (!this._desktopFilesChanged) {
                     break;
                 }
                 if (this._forceDraw) {
                     this._drawDesktop(fileList);
                     this._lastDesktopUpdateRequest = GLib.get_monotonic_time();
+                }
+            } else if (!this._desktopFilesChanged) {
+                /* The read failed without the folder changing. Retrying forever keeps
+                 * _readingDesktopFiles set and polls every 500 ms; give up instead, and
+                 * the next change event on the desktop folder starts a new read. The
+                 * current icons are left on screen. */
+                readFailures++;
+                if (readFailures >= 5) {
+                    this._readingDesktopFiles = false;
+                    this._forceDraw = false;
+                    return;
                 }
             }
             await DesktopIconsUtil.waitDelayMs(500);
@@ -2030,16 +2043,16 @@ var DesktopManager = class {
         const itemUris = [];
         /* trash:/// is the GVFS trash backend: one listing across every
          * mount; child delete is the real "remove from trash" operation. */
-        const trashRoot = Gio.File.new_for_uri('trash:///');
+        let trashDir = Gio.File.new_for_uri('trash:///');
         let enumerator = null;
         try {
-            enumerator = trashRoot.enumerate_children(
+            enumerator = trashDir.enumerate_children(
                 Gio.FILE_ATTRIBUTE_STANDARD_NAME, Gio.FileQueryInfoFlags.NONE, null);
         } catch (e) {
             /* fallback: user trash dir only */
-            const userTrash = Gio.File.new_for_path(`${GLib.get_user_data_dir()}/Trash/files`);
+            trashDir = Gio.File.new_for_path(`${GLib.get_user_data_dir()}/Trash/files`);
             try {
-                enumerator = userTrash.enumerate_children(
+                enumerator = trashDir.enumerate_children(
                     Gio.FILE_ATTRIBUTE_STANDARD_NAME, Gio.FileQueryInfoFlags.NONE, null);
             } catch (e2) {
                 enumerator = null;
@@ -2048,9 +2061,12 @@ var DesktopManager = class {
         if (enumerator) {
             let child;
             while ((child = enumerator.next_file(null))) {
+                /* FileInfo has no get_uri(); the URI must be built from the parent File. */
                 try {
-                    itemUris.push(child.get_uri());
-                } catch (e) {}
+                    itemUris.push(trashDir.get_child(child.get_name()).get_uri());
+                } catch (e) {
+                    print(`Cannot build a URI for trash entry: ${e.message}`);
+                }
             }
             enumerator.close(null);
         }

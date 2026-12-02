@@ -196,7 +196,7 @@ class AppIndicatorProxy extends DBusProxy {
                     });
                 } catch (e) {
                     const isRemoteDbError = (e instanceof Gio.DBusError) ||
-                        (e instanceof Gio.IOErrorEnum && e.matches(Gio.IOErrorEnum, Gio.IOErrorEnum.DBUS_ERROR)) ||
+                        (e instanceof Gio.IOErrorEnum && e?.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.DBUS_ERROR)) ||
                         Gio.DBusError.is_remote_error(e);
                     // Peers legitimately drop properties (a StatusNotifier item
                     // may never export an optional one, or may lose it while
@@ -215,7 +215,7 @@ class AppIndicatorProxy extends DBusProxy {
 
     _onSignal(sender, signal, ...args) {
         this._onSignalAsync(sender, signal, ...args).catch(e => {
-            if (!e.matches(Gio.IOErrorEnum, Gio.IOErrorEnum.CANCELLED))
+            if (!e?.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.CANCELLED))
                 logError(e, `Error while processing signal '${signal}'`);
         });
     }
@@ -239,7 +239,7 @@ class AppIndicatorProxy extends DBusProxy {
             try {
                 await this._queuePropertyUpdate(property, value);
             } catch (e) {
-                if (!e.matches(Gio.IOErrorEnum, Gio.IOErrorEnum.CANCELLED))
+                if (!e?.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.CANCELLED))
                     throw e;
             }
 
@@ -262,7 +262,7 @@ class AppIndicatorProxy extends DBusProxy {
             this._accumulatedProperties.clear();
             await Promise.all(refreshPropertiesPromises);
         } catch (e) {
-            if (!e.matches(Gio.IOErrorEnum, Gio.IOErrorEnum.CANCELLED))
+            if (!e?.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.CANCELLED))
                 throw e;
         } finally {
             delete this._signalsAccumulator;
@@ -294,7 +294,7 @@ class AppIndicatorProxy extends DBusProxy {
                         cancellable,
                     })));
         } catch (e) {
-            if (!e.matches(Gio.IOErrorEnum, Gio.IOErrorEnum.CANCELLED)) {
+            if (!e?.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.CANCELLED)) {
                 // the property may not even exist, silently ignore it
                 Util.Logger.debug(`While refreshing all properties: ${e}`);
 
@@ -304,6 +304,11 @@ class AppIndicatorProxy extends DBusProxy {
                 this._cancellables.delete(cancellableName);
                 throw e;
             }
+        } finally {
+            // The entry is removed from _cancellables on success, so nothing
+            // else will cancel it; without this its parent handler lives on
+            // the proxy's cancellable for every refresh.
+            cancellable.disconnectFromParent();
         }
     }
 
@@ -325,7 +330,7 @@ class AppIndicatorProxy extends DBusProxy {
             await this._queuePropertyUpdate(propertyName, valueVariant,
                 Object.assign(params, {cancellable}));
         } catch (e) {
-            if (!e.matches(Gio.IOErrorEnum, Gio.IOErrorEnum.CANCELLED)) {
+            if (!e?.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.CANCELLED)) {
                 // the property may not even exist, silently ignore it
                 Util.Logger.debug(`Error when calling 'Get(${propertyName})' ` +
                     `in ${this.gName}, ${this.gObjectPath}, ` +
@@ -337,6 +342,8 @@ class AppIndicatorProxy extends DBusProxy {
                 delete this._changedProperties[propertyName];
                 throw e;
             }
+        } finally {
+            cancellable.disconnectFromParent();
         }
     }
 
@@ -449,9 +456,10 @@ export class AppIndicator extends Signals.EventEmitter {
             this._checkIfReady();
             await this._checkNeededProperties();
         } catch (e) {
-            if (!e.matches(Gio.IOErrorEnum, Gio.IOErrorEnum.CANCELLED)) {
+            if (!e?.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.CANCELLED)) {
                 logError(e, `While initalizing proxy for ${this._uniqueId}`);
                 this.destroy();
+                return;
             }
         }
 
@@ -468,7 +476,7 @@ export class AppIndicator extends Signals.EventEmitter {
             this._hasAyatanaSecondaryActivate =
                 !!interfaceInfo.lookup_method('XAyatanaSecondaryActivate');
         } catch (e) {
-            if (!e.matches(Gio.IOErrorEnum, Gio.IOErrorEnum.CANCELLED)) {
+            if (!e?.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.CANCELLED)) {
                 Util.Logger.debug(
                     `${this.uniqueId}, check for Activation support: ${e.message}`);
             }
@@ -478,7 +486,7 @@ export class AppIndicator extends Signals.EventEmitter {
             this._commandLine = await DBusUtils.getProcessName(this.busName,
                 cancellable, GLib.PRIORITY_LOW);
         } catch (e) {
-            if (!e.matches(Gio.IOErrorEnum, Gio.IOErrorEnum.CANCELLED)) {
+            if (!e?.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.CANCELLED)) {
                 Util.Logger.debug(
                     `${this.uniqueId}, failed getting command line: ${e.message}`);
             }
@@ -524,7 +532,7 @@ export class AppIndicator extends Signals.EventEmitter {
                 await Promise.all(AppIndicator.NEEDED_PROPERTIES.map(p =>
                     this._proxy.refreshProperty(p)));
             } catch (e) {
-                if (e.matches(Gio.IOErrorEnum, Gio.IOErrorEnum.CANCELLED))
+                if (e?.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.CANCELLED))
                     throw e;
 
                 if (checks < MAX_RETRIES - 1)
@@ -547,7 +555,7 @@ export class AppIndicator extends Signals.EventEmitter {
             try {
                 await this._checkNeededProperties();
             } catch (e) {
-                if (!e.matches(Gio.IOErrorEnum, Gio.IOErrorEnum.CANCELLED)) {
+                if (!e?.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.CANCELLED)) {
                     Util.Logger.warn(`${this.uniqueId}, Impossible to get basic properties: ${e}`);
                     this.checkAlive();
                 }
@@ -659,18 +667,18 @@ export class AppIndicator extends Signals.EventEmitter {
             // such as snaps that's not accessible, so let's just use our own
             await this._proxy.getProperty('Status', cancellable);
         } catch (e) {
-            if (e.matches(Gio.DBusError, Gio.DBusError.NAME_HAS_NO_OWNER) ||
-                e.matches(Gio.DBusError, Gio.DBusError.SERVICE_UNKNOWN) ||
-                e.matches(Gio.DBusError, Gio.DBusError.UNKNOWN_OBJECT) ||
-                e.matches(Gio.DBusError, Gio.DBusError.UNKNOWN_INTERFACE) ||
-                e.matches(Gio.DBusError, Gio.DBusError.UNKNOWN_METHOD) ||
-                e.matches(Gio.DBusError, Gio.DBusError.UNKNOWN_PROPERTY)) {
+            if (e?.matches?.(Gio.DBusError, Gio.DBusError.NAME_HAS_NO_OWNER) ||
+                e?.matches?.(Gio.DBusError, Gio.DBusError.SERVICE_UNKNOWN) ||
+                e?.matches?.(Gio.DBusError, Gio.DBusError.UNKNOWN_OBJECT) ||
+                e?.matches?.(Gio.DBusError, Gio.DBusError.UNKNOWN_INTERFACE) ||
+                e?.matches?.(Gio.DBusError, Gio.DBusError.UNKNOWN_METHOD) ||
+                e?.matches?.(Gio.DBusError, Gio.DBusError.UNKNOWN_PROPERTY)) {
                 Util.Logger.warn(`${this.uniqueId}: not on bus anymore, removing it`);
                 this.destroy();
                 return;
             }
 
-            if (!e.matches(Gio.IOErrorEnum, Gio.IOErrorEnum.CANCELLED))
+            if (!e?.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.CANCELLED))
                 logError(e);
         } finally {
             delete this._checkAliveTimeout;
@@ -738,6 +746,13 @@ export class AppIndicator extends Signals.EventEmitter {
     }
 
     destroy() {
+        // Reached from several paths (failed setup, checkAlive, the owner),
+        // and the second call would hit the proxy and cancellable deleted by
+        // the first one.
+        if (this._destroyed)
+            return;
+        this._destroyed = true;
+
         this.emit('destroy');
 
         this.disconnectAll();
@@ -762,7 +777,7 @@ export class AppIndicator extends Signals.EventEmitter {
             this._proxy.refreshProperty(propertyName, {
                 skipEqualityCheck: true,
             }).catch(e => {
-                if (!e.matches(Gio.IOErrorEnum, Gio.IOErrorEnum.CANCELLED))
+                if (!e?.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.CANCELLED))
                     logError(e);
             });
         }
@@ -796,7 +811,7 @@ export class AppIndicator extends Signals.EventEmitter {
         } catch (e) {
             launchContext.launch_failed(activationToken);
 
-            if (e.matches(Gio.DBusError, Gio.DBusError.UNKNOWN_METHOD))
+            if (e?.matches?.(Gio.DBusError, Gio.DBusError.UNKNOWN_METHOD))
                 this._hasProvideXdgActivationToken = false;
             else
                 Util.Logger.warn(`${this.id}, failed to provide activation token: ${e.message}`);
@@ -815,13 +830,13 @@ export class AppIndicator extends Signals.EventEmitter {
             await this._proxy.ActivateAsync(x, y, cancellable);
             this.supportsActivation = true;
         } catch (e) {
-            if (e.matches(Gio.DBusError, Gio.DBusError.UNKNOWN_METHOD)) {
+            if (e?.matches?.(Gio.DBusError, Gio.DBusError.UNKNOWN_METHOD)) {
                 this.supportsActivation = false;
                 Util.Logger.warn(`${this.id}, does not support activation: ${e.message}`);
                 return;
             }
 
-            if (!e.matches(Gio.IOErrorEnum, Gio.IOErrorEnum.CANCELLED))
+            if (!e?.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.CANCELLED))
                 Util.Logger.critical(`${this.id}, failed to activate: ${e.message}`);
         }
     }
@@ -837,7 +852,7 @@ export class AppIndicator extends Signals.EventEmitter {
                     await this._proxy.XAyatanaSecondaryActivateAsync(timestamp, cancellable);
                     this._hasAyatanaSecondaryActivate = true;
                 } catch (e) {
-                    if (e.matches(Gio.DBusError, Gio.DBusError.UNKNOWN_METHOD))
+                    if (e?.matches?.(Gio.DBusError, Gio.DBusError.UNKNOWN_METHOD))
                         this._hasAyatanaSecondaryActivate = false;
                     else
                         throw e;
@@ -847,7 +862,7 @@ export class AppIndicator extends Signals.EventEmitter {
             if (!this._hasAyatanaSecondaryActivate)
                 await this._proxy.SecondaryActivateAsync(x, y, cancellable);
         } catch (e) {
-            if (!e.matches(Gio.IOErrorEnum, Gio.IOErrorEnum.CANCELLED))
+            if (!e?.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.CANCELLED))
                 Util.Logger.critical(`${this.id}, failed to secondary activate: ${e.message}`);
         }
     }
@@ -988,6 +1003,7 @@ class AppIndicatorsIconActor extends St.Icon {
         this._updateWhenFullyReady();
 
         this.connect('destroy', () => {
+            this._destroyed = true;
             this._iconCache.destroy();
             this._cancellable.cancel();
             this._cancellable = null;
@@ -1034,7 +1050,7 @@ class AppIndicatorsIconActor extends St.Icon {
             this._updateCustomIcons();
             this._invalidateIcon();
         } catch (e) {
-            if (!e.matches(Gio.IOErrorEnum, Gio.IOErrorEnum.CANCELLED))
+            if (!e?.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.CANCELLED))
                 logError(e);
         } finally {
             delete this._waitingReady;
@@ -1069,7 +1085,7 @@ class AppIndicatorsIconActor extends St.Icon {
         try {
             this._ensureNoIconIsLoading(iconType, loadingId);
         } catch (e) {
-            if (!e.matches(Gio.IOErrorEnum, Gio.IOErrorEnum.EXISTS))
+            if (!e?.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.EXISTS))
                 throw e;
             this._cancelLoadingByType(iconType);
         }
@@ -1157,7 +1173,7 @@ class AppIndicatorsIconActor extends St.Icon {
                     cancellable);
                 await this._createIconIdle;
             } catch (e) {
-                if (!e.matches(Gio.IOErrorEnum, Gio.IOErrorEnum.CANCELLED))
+                if (!e?.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.CANCELLED))
                     logError(e);
                 throw e;
             } finally {
@@ -1212,7 +1228,7 @@ class AppIndicatorsIconActor extends St.Icon {
                 return new StTextureCacheSkippingFileIcon({file});
             }
         } catch (e) {
-            if (!e.matches(Gio.IOErrorEnum, Gio.IOErrorEnum.CANCELLED)) {
+            if (!e?.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.CANCELLED)) {
                 Util.Logger.warn(
                     `${this.debugId}, Impossible to read image info from ` +
                     `path '${file ? file.get_path() : null}' or name '${name}': ${e}`);
@@ -1253,7 +1269,7 @@ class AppIndicatorsIconActor extends St.Icon {
             if (!waitPromise.resolved())
                 setCustomImageActor(customImage);
         } catch (e) {
-            if (!e.matches(Gio.IOErrorEnum, Gio.IOErrorEnum.CANCELLED))
+            if (!e?.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.CANCELLED))
                 throw e;
         } finally {
             racingPromises.forEach(p => p.cancel());
@@ -1385,7 +1401,7 @@ class AppIndicatorsIconActor extends St.Icon {
                 inputStream, -1, iconSize * iconScaling, true, cancellable);
         } catch (e) {
             // the image data was probably bogus. We don't really know why, but it _does_ happen.
-            if (!e.matches(Gio.IOErrorEnum, Gio.IOErrorEnum.CANCELLED))
+            if (!e?.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.CANCELLED))
                 Util.Logger.warn(`${this.debugId}, Impossible to create image from data: ${e}`);
             throw e;
         } finally {
@@ -1466,8 +1482,8 @@ class AppIndicatorsIconActor extends St.Icon {
         try {
             gicon = await this._createIcon(name, pixmap, theme, iconType, iconSize);
         } catch (e) {
-            if (e.matches(Gio.IOErrorEnum, Gio.IOErrorEnum.CANCELLED) ||
-                e.matches(Gio.IOErrorEnum, Gio.IOErrorEnum.PENDING))
+            if (e?.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.CANCELLED) ||
+                e?.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.PENDING))
                 return null;
 
             if (iconType === SNIconType.OVERLAY) {
@@ -1535,8 +1551,8 @@ class AppIndicatorsIconActor extends St.Icon {
         try {
             await this._updateIconByType(iconType, this._iconSize);
         } catch (e) {
-            if (!e.matches(Gio.IOErrorEnum, Gio.IOErrorEnum.CANCELLED) &&
-                !e.matches(Gio.IOErrorEnum, Gio.IOErrorEnum.PENDING))
+            if (!e?.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.CANCELLED) &&
+                !e?.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.PENDING))
                 logError(e, `${this.debugId}: Updating icon type ${iconType} failed`);
         }
     }
@@ -1558,8 +1574,8 @@ class AppIndicatorsIconActor extends St.Icon {
         try {
             await this._updateIconByType(SNIconType.OVERLAY, iconSize);
         } catch (e) {
-            if (!e.matches(Gio.IOErrorEnum, Gio.IOErrorEnum.CANCELLED) &&
-                !e.matches(Gio.IOErrorEnum, Gio.IOErrorEnum.PENDING))
+            if (!e?.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.CANCELLED) &&
+                !e?.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.PENDING))
                 logError(e, `${this.debugId}: Updating overlay icon failed`);
         }
     }
@@ -1571,9 +1587,11 @@ class AppIndicatorsIconActor extends St.Icon {
         try {
             this._waitingInvalidation = true;
             await this._waitForFullyReady();
+            if (this._destroyed)
+                return;
             this._invalidateIcon();
         } catch (e) {
-            if (!e.matches(Gio.IOErrorEnum, Gio.IOErrorEnum.CANCELLED))
+            if (!e?.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.CANCELLED))
                 logError(e);
         } finally {
             delete this._waitingInvalidation;
@@ -1582,6 +1600,10 @@ class AppIndicatorsIconActor extends St.Icon {
 
     // called when the icon theme changes
     _invalidateIcon() {
+        // destroy() nulls _cancellable and _loadingIcons; a theme or setting
+        // signal can still arrive after that.
+        if (this._destroyed)
+            return;
         this._iconCache.clear();
         this._cancellable.cancel();
         this._cancellable = new Gio.Cancellable();
@@ -1593,6 +1615,9 @@ class AppIndicatorsIconActor extends St.Icon {
     }
 
     _updateIconSize() {
+        if (this._destroyed)
+            return;
+
         const settings = SettingsManager.getDefaultGSettings();
         const sizeValue = settings.get_int('icon-size');
 

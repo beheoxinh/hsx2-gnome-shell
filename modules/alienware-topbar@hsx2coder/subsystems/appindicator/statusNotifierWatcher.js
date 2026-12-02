@@ -164,45 +164,57 @@ export class StatusNotifierWatcher {
         const subProcess = Gio.Subprocess.new(['gjs', '-m', busAnalyzer],
             Gio.SubprocessFlags.STDOUT_PIPE | Gio.SubprocessFlags.STDERR_PIPE);
 
-        const stdOut = subProcess.get_stdout_pipe();
-        const dataInputStream = new Gio.DataInputStream({base_stream: stdOut});
-        const textDecoder = new TextDecoder();
+        // A cancelled read leaves the child running and unreaped, so kill and
+        // reap it on every exit path. Only killed when it was not already
+        // waited for, to avoid signalling a reaped pid.
+        let reaped = false;
+        try {
+            const stdOut = subProcess.get_stdout_pipe();
+            const dataInputStream = new Gio.DataInputStream({base_stream: stdOut});
+            const textDecoder = new TextDecoder();
 
-        while (true) {
-            // eslint-disable-next-line no-await-in-loop
-            const [line] = await dataInputStream.read_line_async(GLib.PRIORITY_DEFAULT,
-                cancellable);
-            if (!line)
-                break;
+            while (true) {
+                // eslint-disable-next-line no-await-in-loop
+                const [line] = await dataInputStream.read_line_async(GLib.PRIORITY_DEFAULT,
+                    cancellable);
+                if (!line)
+                    break;
 
-            try {
-                const {services, name, path} = JSON.parse(textDecoder.decode(line));
-                const ids = [null, ...services].map(s => Util.indicatorId(s, name, path));
+                try {
+                    const {services, name, path} = JSON.parse(textDecoder.decode(line));
+                    const ids = [null, ...services].map(s => Util.indicatorId(s, name, path));
 
-                if (!this._items || ids.every(id => !this._items.has(id))) {
-                    const service = services.find(s =>
-                        s && s.startsWith('org.kde.StatusNotifierItem')) || services[0];
-                    const id = Util.indicatorId(
-                        path === DEFAULT_ITEM_OBJECT_PATH ? service : null,
-                        name, path);
-                    Util.Logger.warn(`Using Brute-force mode for StatusNotifierItem ${id}`);
-                    // eslint-disable-next-line no-await-in-loop
-                    await this._registerItem(service, name, path);
+                    if (!this._items || ids.every(id => !this._items.has(id))) {
+                        const service = services.find(s =>
+                            s && s.startsWith('org.kde.StatusNotifierItem')) || services[0];
+                        const id = Util.indicatorId(
+                            path === DEFAULT_ITEM_OBJECT_PATH ? service : null,
+                            name, path);
+                        Util.Logger.warn(`Using Brute-force mode for StatusNotifierItem ${id}`);
+                        // eslint-disable-next-line no-await-in-loop
+                        await this._registerItem(service, name, path);
+                    }
+                } catch (e) {
+                    logError(e);
                 }
-            } catch (e) {
-                logError(e);
             }
-        }
 
-        const [, stdErr] = await subProcess.communicate_async(null, cancellable);
-        await subProcess.wait_async(cancellable);
+            const [, stdErr] = await subProcess.communicate_async(null, cancellable);
+            await subProcess.wait_async(cancellable);
+            reaped = true;
 
-        if (subProcess.get_exit_status() !== 0) {
-            const errorLines = textDecoder.decode(stdErr.toArray()).split('\n');
-            const error = new GLib.Error(Gio.IOErrorEnum, Gio.IOErrorEnum.FAILED,
-                errorLines[0]);
-            error.stack = `${errorLines.slice(3).join('\n')}${error.stack}`;
-            throw error;
+            if (subProcess.get_exit_status() !== 0) {
+                const errorLines = textDecoder.decode(stdErr.toArray()).split('\n');
+                const error = new GLib.Error(Gio.IOErrorEnum, Gio.IOErrorEnum.FAILED,
+                    errorLines[0]);
+                error.stack = `${errorLines.slice(3).join('\n')}${error.stack}`;
+                throw error;
+            }
+        } finally {
+            if (!reaped) {
+                subProcess.force_exit();
+                await subProcess.wait_async(null, null);
+            }
         }
     }
 

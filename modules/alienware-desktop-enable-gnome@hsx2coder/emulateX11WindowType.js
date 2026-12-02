@@ -352,6 +352,7 @@ export class EmulateX11WindowType {
             GLib.source_remove(this._activate_window_ID);
             this._activate_window_ID = null;
         }
+        this._pendingCheckWorkspace = false;
         for (let window of this._windowList) {
             this._clearWindow(window);
         }
@@ -391,6 +392,11 @@ export class EmulateX11WindowType {
         if (window.get_meta_window) { // it is a MetaWindowActor
             window = window.get_meta_window();
         }
+        // 'map' can fire again for the same window (hidden and shown); a
+        // second ManageWindow would leave the first one's handlers connected.
+        if (!window || window.customJS_ding) {
+            return;
+        }
         window.customJS_ding = new ManageWindow(window, this._waylandClient, this, () => {
             this._refreshWindows(true);
         });
@@ -410,14 +416,23 @@ export class EmulateX11WindowType {
     }
 
     _clearWindow(window) {
+        if (!window.customJS_ding) {
+            return;
+        }
         window.disconnect(window.customJS_ding.unmanagedID);
         window.customJS_ding.disconnect();
         window.customJS_ding = null;
     }
 
     _refreshWindows(checkWorkspace) {
+        // Requests are coalesced into one idle; remember whether any of them
+        // asked for the workspace check, or a 'destroy' arriving while a
+        // 'map' refresh is pending would be dropped.
+        this._pendingCheckWorkspace = this._pendingCheckWorkspace || checkWorkspace;
         if (!this._activate_window_ID) {
             this._activate_window_ID = GLib.idle_add(GLib.PRIORITY_LOW, () => {
+                const checkWorkspace = this._pendingCheckWorkspace;
+                this._pendingCheckWorkspace = false;
                 if (this._enableRefresh) {
                     for (let window of this._windowList) {
                         if (!window.customJS_ding) continue;

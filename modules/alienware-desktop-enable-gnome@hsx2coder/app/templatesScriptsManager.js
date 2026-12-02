@@ -36,6 +36,7 @@ var TemplatesScriptsManager = class extends SignalManager.SignalManager {
         // It can happen if the Templates folder points to the wrong folder,
         // or if there is a loop due to a symlink to an already added folder.
         this._maxNumberOfTemplates = 100;
+        this._maxReadFailures = 5;
         this._activatedCB = activatedCB;
         this._entries = [];
         this._entriesEnumerateCancellable = null;
@@ -81,6 +82,7 @@ var TemplatesScriptsManager = class extends SignalManager.SignalManager {
         let entriesList = null;
 
         this._processedEntries = 0;
+        let failures = 0;
         do {
             this._entriesDirSignals.disconnectAllSignals();
             this._entriesFolderChanged = false;
@@ -89,9 +91,22 @@ var TemplatesScriptsManager = class extends SignalManager.SignalManager {
                 break;
             }
             entriesList = await this._processDirectory(this._entriesDir);
+            if ((entriesList === null) && !this._entriesFolderChanged) {
+                // A failing root retried without delay would spin the main loop; after a few
+                // attempts give up and let the next change event on the root monitor retry.
+                failures++;
+                if (failures >= this._maxReadFailures) {
+                    break;
+                }
+                await DesktopIconsUtil.waitDelayMs(500 * failures);
+            }
         } while ((entriesList === null) || this._entriesFolderChanged);
 
-        this._entries = entriesList;
+        // After giving up the list is null: keep the last good menu rather
+        // than handing null to _createTemplatesScriptsSubMenu().
+        if (entriesList !== null) {
+            this._entries = entriesList;
+        }
         this._readingEntries = false;
     }
 
@@ -100,18 +115,22 @@ var TemplatesScriptsManager = class extends SignalManager.SignalManager {
         if (this._processedEntries >= this._maxNumberOfTemplates) {
             return [];
         }
-        if (directory !== this._entriesDir) {
+        const isRoot = (directory === this._entriesDir);
+        if (!isRoot) {
             let monitorDir = directory.monitor_directory(Gio.FileMonitorFlags.WATCH_MOVES, null);
             monitorDir.set_rate_limit(1000);
+            // The monitor must be cancelled too, otherwise every rescan leaks one FileMonitor.
             this._entriesDirSignals.connectSignal(monitorDir, 'changed', (obj, file, otherFile, eventType) => {
                 this._updateEntries();
-            });
+            }, {destroyCb: () => monitorDir.cancel()});
         }
 
         try {
             var files = await this._readDirectory(directory);
         } catch (e) {
-            return null;
+            // An unreadable subdirectory only hides its own entries. Failing the whole scan for it
+            // would make the root retry forever on a folder that will never become readable.
+            return isRoot ? null : [];
         }
 
         if (files === null) {

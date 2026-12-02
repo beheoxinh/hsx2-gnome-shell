@@ -1054,6 +1054,15 @@ export const TaskbarAppIcon = GObject.registerClass(
       sizeProp,
       duration,
     ) {
+      if (newOtherOpacity == 0) otherDots.opacity = newOtherOpacity
+
+      if (!Number.isFinite(newSize) || newSize < 0) newSize = 0
+
+      // already at the target: restarting the tween on every focus change only
+      // re-runs the same easing
+      if (dots[sizeProp] === newSize && otherDots.opacity === newOtherOpacity)
+        return
+
       Utils.stopAnimations(dots)
 
       let tweenOpts = {
@@ -1064,9 +1073,6 @@ export const TaskbarAppIcon = GObject.registerClass(
         },
       }
 
-      if (newOtherOpacity == 0) otherDots.opacity = newOtherOpacity
-
-      if (!Number.isFinite(newSize) || newSize < 0) newSize = 0
       tweenOpts[sizeProp] = newSize
 
       Utils.animate(dots, tweenOpts)
@@ -2330,6 +2336,14 @@ export const ShowAppsIconWrapper = class extends EventEmitter {
     SETTINGS.disconnect(this._changedAppIconSidePaddingId)
     SETTINGS.disconnect(this._changedAppIconPaddingId)
 
+    // destroying the menu also drops its 'hiding' handler on Main.overview
+    // (see createMenu); otherwise that handler would call close() on a dead menu
+    if (this._menu) {
+      this._menuManager.removeMenu(this._menu)
+      this._menu.destroy()
+      this._menu = null
+    }
+
     this.realShowAppsIcon.destroy()
   }
 }
@@ -2485,6 +2499,12 @@ export const MyShowAppsIconMenu = class extends PopupMenu.PopupMenu {
     try {
       let zombieParents = new Set()
 
+      // gnome-shell is often the parent of unreaped children; signalling it would end the session.
+      // If our own pid cannot be read, refuse to signal anything.
+      const selfPid = parseInt(GLib.file_read_link('/proc/self', null))
+      if (!Number.isInteger(selfPid) || selfPid <= 1)
+        throw new Error('cannot determine own pid')
+
       let procDir = Gio.File.new_for_path('/proc')
       let enumerator = procDir.enumerate_children(
         'standard::name',
@@ -2514,15 +2534,22 @@ export const MyShowAppsIconMenu = class extends PopupMenu.PopupMenu {
         if (!ppidMatch) continue
 
         let parentPid = parseInt(ppidMatch[1])
-        if (parentPid <= 1)
+        if (parentPid <= 1 || parentPid === selfPid)
           continue
 
         zombieParents.add(parentPid)
       }
 
       if (zombieParents.size > 0) {
+        // argv form: no shell parsing of the pid
         zombieParents.forEach(pid => {
-          GLib.spawn_command_line_async(`kill -15 ${pid}`)
+          GLib.spawn_async(
+            null,
+            ['kill', '-15', `${pid}`],
+            null,
+            GLib.SpawnFlags.SEARCH_PATH,
+            null,
+          )
         })
         Main.notify(_(`Terminated ${zombieParents.size} zombie app parent(s)`))
       } else {

@@ -5,6 +5,13 @@ import { MprisUtils } from "./MprisUtils.js";
 import { MprisConstants } from "./MprisConstants.js";
 import { isNonPlayerBus, shortAppName } from "./MprisNames.js";
 
+// Only a vanished bus name ends position polling for a player; timeouts and
+// busy players are transient and must not stop the tick until the menu reopens.
+function _isBusNameGone(e) {
+  const msg = (e && e.message) ? e.message : String(e);
+  return msg.includes("ServiceUnknown") || msg.includes("NameHasNoOwner");
+}
+
 export class MprisManager {
   constructor() {
     this._bus = null;
@@ -191,7 +198,7 @@ export class MprisManager {
           if (Math.abs(position - expected) > 1500000)
             this._onPlayerChanged?.(name);
         } catch (e) {
-          this.stopPositionPolling(name);
+          if (_isBusNameGone(e)) this.stopPositionPolling(name);
         }
       },
     );
@@ -538,6 +545,9 @@ export class MprisManager {
     this._errorCounts.clear();
     this._pendingProxies.clear();
     this._playerPositions.clear();
+    this._positionStamps.clear();
+    this._positionQueryAt.clear();
+    this._localArtCache.clear();
     this._proxyCleanupQueue = [];
     this._settings = null;
     this._bus = null;

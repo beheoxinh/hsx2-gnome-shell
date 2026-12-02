@@ -31,9 +31,11 @@ var ThumbnailLoader = class {
     constructor(desktopManager, codePath) {
         this._timeoutValue = 5000;
         this._codePath = codePath;
-        this._thumbList = [];
+        // Keyed by URI: asking again for a file that is already queued or in flight
+        // joins that job instead of generating the same thumbnail twice.
+        this._queue = new Map();
+        this._currentJob = null;
         this._thumbnailScriptWatch = null;
-        this._running = false;
         if (!GnomeDesktop) {
                 desktopManager.dbusManager.doNotify(_('GnomeDesktop-3.0 GIR file not found'),
                                                     _('GnomeDesktop-3.0.gir file is missing. Please, install the required package in your system.'));
@@ -51,122 +53,189 @@ var ThumbnailLoader = class {
     }
 
     _generateThumbnail(file, callback) {
-        this._thumbList.push([file, callback]);
-        if (!this._running) {
-            this._launchNewBuild();
+        if (this._currentJob && (this._currentJob.file.uri === file.uri)) {
+            if (callback) {
+                this._currentJob.callbacks.push(callback);
+            }
+            return;
         }
+        let job = this._queue.get(file.uri);
+        if (job) {
+            if (callback) {
+                job.callbacks.push(callback);
+            }
+            return;
+        }
+        this._queue.set(file.uri, {
+            file,
+            callbacks: callback ? [callback] : [],
+            settled: false,
+            timeoutID: 0,
+            cancellable: null,
+            proc: null,
+        });
+        this._launchNewBuild();
     }
 
     _launchNewBuild() {
-        let file, callback;
-        do {
-            if (this._thumbList.length == 0) {
-                this._running = false;
-                return;
-            }
+        while (!this._currentJob && (this._queue.size > 0)) {
+            const [uri, job] = this._queue.entries().next().value;
+            this._queue.delete(uri);
+            const file = job.file;
             // if the file disappeared while waiting in the queue, don't refresh the thumbnail
-            [file, callback] = this._thumbList.shift();
-            if (file.file.query_exists(null)) {
-                if (this._thumbnailFactoryLarge.has_valid_failed_thumbnail(file.uri, file.modifiedTime)) {
-                    if (callback) {
-                        callback();
-                    }
-                    continue;
-                } else {
-                    break;
-                }
+            if (!file.file.query_exists(null)) {
+                continue;
             }
-        } while (true);
-        this._running = true;
-        if (this._useAsyncAPI) {
-            this._createThumbnailAsync(file, callback);
-        } else {
-            this._createThumbnailSubprocess(file, callback);
+            try {
+                if (this._thumbnailFactoryLarge.has_valid_failed_thumbnail(file.uri, file.modifiedTime) ||
+                    (this._thumbnailFactoryLarge.lookup(file.uri, file.modifiedTime) != null) ||
+                    (this._thumbnailFactoryNormal.lookup(file.uri, file.modifiedTime) != null)) {
+                    // The loop picks the next job itself; letting _settleJob relaunch would
+                    // recurse once per already-thumbnailed file.
+                    this._settleJob(job, true, false);
+                    continue;
+                }
+            } catch (e) {
+                print(`Error checking existing thumbnail for ${file.displayName}: ${e.message}\n${e.stack}`);
+            }
+            this._currentJob = job;
+            try {
+                if (this._useAsyncAPI) {
+                    this._createThumbnailAsync(job);
+                } else {
+                    this._createThumbnailSubprocess(job);
+                }
+            } catch (e) {
+                print(`Error starting thumbnail for ${file.displayName}: ${e.message}\n${e.stack}`);
+                this._settleJob(job, false, false);
+            }
         }
     }
 
-    _createThumbnailAsync(file, callback) {
-        let fileInfo = file.file.query_info('standard::content-type,time::modified', Gio.FileQueryInfoFlags.NONE, null);
-        this._doCancel = new Gio.Cancellable();
-        let modifiedTime = fileInfo.get_attribute_uint64('time::modified');
-        this._thumbnailFactoryLarge.generate_thumbnail_async(file.uri, fileInfo.get_content_type(), this._doCancel, (obj, res) => {
-            this._removeTimeout();
-            try {
-                let thumbnailPixbuf = obj.generate_thumbnail_finish(res);
-                this._thumbnailFactoryLarge.save_thumbnail_async(thumbnailPixbuf, file.uri, modifiedTime, this._doCancel, (obj, res) => {
-                    obj.save_thumbnail_finish(res);
-                    if (callback) {
-                        callback();
-                    }
-                    this._launchNewBuild();
-                });
-            } catch (e) {
-                print(`Error while creating thumbnail: ${e.message}\n${e.stack}`);
-                this._createFailedThumbnailAsync(file, modifiedTime, callback);
+    /*
+     * Every path that finishes a job goes through here exactly once. The queue must keep moving even
+     * when a callback throws or a GIO call fails, otherwise _currentJob stays set and every later
+     * thumbnail waits forever.
+     */
+    _settleJob(job, notify, relaunch = true) {
+        if (job.settled) {
+            return;
+        }
+        job.settled = true;
+        this._removeTimeout(job);
+        if (this._currentJob === job) {
+            this._currentJob = null;
+        }
+        if (notify) {
+            for (let callback of job.callbacks) {
+                try {
+                    callback();
+                } catch (e) {
+                    print(`Error in thumbnail callback: ${e.message}\n${e.stack}`);
+                }
             }
-        });
-        this._timeoutID = GLib.timeout_add(GLib.PRIORITY_DEFAULT, this._timeoutValue, () => {
+        }
+        if (relaunch) {
+            this._launchNewBuild();
+        }
+    }
+
+    _createThumbnailAsync(job) {
+        const file = job.file;
+        let fileInfo = file.file.query_info('standard::content-type,time::modified', Gio.FileQueryInfoFlags.NONE, null);
+        let modifiedTime = fileInfo.get_attribute_uint64('time::modified');
+        job.cancellable = new Gio.Cancellable();
+        // The timeout only covers generation. Once a thumbnail exists, saving it must not be cut short.
+        job.timeoutID = GLib.timeout_add(GLib.PRIORITY_DEFAULT, this._timeoutValue, () => {
             print(`Timeout while generating thumbnail for ${file.displayName}`);
-            this._timeoutID = 0;
-            this._doCancel.cancel();
-            this._createFailedThumbnailAsync(file, modifiedTime, callback);
+            job.timeoutID = 0;
+            job.cancellable.cancel();
             return false;
         });
-    }
-
-    _createFailedThumbnailAsync(file, modifiedTime, callback) {
-        this._doCancel = new Gio.Cancellable();
-        this._thumbnailFactoryLarge.create_failed_thumbnail_async(file.uri, modifiedTime, this._doCancel, (obj, res) => {
+        this._thumbnailFactoryLarge.generate_thumbnail_async(file.uri, fileInfo.get_content_type(), job.cancellable, (factory, res) => {
+            if (job.settled) {
+                return;
+            }
+            this._removeTimeout(job);
+            let thumbnailPixbuf = null;
             try {
-                obj.create_failed_thumbnail_finish(res);
+                thumbnailPixbuf = factory.generate_thumbnail_finish(res);
             } catch (e) {
-                print(`Error while creating failed thumbnail: ${e.message}\n${e.stack}`);
+                print(`Error while creating thumbnail: ${e.message}\n${e.stack}`);
             }
-            if (callback) {
-                callback();
+            if (!thumbnailPixbuf) {
+                this._createFailedThumbnailAsync(job, modifiedTime);
+                return;
             }
-            this._launchNewBuild();
+            job.cancellable = new Gio.Cancellable();
+            try {
+                factory.save_thumbnail_async(thumbnailPixbuf, file.uri, modifiedTime, job.cancellable, (factory2, res2) => {
+                    try {
+                        factory2.save_thumbnail_finish(res2);
+                    } catch (e) {
+                        print(`Error while saving thumbnail: ${e.message}\n${e.stack}`);
+                    }
+                    this._settleJob(job, true);
+                });
+            } catch (e) {
+                print(`Error while saving thumbnail: ${e.message}\n${e.stack}`);
+                this._settleJob(job, true);
+            }
         });
     }
 
-    _createThumbnailSubprocess(file, callback) {
+    _createFailedThumbnailAsync(job, modifiedTime) {
+        // A new cancellable: the one used for generation may already be cancelled by the timeout.
+        job.cancellable = new Gio.Cancellable();
+        try {
+            this._thumbnailFactoryLarge.create_failed_thumbnail_async(job.file.uri, modifiedTime, job.cancellable, (factory, res) => {
+                try {
+                    factory.create_failed_thumbnail_finish(res);
+                } catch (e) {
+                    print(`Error while creating failed thumbnail: ${e.message}\n${e.stack}`);
+                }
+                this._settleJob(job, true);
+            });
+        } catch (e) {
+            print(`Error while creating failed thumbnail: ${e.message}\n${e.stack}`);
+            this._settleJob(job, true);
+        }
+    }
+
+    _createThumbnailSubprocess(job) {
+        const file = job.file;
         let args = [];
         args.push(GLib.build_filenamev([this._codePath, 'createThumbnail.js']));
         args.push(file.path);
-        this._proc = new Gio.Subprocess({argv: args});
-        this._proc.init(null);
-        this._proc.wait_check_async(null, (source, result) => {
-            this._removeTimeout();
+        job.proc = new Gio.Subprocess({argv: args});
+        job.proc.init(null);
+        job.proc.wait_check_async(null, (source, result) => {
+            let succeeded = false;
             try {
                 let result2 = source.wait_check_finish(result);
                 if (result2) {
-                    let status = source.get_status();
-                    if (status == 0) {
-                        if (callback) {
-                            callback();
-                        }
-                    }
+                    succeeded = (source.get_status() == 0);
                 } else {
                     print(`Failed to generate thumbnail for ${file.displayName}`);
                 }
             } catch (error) {
                 print(`Exception when generating thumbnail for ${file.displayName}: ${error}`);
             }
-            this._launchNewBuild();
+            this._settleJob(job, succeeded);
         });
-        this._timeoutID = GLib.timeout_add(GLib.PRIORITY_DEFAULT, this._timeoutValue, () => {
+        job.timeoutID = GLib.timeout_add(GLib.PRIORITY_DEFAULT, this._timeoutValue, () => {
             print(`Timeout while generating thumbnail for ${file.displayName}`);
-            this._timeoutID = 0;
-            this._proc.force_exit();
+            job.timeoutID = 0;
+            job.proc.force_exit();
             this._thumbnailFactoryLarge.create_failed_thumbnail(file.uri, file.modifiedTime);
             return false;
         });
     }
 
-    _removeTimeout() {
-        if (this._timeoutID != 0) {
-            GLib.source_remove(this._timeoutID);
-            this._timeoutID = 0;
+    _removeTimeout(job) {
+        if (job.timeoutID != 0) {
+            GLib.source_remove(job.timeoutID);
+            job.timeoutID = 0;
         }
     }
 

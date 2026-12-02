@@ -462,7 +462,7 @@ export const Taskbar = class extends EventEmitter {
       ],
       [
         adjustment,
-        ['notify::upper', 'notify::pageSize'],
+        ['notify::upper', 'notify::page-size'],
         () => this._onScrollSizeChange(adjustment),
       ],
     )
@@ -611,8 +611,8 @@ export const Taskbar = class extends EventEmitter {
   _onScrollEvent(actor, event) {
     let orientation = this.dtpPanel.getOrientation()
 
-    // reset timeout to avid conflicts with the mousehover event
-    this._timeoutsHandler.add([T1, 0, () => (this._swiping = false)])
+    // cancel a pending hover-scroll so it does not fight the user's scroll
+    this._timeoutsHandler.remove(T1)
 
     // Skip to avoid double events mouse
     if (event.is_pointer_emulated()) return Clutter.EVENT_STOP
@@ -889,6 +889,9 @@ export const Taskbar = class extends EventEmitter {
           appIcon.get_parent().raise(0)
       }
     })
+
+    // the pending hover-scroll would otherwise run on this disposed actor
+    appIcon.connect('destroy', () => this._timeoutsHandler.remove(T1))
 
     appIcon.connect('clicked', (actor) => {
       Utils.ensureActorVisibleInScrollView(
@@ -1175,16 +1178,20 @@ export const Taskbar = class extends EventEmitter {
             appIcon.child._delegate.window == neededAppIcons[j].window,
         )
 
+        // index 0 must be movable too; otherwise an icon at the front stays there
         if (
-          matchingAppIconIndex > 0 &&
+          matchingAppIconIndex >= 0 &&
           matchingAppIconIndex != currentPosition
         ) {
           //moved icon, reposition it
-          this._box.remove_child(currentAppIcons[matchingAppIconIndex])
-          this._box.insert_child_at_index(
-            currentAppIcons[matchingAppIconIndex],
-            currentPosition,
-          )
+          let movedAppIcon = currentAppIcons[matchingAppIconIndex]
+          this._box.remove_child(movedAppIcon)
+          this._box.insert_child_at_index(movedAppIcon, currentPosition)
+
+          // keep the array in step with the box, later lookups use its indexes
+          currentAppIcons.splice(matchingAppIconIndex, 1)
+          currentAppIcons.splice(currentPosition, 0, movedAppIcon)
+          ++currentPosition
         } else if (matchingAppIconIndex < 0) {
           //the icon doesn't exist yet, create a new one
           let newAppIcon = this._createAppItem(
@@ -1718,8 +1725,14 @@ export const TaskbarItemContainer = GObject.registerClass(
       // The clone itself
       this._raisedClone = cloneButton.child
       this._raisedClone.connect('destroy', () => {
-        adjustment.disconnect(adjustmentChangedId)
-        taskbarBox.disconnect(taskbarBoxAllocationChangedId)
+        // the scrollview or taskbar box may already be disposed (taskbar teardown),
+        // and then their handler ids are gone too
+        try {
+          adjustment.disconnect(adjustmentChangedId)
+        } catch (_) {}
+        try {
+          taskbarBox.disconnect(taskbarBoxAllocationChangedId)
+        } catch (_) {}
         GLib.idle_add(GLib.PRIORITY_DEFAULT_IDLE, () => {
           cloneContainer.destroy()
           return GLib.SOURCE_REMOVE
@@ -1761,10 +1774,13 @@ export const TaskbarItemContainer = GObject.registerClass(
       )
         rotationDirection = 1
       else {
+        // a lone icon has no neighbours to fan out from; 0/0 would give NaN rotation
         let items = this.get_parent().get_children()
         let index = items.indexOf(this)
         rotationDirection =
-          (index - (items.length - 1) / 2) / ((items.length - 1) / 2)
+          items.length > 1
+            ? (index - (items.length - 1) / 2) / ((items.length - 1) / 2)
+            : 0
       }
 
       let duration = iconAnimationSettings.duration / 1000
@@ -1789,7 +1805,10 @@ export const TaskbarItemContainer = GObject.registerClass(
         Math.sign(travel) * Math.abs(translationEnd - translationDone)
       let scale = 1 + (zoom - 1) * level
       let rotationAngleZ = rotationDirection * rotation * level
-      let time = Math.abs((duration * translationTodo) / translationMax)
+      // translationMax is 0 when the source has no size (gone or not yet allocated)
+      let time = translationMax
+        ? Math.abs((duration * translationTodo) / translationMax)
+        : 0
 
       let options = {
         scale_x: scale,

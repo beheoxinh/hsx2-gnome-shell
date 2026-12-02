@@ -106,6 +106,8 @@ export const BluetoothStatus = GObject.registerClass(
       this._debounceId = 0
       this._initIdleId = 0
       this._cancellable = new Gio.Cancellable()
+      this._connecting = false
+      this._connectFailLogged = false
 
       try {
         this._myBox = new St.BoxLayout({
@@ -233,7 +235,12 @@ export const BluetoothStatus = GObject.registerClass(
       }
     }
 
+    // The poll timer is armed before the first attempt, so a failed connect
+    // (bluez absent, still starting) is retried on it instead of never.
     _connectAndPoll() {
+      if (this._isDestroyed || this._connecting || this._omProxy) return
+      this._connecting = true
+      this._ensurePollTimer()
       try {
         // Async proxy creation: new_for_bus_sync blocks the shell main loop,
         // and bluez can be unresponsive right after lock/suspend.
@@ -245,16 +252,22 @@ export const BluetoothStatus = GObject.registerClass(
           BLUEZ_SERVICE, BLUEZ_ROOT, DBUS_OM_IFACE,
           this._cancellable,
           (_source, res) => {
+            this._connecting = false
             if (this._isDestroyed) return
             try {
               this._omProxy = Gio.DBusProxy.new_for_bus_finish(res)
             } catch (e) {
-              logError(e, `${TAG} connect failed`)
+              // one journal line per failure streak, not one per retry
+              if (!this._connectFailLogged) {
+                this._connectFailLogged = true
+                logError(e, `${TAG} connect failed`)
+              }
               this._btPowered = false
               this._devices = []
               this._updateUI()
               return
             }
+            this._connectFailLogged = false
             // One subscription for every bluez signal (InterfacesAdded/
             // Removed, PropertiesChanged on Connected/Battery1.Percentage);
             // bursts are coalesced into a single GetManagedObjects.
@@ -270,21 +283,29 @@ export const BluetoothStatus = GObject.registerClass(
               logError(e, `${TAG} signal subscribe failed`)
             }
             this._poll()
-            this._timerId = GLib.timeout_add_seconds(
-              GLib.PRIORITY_DEFAULT, POLL_INTERVAL_SEC, () => {
-                if ((Main.layoutManager.monitors?.length ?? 0) === 0 || Main.sessionMode?.isLocked)
-                  return GLib.SOURCE_CONTINUE
-                try { this._poll() } catch (e) {
-                  logError(e, `${TAG} poll failed`)
-                }
-                return GLib.SOURCE_CONTINUE
-              },
-            )
           },
         )
       } catch (e) {
+        this._connecting = false
         logError(e, `${TAG} connect failed`)
       }
+    }
+
+    _ensurePollTimer() {
+      if (this._timerId) return
+      this._timerId = GLib.timeout_add_seconds(
+        GLib.PRIORITY_DEFAULT, POLL_INTERVAL_SEC, () => {
+          if ((Main.layoutManager.monitors?.length ?? 0) === 0 || Main.sessionMode?.isLocked)
+            return GLib.SOURCE_CONTINUE
+          try {
+            if (this._omProxy) this._poll()
+            else this._connectAndPoll()
+          } catch (e) {
+            logError(e, `${TAG} poll failed`)
+          }
+          return GLib.SOURCE_CONTINUE
+        },
+      )
     }
 
     _getPanelArrowSide() {
@@ -451,8 +472,11 @@ export const BluetoothStatus = GObject.registerClass(
     }
 
     // Bluetooth off/unavailable: icon and count turn dim grey.
+    // Called on every poll; re-applying identical style re-runs CSS layout.
     _applyPowerStyle() {
       const on = this._btPowered
+      if (this._powerStyleOn === on) return
+      this._powerStyleOn = on
       this._btCountLabel.set_style(
         `font-size: 11px; font-weight: 700; color: ${on ? '#8ab4f8' : '#8f8f8f'};`)
       this._btIconLabel.set_style(on ? '' : 'color: #8f8f8f;')
@@ -463,7 +487,8 @@ export const BluetoothStatus = GObject.registerClass(
       const prev = this._currentDevice
       this._currentDevice = d
       const n = this._getVisibleDevices().length
-      this._btCountLabel.set_text(`${n}`)
+      const countText = `${n}`
+      if (this._btCountLabel.text !== countText) this._btCountLabel.set_text(countText)
       this._applyPowerStyle()
       if (!d) {
         // nothing shown before either: skip the fade, just collapse
@@ -515,23 +540,33 @@ export const BluetoothStatus = GObject.registerClass(
         return
       }
       this._row.show()
-      this._iconLabel.set_icon_name(d.iconName)
+      if (this._iconLabel.icon_name !== d.iconName) this._iconLabel.set_icon_name(d.iconName)
       this._iconLabel.show()
-      this._nameLabel.set_text(d.name)
+      if (this._nameLabel.text !== d.name) this._nameLabel.set_text(d.name)
       if (d.battery != null) {
         const c = _batteryColor(d.battery)
+        const fillH = Math.max(2, Math.round(BATT_H * d.battery / 100))
         this._battDot.hide()
         this._battLabel.show()
         this._battBar.show()
-        this._battLabel.set_text(`${d.battery}%`)
-        this._battLabel.set_style(`font-size: 11px; font-weight: 700; color: ${c};`)
-        this._battFill.set_style(`background-color: ${c};`)
-        this._battFill.remove_all_transitions()
-        this._battFill.ease({
-          height: Math.max(2, Math.round(BATT_H * d.battery / 100)),
-          duration: 400,
-          mode: Clutter.AnimationMode.EASE_OUT_CUBIC,
-        })
+        const pctText = `${d.battery}%`
+        if (this._battLabel.text !== pctText) this._battLabel.set_text(pctText)
+        // colour and fill height are compared with what is on screen: a poll
+        // with the same battery state must not restart the ease
+        if (this._battShownColor !== c) {
+          this._battShownColor = c
+          this._battLabel.set_style(`font-size: 11px; font-weight: 700; color: ${c};`)
+          this._battFill.set_style(`background-color: ${c};`)
+        }
+        if (this._battShownHeight !== fillH) {
+          this._battShownHeight = fillH
+          this._battFill.remove_all_transitions()
+          this._battFill.ease({
+            height: fillH,
+            duration: 400,
+            mode: Clutter.AnimationMode.EASE_OUT_CUBIC,
+          })
+        }
       } else {
         // connected, no battery report: a green dot says so
         this._battLabel.hide()

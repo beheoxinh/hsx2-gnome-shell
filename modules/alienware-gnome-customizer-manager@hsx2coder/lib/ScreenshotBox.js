@@ -18,6 +18,7 @@ export class ScreenshotBox
     #dimensionLabel = null;
     #isDragging = false;
     #dragUpdateId = 0;
+    #captureId = 0;
     #origUpdateRect = null;
 
     constructor(dependencies)
@@ -77,6 +78,10 @@ export class ScreenshotBox
 
         this.#stopDragUpdate();
         this.#isDragging = false;
+        if (this.#captureId) {
+            GLib.source_remove(this.#captureId);
+            this.#captureId = 0;
+        }
 
         this.#restore();
 
@@ -205,8 +210,14 @@ export class ScreenshotBox
                 this.#isDragging = false;
                 this.#stopDragUpdate();
                 this.#updateDimensionLabel(areaSelector);
-                GLib.timeout_add(GLib.PRIORITY_DEFAULT, 0, () => {
-                    this.#autoCapture(areaSelector);
+                // Tracked so a lock (disable) in between cannot fire a
+                // capture against a selector we no longer patch.
+                if (this.#captureId)
+                    GLib.source_remove(this.#captureId);
+                this.#captureId = GLib.timeout_add(GLib.PRIORITY_DEFAULT, 0, () => {
+                    this.#captureId = 0;
+                    if (this.#areaSelector === areaSelector)
+                        this.#autoCapture(areaSelector).catch(e => logError(e, '[ScreenshotBox] autoCapture'));
                     return GLib.SOURCE_REMOVE;
                 });
             },

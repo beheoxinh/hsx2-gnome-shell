@@ -488,6 +488,11 @@ const smMountsMonitor = class SystemMonitor_smMountsMonitor {
         }
         let mount_lines = this._volumeMonitor.get_mounts();
         mount_lines.forEach((mount) => {
+            // A remote (GVfs) root has no local path, so it can never be listed
+            // below; skipping it here avoids a synchronous statfs on a hung
+            // server from is_net_mount/is_ro_mount on every refresh.
+            if (!ENABLE_NETWORK_DISK_USAGE && !mount.get_root().is_native())
+                return;
             if ((!this.is_net_mount(mount) || ENABLE_NETWORK_DISK_USAGE) &&
                 !this.is_ro_mount(mount)) {
                 let mpath = mount.get_root().get_path() || mount.get_default_location().get_path();
@@ -522,7 +527,7 @@ const smMountsMonitor = class SystemMonitor_smMountsMonitor {
                 Gio.FileQueryInfoFlags.NONE, null);
             return info.get_attribute_boolean(Gio.FILE_ATTRIBUTE_UNIX_IS_MOUNTPOINT);
         } catch (e) {
-            if (e.matches(Gio.IOErrorEnum, Gio.IOErrorEnum.NOT_FOUND)) {
+            if (e?.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.NOT_FOUND)) {
                 return false;
             }
             throw e;
@@ -544,10 +549,14 @@ const smMountsMonitor = class SystemMonitor_smMountsMonitor {
     is_net_mount(mount) {
         try {
             let file = mount.get_default_location();
+            // Checked before the query: a non-native file has no local
+            // filesystem to stat, and the query is a blocking round trip.
+            if (!file.is_native())
+                return true;
             let info = file.query_filesystem_info(Gio.FILE_ATTRIBUTE_FILESYSTEM_TYPE, null);
             let result = info.get_attribute_string(Gio.FILE_ATTRIBUTE_FILESYSTEM_TYPE);
             let net_fs = ['nfs', 'smbfs', 'cifs', 'ftp', 'sshfs', 'sftp', 'mtp', 'mtpfs'];
-            return !file.is_native() || net_fs.indexOf(result) > -1;
+            return net_fs.indexOf(result) > -1;
         } catch (e) {
             return false;
         }
@@ -3307,8 +3316,7 @@ const Gpu = class SystemMonitor_Gpu extends ElementBase {
             let script = ['/usr/bin/env', 'bash', path + '/gpu_usage.sh'];
 
             // Create subprocess and capture STDOUT
-            let proc = new Gio.Subprocess({ argv: script, flags: Gio.SubprocessFlags.STDOUT_PIPE });
-            proc.init(null);
+            let proc = Gio.Subprocess.new(script, Gio.SubprocessFlags.STDOUT_PIPE);
             this._gpuInFlight = true;
             this._gpuProc = proc;
             this._gpuStartedAt = GLib.get_monotonic_time();

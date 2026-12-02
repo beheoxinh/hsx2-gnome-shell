@@ -219,6 +219,7 @@ class DBusManager {
         this._pendingLocalSignal = false;
         this._pendingSystemSignal = false;
         this._signalTimerID = 0;
+        this._availabilityGeneration = 0;
 
         let interfaceXML = this.getInterface(
             'org.freedesktop.DBus',
@@ -292,15 +293,18 @@ class DBusManager {
         }
         this._signalTimerID = GLib.timeout_add(GLib.PRIORITY_DEFAULT, 1000, () => {
             this._signalTimerID = 0;
-            this._updateAllAvailabilities();
-            if (this._pendingLocalSignal) {
-                this.emit('changed-availability-local');
-            }
-            if (this._pendingSystemSignal) {
-                this.emit('changed-availability-system');
-            }
+            const emitLocal = this._pendingLocalSignal;
+            const emitSystem = this._pendingSystemSignal;
             this._pendingLocalSignal = false;
             this._pendingSystemSignal = false;
+            this._updateAllAvailabilitiesAsync(() => {
+                if (emitLocal) {
+                    this.emit('changed-availability-local');
+                }
+                if (emitSystem) {
+                    this.emit('changed-availability-system');
+                }
+            });
             return false;
         });
     }
@@ -313,36 +317,80 @@ class DBusManager {
         }
     }
 
+    /*
+     * Synchronous on purpose: ProxyManager constructors query availability during init(),
+     * before any signal has arrived, so the lists must be complete when this returns.
+     * Runtime refreshes must use _updateAllAvailabilitiesAsync() instead, since they run on
+     * every NameOwnerChanged and a blocking bus call would stall the helper's main loop.
+     */
     _updateAllAvailabilities() {
         this._availableInLocalBus = this._updateAvailability(this._dbusLocalProxy);
         this._availableInSystemBus = this._updateAvailability(this._dbusSystemProxy);
     }
 
-    _updateAvailability(proxy) {
+    _updateAllAvailabilitiesAsync(callback) {
+        const generation = ++this._availabilityGeneration;
+        let remaining = 2;
+        const finish = () => {
+            remaining--;
+            if (remaining === 0) {
+                callback();
+            }
+        };
+        // A superseded refresh must not overwrite newer data that arrived first; the newest one still runs callback.
+        this._updateAvailabilityAsync(this._dbusLocalProxy, names => {
+            if ((names !== null) && (generation === this._availabilityGeneration)) {
+                this._availableInLocalBus = names;
+            }
+            finish();
+        });
+        this._updateAvailabilityAsync(this._dbusSystemProxy, names => {
+            if ((names !== null) && (generation === this._availabilityGeneration)) {
+                this._availableInSystemBus = names;
+            }
+            finish();
+        });
+    }
+
+    _mergeNames(runningNames, activatableNames) {
         // We read both the well-known names actually running and those available as activatables,
         // and generate a single list with both. Thus a service will be "enabled" if it is running
         // or if it is activatable.
-
         let availableNames = [];
-        let names = proxy.ListNamesSync();
-        for (let n of names[0]) {
+        for (let n of [...runningNames, ...activatableNames]) {
             if (n.startsWith(':')) {
                 continue;
             }
-            if (!(n in availableNames)) {
-                availableNames.push(n);
-            }
-        }
-        let names2 = proxy.ListActivatableNamesSync();
-        for (let n of names2[0]) {
-            if (n.startsWith(':')) {
-                continue;
-            }
-            if (!(n in availableNames)) {
+            if (!availableNames.includes(n)) {
                 availableNames.push(n);
             }
         }
         return availableNames;
+    }
+
+    _updateAvailability(proxy) {
+        let names = proxy.ListNamesSync();
+        let names2 = proxy.ListActivatableNamesSync();
+        return this._mergeNames(names[0], names2[0]);
+    }
+
+    _updateAvailabilityAsync(proxy, callback) {
+        // Passes null on error so the caller keeps the previous list instead of treating every service as gone.
+        proxy.ListNamesRemote((names, error) => {
+            if (error) {
+                console.error(error, 'Error listing DBus names');
+                callback(null);
+                return;
+            }
+            proxy.ListActivatableNamesRemote((names2, error2) => {
+                if (error2) {
+                    console.error(error2, 'Error listing DBus activatable names');
+                    callback(null);
+                    return;
+                }
+                callback(this._mergeNames(names[0], names2[0]));
+            });
+        });
     }
 
     _getNextTag() {

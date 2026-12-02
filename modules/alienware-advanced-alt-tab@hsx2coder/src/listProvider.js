@@ -190,7 +190,14 @@ export class ListProvider {
         } else if (!this._opt.MINIMIZED_LAST && !this._stableSequence) {
             // wm returns tablist with the minimized windows at the end of the list, we want to move them back to their real MRU position
             // but avoid sorting all windows because parents of the modal windows could already be moved to their children position.
-            winList = winList.sort((a, b) => (b.get_user_time() > a.get_user_time()) && b.minimized);
+            // comparator: minimized windows move to the position of their user time
+            winList = winList.sort((a, b) => {
+                if (b.minimized && b.get_user_time() > a.get_user_time())
+                    return 1;
+                if (a.minimized && a.get_user_time() > b.get_user_time())
+                    return -1;
+                return 0;
+            });
         }
 
         if (this._stableSequence) {
@@ -198,24 +205,28 @@ export class ListProvider {
 
             if (this._stableSequenceCurrentFirst && this._currentWin) {
                 const currentSq = this._currentWin.get_stable_sequence();
-                winList.sort((a, b, cs = currentSq) => (b.get_stable_sequence() > cs) && (a.get_stable_sequence() <= cs)
-                    ? 0 : 1
-                );
+                // Same order the old boolean comparator produced (and users
+                // know): the current window, then older ones counting down,
+                // then wrap to the newest, e.g. 3,2,1,5,4 for current = 3.
+                const after = w => (w.get_stable_sequence() > currentSq ? 1 : 0);
+                winList.sort((a, b) => (after(a) - after(b)) ||
+                    (b.get_stable_sequence() - a.get_stable_sequence()));
             }
         }
 
         if (this._groupWorkspaces) {
             // windows on all workspaces (sticky) have no workspace, get_workspace() returns null
-            winList.sort((a, b) => b.get_workspace()?.index() < a.get_workspace()?.index());
+            const wsIndex = w => w.get_workspace()?.index() ?? Number.MAX_SAFE_INTEGER;
+            winList.sort((a, b) => wsIndex(a) - wsIndex(b));
         } else if (this._currentMonitorFirst) {
             const currentWorkspace = this._workspace ?? global.workspace_manager.get_active_workspace();
             // windows from the active workspace and monitor first
-            winList.sort((a, b) => (b.get_workspace()?.index() === currentWorkspace.index() && b.get_monitor() === this._monitorIndex) &&
-                (a.get_workspace()?.index() !== currentWorkspace.index() || a.get_monitor() !== this._monitorIndex));
+            const isCurrent = w => w.get_workspace()?.index() === currentWorkspace.index() && w.get_monitor() === this._monitorIndex;
+            winList.sort((a, b) => (isCurrent(a) ? 0 : 1) - (isCurrent(b) ? 0 : 1));
         } else if (this._groupByApps) {
             // let apps = _getAppList(winList);
             let apps = this._getRunningAppsIds();
-            winList.sort((a, b) => apps.indexOf(this._getWindowApp(b)?.get_id()) < apps.indexOf(this._getWindowApp(a)?.get_id()));
+            winList.sort((a, b) => apps.indexOf(this._getWindowApp(a)?.get_id()) - apps.indexOf(this._getWindowApp(b)?.get_id()));
         }
 
         return winList;
@@ -314,18 +325,21 @@ export class ListProvider {
         // prefer apps where any word in their name starts with the searchQuery
         appList.sort((a, b) => this._isMoreRelevant(a.app_info.get_display_name(), b.app_info.get_display_name(), searchQuery));
         // prefer currently running apps
-        if (this._opt.SEARCH_PREF_RUNNING)
-            appList.sort((a, b) => b.get_n_windows() > 0 && a.get_n_windows() === 0);
+        if (this._opt.SEARCH_PREF_RUNNING) {
+            const runningRank = app => (app.get_n_windows() > 0 ? 0 : 1);
+            appList.sort((a, b) => runningRank(a) - runningRank(b));
+        }
         return appList;
     }
 
     _sortAppListByFavorites(appList) {
         if (this._includeFavorites && this._sortByFavorites) {
-            appList = appList.sort((a, b) => {
-                a = this._favoritesFull.indexOf(a.get_id());
-                b = this._favoritesFull.indexOf(b.get_id());
-                return b > -1 && (b < a || a === -1);
-            });
+            // favorites in their favorites order, everything else after them
+            const favRank = app => {
+                const index = (this._favoritesFull ?? []).indexOf(app.get_id());
+                return index === -1 ? Number.MAX_SAFE_INTEGER : index;
+            };
+            appList = appList.sort((a, b) => favRank(a) - favRank(b));
         }
 
         return appList;
@@ -379,9 +393,9 @@ export class ListProvider {
                 winList = winList.filter(win => win.get_monitor() === monitor);
             winList.sort((a, b) => a.get_stable_sequence() - b.get_stable_sequence());
             winList.forEach(w => {
-                let app = this._getWindowApp(w);
-                let id = app.get_id();
-                if (running.indexOf(id) < 0)
+                // windows not tracked by any app (e.g. some dialogs) have no app
+                const id = this._getWindowApp(w)?.get_id();
+                if (id && running.indexOf(id) < 0)
                     running.push(id);
             });
         } else {
@@ -413,24 +427,15 @@ export class ListProvider {
         return true;
     }
 
+    // Sort comparator: negative when stringA is more relevant, positive when stringB is.
+    // 0 = first word starts with the query, 1 = another word does, 2 = none does.
     _isMoreRelevant(stringA, stringB, searchQuery) {
-        let regex = /[^a-zA-Z\d]/;
-        let strSplitA = stringA.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().split(regex);
-        let strSplitB = stringB.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().split(regex);
-        let aAny = false;
-        strSplitA.forEach(w => {
-            aAny = aAny || w.startsWith(searchQuery);
-        });
-        let bAny = false;
-        strSplitB.forEach(w => {
-            bAny = bAny || w.startsWith(searchQuery);
-        });
-
-        // if both strings contain a word that starts with the searchQuery
-        // prefer the one whose first word starts with the searchQuery
-        if (aAny && bAny)
-            return !strSplitA[0].startsWith(searchQuery) && strSplitB[0].startsWith(searchQuery);
-        else
-            return !aAny && bAny;
+        const rank = str => {
+            const words = str.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().split(/[^a-zA-Z\d]/);
+            if (words[0].startsWith(searchQuery))
+                return 0;
+            return words.some(w => w.startsWith(searchQuery)) ? 1 : 2;
+        };
+        return rank(stringA) - rank(stringB);
     }
 }

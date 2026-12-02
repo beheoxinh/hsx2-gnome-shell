@@ -277,6 +277,10 @@ export const WindowSwitcherPopup = {
             return this._showInternal(backward, binding, mask);
         } catch (e) {
             logError(e, 'ALTTAB-POPUP');
+            // Only a first show owns the grab that _pushModalCustom took; on a
+            // refresh the popup is visible and must keep its keyboard grab.
+            if (this._firstRun)
+                this._popModal();
             return false;
         } finally {
             this._updateInProgress = false;
@@ -675,26 +679,34 @@ export const WindowSwitcherPopup = {
         if (this._destroyed)
             return;
 
-        if (this._switcherList)
-            this._switcherList.destroy();
+        // Build the replacement before touching the current list: if construction
+        // throws, the popup keeps its old list instead of being left without one
+        // while still holding the modal grab.
+        const list = new SwitcherList.SwitcherList(itemList, opt, this);
+        const oldList = this._switcherList;
+        this._switcherList = list;
+        if (oldList)
+            oldList.destroy();
 
-        this._switcherList = new SwitcherList.SwitcherList(itemList, opt, this);
+        // the flag belongs to the list being replaced; the new list needs its own overshoot handler
+        this._scrollByPointerOvershootAdded = false;
 
         if (!opt.HOVER_SELECT && this._keyboardTriggered)
-            this._switcherList._itemEntered = function () {};
+            list._itemEntered = function () {};
 
-        this._items = this._switcherList.icons;
+        this._items = list.icons;
 
         this._connectIcons();
 
-        this._switcherList.connect('item-activated', this._itemActivated.bind(this));
-        this._switcherList.connect('item-entered', this._itemEntered.bind(this));
-        this._switcherList.connect('item-removed', this._itemRemoved.bind(this));
-        this._switcherList.connect('destroy', () => {
-            this._switcherList = null;
+        list.connect('item-activated', this._itemActivated.bind(this));
+        list.connect('item-entered', this._itemEntered.bind(this));
+        list.connect('item-removed', this._itemRemoved.bind(this));
+        // the destroyed list may be the old one, which must not clear the new reference
+        list.connect('destroy', () => {
+            if (this._switcherList === list)
+                this._switcherList = null;
         });
-        this._switcherList.reactive = true;
-        const list = this._switcherList;
+        list.reactive = true;
         const enterConId = list.connect('enter-event', () => {
             if (!this._scrollByPointerOvershootAdded)
                 this._addScrollByPointerOvershoot();
@@ -872,7 +884,10 @@ export const WindowSwitcherPopup = {
         } else {
             // if switcher is empty, try to repopulate it.
             this._resetOnEmptyList();
-            this.show();
+            // show() returns false when nothing is left to show; the visible popup
+            // would then keep the grab with no items, so close it
+            if (!this.show())
+                this.fadeAndDestroy();
         }
     },
 
@@ -1220,6 +1235,14 @@ export const WindowSwitcherPopup = {
             this._doNotUpdateOnNewWindow = false;
             } catch (e) {
             logError(e, 'ALTTAB-POPUP');
+            // the activation failed midway; close the popup so the modal grab is released
+            if (!this._destroyed) {
+                try {
+                    this.fadeAndDestroy();
+                } catch (e2) {
+                    logError(e2, 'ALTTAB-POPUP');
+                }
+            }
         }
     },
 
@@ -1349,9 +1372,14 @@ export const WindowSwitcherPopup = {
             GLib.PRIORITY_DEFAULT,
             opt.NO_MODS_TIMEOUT,
             () => {
-                const shouldFinish =    this._dashMode &&
-                                        !this._overlayKeyTriggered &&
-                                        this._inputHandler.isPointerOut() &&
+                // _dashMode and _overlayKeyTriggered never change once shown, so a popup
+                // that can never auto-finish must not keep polling until it is destroyed
+                if (!this._dashMode || this._overlayKeyTriggered) {
+                    this._noModsTimeoutId = 0;
+                    return GLib.SOURCE_REMOVE;
+                }
+
+                const shouldFinish =    this._inputHandler.isPointerOut() &&
                                         !opt.cancelTimeout;
                 if (shouldFinish) {
                     if (opt.ACTIVATE_ON_HIDE)
@@ -1381,13 +1409,18 @@ export const WindowSwitcherPopup = {
             id = metaWin.get_id();
             pt = 'window';
         } else {
-            id = Util.getWindowApp(metaWin).get_id();
+            // the focused window may not belong to any tracked app (e.g. a dialog)
+            const app = Util.getWindowApp(metaWin);
+            if (!app)
+                return 0;
+            id = app.get_id();
             pt = 'app';
         }
         for (let i = 0; i < this._items.length; i++) {
             if (this._items[i]._isShowAppsIcon)
                 continue;
-            if (this._items[i][pt].get_id() === id)
+            // SysActionIcon items have neither .window nor .app
+            if (this._items[i][pt]?.get_id() === id)
                 return i;
         }
 
@@ -1543,8 +1576,8 @@ export const WindowSwitcherPopup = {
                 this._winFilterMode = opt.WIN_FILTER_MODE;
         }
 
-        if (this._singleApp) {
-            let item = this._items[this._selectedIndex];
+        const item = this._items[this._selectedIndex];
+        if (this._singleApp && item) {
             this._switcherAppPos = Math.floor(item.get_transformed_position()[0]) + item.width / 2;
         }
 

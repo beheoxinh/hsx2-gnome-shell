@@ -1,17 +1,14 @@
 import GLib from 'gi://GLib';
 import Clutter from 'gi://Clutter';
 import GObject from 'gi://GObject';
-import Graphene from 'gi://Graphene';
 import St from 'gi://St';
 
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 
 import {PanelHost} from '../panel/host.js';
 import * as CtrlAltTab from 'resource:///org/gnome/shell/ui/ctrlAltTab.js';
-import * as Util from 'resource:///org/gnome/shell/misc/util.js';
 
 const LOG_PREFIX = '[alienware-topbar/clone] ';
-const INACTIVE_WORKSPACE_DOT_SCALE = 0.75;
 
 export class TopbarCloneSubsystem {
     static SCHEMA_ID = 'org.gnome.shell.extensions.alienware-topbar';
@@ -206,144 +203,6 @@ export class TopbarCloneSubsystem {
 
 // -- Supporting classes (adapted from original topbar-clone extension.js) --
 
-const CloneWorkspaceDot = GObject.registerClass({
-    Properties: {
-        'expansion': GObject.ParamSpec.double('expansion', null, null,
-            GObject.ParamFlags.READWRITE, 0, 1, 0),
-        'width-multiplier': GObject.ParamSpec.double('width-multiplier', null, null,
-            GObject.ParamFlags.READWRITE, 1, 10, 1),
-    },
-}, class CloneWorkspaceDot extends Clutter.Actor {
-    constructor(params) {
-        super({...params});
-        this._dot = new St.Widget({
-            style_class: 'workspace-dot',
-            y_align: Clutter.ActorAlign.CENTER,
-            pivot_point: new Graphene.Point({x: 0.5, y: 0.5}),
-            request_mode: Clutter.RequestMode.WIDTH_FOR_HEIGHT,
-        });
-        this.add_child(this._dot);
-        this.connect('notify::width-multiplier', () => this.queue_relayout());
-        this.connect('notify::expansion', () => {
-            this._updateVisuals();
-            this.queue_relayout();
-        });
-        this._updateVisuals();
-        this._destroying = false;
-    }
-
-    _updateVisuals() {
-        const {expansion} = this;
-        this._dot.set({
-            opacity: Util.lerp(0.50, 1.0, expansion) * 255,
-            scaleX: Util.lerp(INACTIVE_WORKSPACE_DOT_SCALE, 1.0, expansion),
-            scaleY: Util.lerp(INACTIVE_WORKSPACE_DOT_SCALE, 1.0, expansion),
-        });
-    }
-
-    vfunc_get_preferred_width(forHeight) {
-        const factor = Util.lerp(1.0, this.widthMultiplier, this.expansion);
-        return this._dot.get_preferred_width(forHeight).map(v => Math.round(v * factor));
-    }
-
-    vfunc_get_preferred_height(forWidth) {
-        return this._dot.get_preferred_height(forWidth);
-    }
-
-    vfunc_allocate(box) {
-        this.set_allocation(box);
-        box.set_origin(0, 0);
-        this._dot.allocate(box);
-    }
-
-    scaleIn() {
-        this.set({scale_x: 0, scale_y: 0});
-        this.ease({
-            duration: 500,
-            mode: Clutter.AnimationMode.EASE_OUT_CUBIC,
-            scale_x: 1.0,
-            scale_y: 1.0,
-        });
-    }
-
-    scaleOutAndDestroy() {
-        this._destroying = true;
-        this.ease({
-            duration: 500,
-            mode: Clutter.AnimationMode.EASE_OUT_CUBIC,
-            scale_x: 0.0,
-            scale_y: 0.0,
-            onComplete: () => this.destroy(),
-        });
-    }
-
-    get destroying() {
-        return this._destroying;
-    }
-});
-
-const CloneWorkspaceIndicators = GObject.registerClass(
-class CloneWorkspaceIndicators extends St.BoxLayout {
-    constructor() {
-        super();
-        this._workspacesAdjustment = Main.createWorkspacesAdjustment(this);
-        this._workspacesAdjustment.connectObject(
-            'notify::value', () => this._updateExpansion(),
-            'notify::upper', () => this._recalculateDots(),
-            this);
-        for (let i = 0; i < this._workspacesAdjustment.upper; i++)
-            this.insert_child_at_index(new CloneWorkspaceDot(), i);
-        this._updateExpansion();
-    }
-
-    _getActiveIndicators() {
-        return [...this].filter(i => !i.destroying);
-    }
-
-    _recalculateDots() {
-        const activeIndicators = this._getActiveIndicators();
-        const nIndicators = activeIndicators.length;
-        const targetIndicators = this._workspacesAdjustment.upper;
-        let remaining = Math.abs(nIndicators - targetIndicators);
-        while (remaining--) {
-            if (nIndicators < targetIndicators) {
-                const indicator = new CloneWorkspaceDot();
-                this.add_child(indicator);
-                indicator.scaleIn();
-            } else {
-                const indicator = activeIndicators[nIndicators - remaining - 1];
-                indicator.scaleOutAndDestroy();
-            }
-        }
-        this._updateExpansion();
-    }
-
-    _updateExpansion() {
-        const nIndicators = this._getActiveIndicators().length;
-        const activeWorkspace = this._workspacesAdjustment.value;
-        let widthMultiplier;
-        if (nIndicators <= 2)
-            widthMultiplier = 3.625;
-        else if (nIndicators <= 5)
-            widthMultiplier = 3.25;
-        else
-            widthMultiplier = 2.75;
-        this.get_children().forEach((indicator, index) => {
-            const distance = Math.abs(index - activeWorkspace);
-            indicator.expansion = Math.clamp(1 - distance, 0, 1);
-            indicator.widthMultiplier = widthMultiplier;
-        });
-    }
-
-    destroy() {
-        if (this._workspacesAdjustment) {
-            this._workspacesAdjustment.disconnectObject(this);
-            this._workspacesAdjustment = null;
-        }
-        super.destroy();
-    }
-});
-
 const SizedClone = GObject.registerClass(
 class SizedClone extends Clutter.Clone {
     _init(params) {
@@ -530,7 +389,7 @@ class CloneTopBar extends St.BoxLayout {
                     this._menuCloseIds.delete(role);
                 }
             });
-            this._menuCloseIds.set(role, id);
+            this._menuCloseIds.set(role, {id, menu, originalSource});
         }
     }
 
@@ -544,17 +403,18 @@ class CloneTopBar extends St.BoxLayout {
             this._settingId = 0;
         }
         if (this._menuCloseIds) {
-            for (const [role, id] of this._menuCloseIds) {
+            for (const {id, menu, originalSource} of this._menuCloseIds.values()) {
                 try {
-                    const ind = Main.panel.statusArea?.[role];
-                    if (ind && ind.menu) {
-                        // A menu destroyed without closing takes its handlers
-                        // with it; disconnecting a dead id is glib's
-                        // "has no handler with id" warning, not an exception.
-                        if (GObject.signal_handler_is_connected(ind.menu, id))
-                            ind.menu.disconnect(id);
-                        ind.menu.sourceActor = ind;
-                    }
+                    // A menu destroyed without closing takes its handlers
+                    // with it; disconnecting a dead id is glib's
+                    // "has no handler with id" warning, not an exception.
+                    if (GObject.signal_handler_is_connected(menu, id))
+                        menu.disconnect(id);
+                    // Restore what the menu had before the clone borrowed it,
+                    // the same as the close path does; the indicator itself is
+                    // not necessarily the original source.
+                    if (originalSource)
+                        menu.sourceActor = originalSource;
                 } catch (_e) { /* already disconnected */ }
             }
             this._menuCloseIds.clear();
@@ -577,7 +437,6 @@ class ClonePanelBox {
         this._monitorIndex = monitorIndex;
         this._monitor = null;
         this._geometryIdleId = 0;
-        this._allocationChangedId = 0;
 
         this.panelBox = new St.BoxLayout({
             name: 'alienwareCloneTopBarBox',
@@ -589,6 +448,15 @@ class ClonePanelBox {
         this.panel = new CloneTopBar(monitorIndex, settings);
         this.panelBox.add_child(this.panel);
 
+        // Geometry first: addChrome() stacks the actor on the stage at once,
+        // so it should not start life at the default 0x0 size.
+        this._height = this._nativePanelHeight();
+        this._setMonitorData(monitor);
+        if (this._monitor) {
+            this.panelBox.set_position(this._monitor.x, this._monitor.y);
+            this.panelBox.set_size(this._monitor.width, this._height);
+        }
+
         PanelHost.addChrome(this.panelBox, {
             trackFullscreen: true,
             affectsStruts: true,
@@ -596,13 +464,6 @@ class ClonePanelBox {
 
         Main.ctrlAltTabManager.addGroup(this.panel, 'Top Bar',
             'shell-focus-top-bar-symbolic', {sortGroup: CtrlAltTab.SortGroup.TOP});
-
-        this._height = this._nativePanelHeight();
-        this._setMonitorData(monitor);
-        if (this._monitor) {
-            this.panelBox.set_position(this._monitor.x, this._monitor.y);
-            this.panelBox.set_size(this._monitor.width, this._height);
-        }
 
         try {
             Main.uiGroup.set_child_below_sibling(this.panelBox, Main.layoutManager.panelBox);
@@ -632,16 +493,6 @@ class ClonePanelBox {
             Math.round(this.panelBox.width) !== this._monitor.width ||
             Math.round(this.panelBox.height) !== this._height
         );
-    }
-
-    _onAllocationChanged() {
-        if (this._geometryIdleId || !this.panelBox || !this._monitor) return;
-        if (!this._needsUpdate()) return;
-        this._geometryIdleId = GLib.idle_add(GLib.PRIORITY_DEFAULT, () => {
-            this._geometryIdleId = 0;
-            this._applyGeometry();
-            return GLib.SOURCE_REMOVE;
-        });
     }
 
     _setMonitorData(monitor) {
@@ -676,10 +527,6 @@ class ClonePanelBox {
         if (this._geometryIdleId) {
             GLib.source_remove(this._geometryIdleId);
             this._geometryIdleId = 0;
-        }
-        if (this._allocationChangedId && this.panelBox) {
-            this.panelBox.disconnect(this._allocationChangedId);
-            this._allocationChangedId = 0;
         }
         try { Main.ctrlAltTabManager.removeGroup(this.panel); } catch (_e) { /* already disconnected */ }
         if (this.panel) {

@@ -358,6 +358,8 @@ export const AlbumArt = GObject.registerClass(
 
     //  Cover art loading
     loadCover(url, forceRefresh = false) {
+      // Callers can outlive the widget; touching the destroyed style actor warns.
+      if (this._isDestroyed) return;
       if (!forceRefresh && this._currentArtUrl === url) return;
       this._currentArtUrl = url;
       // A download still running for a previous track must not overwrite this one.
@@ -379,6 +381,7 @@ export const AlbumArt = GObject.registerClass(
     }
 
     _setCoverImage(imageUrl) {
+      if (this._isDestroyed) return;
       const { labelD } = _labelGeom(_artSize(this._settings));
 
       const style = `
@@ -398,6 +401,7 @@ export const AlbumArt = GObject.registerClass(
     }
 
     _applyCoverStyle(style) {
+      if (this._isDestroyed) return;
       const changed = this._vinylCoverImage.style !== style;
       this._vinylCoverImage.style = style;
       // Soft cross-in on track change instead of a hard swap (no-op while
@@ -477,6 +481,7 @@ export const AlbumArt = GObject.registerClass(
     }
 
     setDefaultCover() {
+      if (this._isDestroyed) return;
       this._currentArtUrl = null;
       const { labelD } = _labelGeom(_artSize(this._settings));
 

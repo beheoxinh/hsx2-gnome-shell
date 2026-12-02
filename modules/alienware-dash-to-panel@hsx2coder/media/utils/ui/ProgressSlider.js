@@ -296,8 +296,9 @@ export const ProgressSlider = GObject.registerClass(
         return;
 
       this._pendingPositionCall = true;
+      const askedPlayer = this._playerName;
       Gio.DBus.session.call(
-        this._playerName,
+        askedPlayer,
         "/org/mpris/MediaPlayer2",
         "org.freedesktop.DBus.Properties",
         "Get",
@@ -308,7 +309,9 @@ export const ProgressSlider = GObject.registerClass(
         null,
         (conn, result) => {
           this._pendingPositionCall = false;
-          if (this._isDestroyed || this._sliderDragging) return;
+          // A reply for a player the user has since switched away from must not
+          // land in the current player's snapshot or set its lost flag.
+          if (this._isDestroyed || this._sliderDragging || askedPlayer !== this._playerName) return;
           try {
             const reply = conn.call_finish(result);
             const pos = reply.recursiveUnpack()[0];

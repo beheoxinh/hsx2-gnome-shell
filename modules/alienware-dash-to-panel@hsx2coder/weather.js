@@ -78,6 +78,8 @@ export const WeatherStatus = GObject.registerClass(
       this._weather = null
       this._lat = null
       this._lon = null
+      // true while _lat/_lon are the hard-coded fallback, so the next poll re-resolves
+      this._coordsFallback = false
       this._timerId = 0
       this._geoPending = false
       this._wxPending = false
@@ -231,7 +233,7 @@ export const WeatherStatus = GObject.registerClass(
     }
 
     _execQuery() {
-      if (!this._lat || !this._lon) {
+      if (!this._lat || !this._lon || this._coordsFallback) {
         this._resolveCoords()
         return
       }
@@ -246,6 +248,7 @@ export const WeatherStatus = GObject.registerClass(
         if (pts && pts[0]) {
           this._lat = pts[0][0] * 180 / Math.PI
           this._lon = pts[0][1] * 180 / Math.PI
+          this._coordsFallback = false
           this._fetchWeather()
           return
         }
@@ -274,6 +277,7 @@ export const WeatherStatus = GObject.registerClass(
             if (data && data.lat && data.lon) {
               this._lat = data.lat
               this._lon = data.lon
+              this._coordsFallback = false
               this._fetchWeather()
             } else {
               this._fallbackCoords()
@@ -286,6 +290,7 @@ export const WeatherStatus = GObject.registerClass(
     _fallbackCoords() {
       this._lat = 21.0167
       this._lon = 105.8
+      this._coordsFallback = true
       this._fetchWeather()
     }
 

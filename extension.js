@@ -457,15 +457,26 @@ export default class AlienwareSuiteExtension extends Extension {
         if (own.query_exists(null))
             files.push(own);
         const modulesDir = this.dir.get_child('modules');
-        const names = modulesDir.enumerate_children('standard::name', Gio.DIRECTORY_QUERY_FLAGS_NONE, null);
-        let info;
-        while ((info = names.next_file(null)) !== null) {
-            const child = modulesDir.get_child(info.get_name());
-            if (!child.query_file_type(Gio.FileQueryInfoFlags.NONE, null))
-                continue;
-            const css = child.get_child('stylesheet.css');
-            if (css.query_exists(null))
-                files.push(css);
+        // Runs on every unlock: an enumerator left open is a file descriptor
+        // held until GC, and a throw here must not skip the suite's own sheet.
+        let names = null;
+        try {
+            names = modulesDir.enumerate_children('standard::name', Gio.DIRECTORY_QUERY_FLAGS_NONE, null);
+            let info;
+            while ((info = names.next_file(null)) !== null) {
+                const child = modulesDir.get_child(info.get_name());
+                if (!child.query_file_type(Gio.FileQueryInfoFlags.NONE, null))
+                    continue;
+                const css = child.get_child('stylesheet.css');
+                if (css.query_exists(null))
+                    files.push(css);
+            }
+        } catch (e) {
+            logError(e, '[alienware-suite] listing module stylesheets');
+        } finally {
+            try {
+                names?.close(null);
+            } catch {}
         }
 
         let loaded = 0;

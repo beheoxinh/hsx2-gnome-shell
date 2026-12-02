@@ -491,7 +491,9 @@ export const Panel = GObject.registerClass(
 
       this.menuManager._changeMenu = this.menuManager._oldChangeMenu
 
-      this._unmappedButtons.forEach((a) => this._disconnectVisibleId(a))
+      // iterate a copy: _disconnectVisibleId() splices this same array
+      const unmappedButtons = [...this._unmappedButtons]
+      unmappedButtons.forEach((a) => this._disconnectVisibleId(a))
 
       if (this.statusArea.dateMenu) {
         this.statusArea.dateMenu._clockDisplay.text =
@@ -1695,14 +1697,20 @@ export const Panel = GObject.registerClass(
           if (Config.PACKAGE_VERSION >= '48') args.push(event)
 
           let showWsPopup = SETTINGS.get_boolean('scroll-panel-show-ws-popup')
-          showWsPopup
-            ? 0
-            : (Main.wm._workspaceSwitcherPopup = { display: () => {} })
+          // restore the real popup afterwards: nulling it orphaned a live popup
+          // that was never destroyed
+          const savedWsPopup = Main.wm._workspaceSwitcherPopup
+          if (!showWsPopup)
+            Main.wm._workspaceSwitcherPopup = { display: () => {} }
 
-          Main.wm._showWorkspaceSwitcher.call(Main.wm, ...args, {
-            get_name: () => 'switch---' + direction,
-          })
-          showWsPopup ? 0 : (Main.wm._workspaceSwitcherPopup = null)
+          try {
+            Main.wm._showWorkspaceSwitcher.call(Main.wm, ...args, {
+              get_name: () => 'switch---' + direction,
+            })
+          } finally {
+            if (!showWsPopup)
+              Main.wm._workspaceSwitcherPopup = savedWsPopup
+          }
         } else if (direction && scrollAction === 'CYCLE_WINDOWS') {
           let windows = this.taskbar
             .getAppInfos()

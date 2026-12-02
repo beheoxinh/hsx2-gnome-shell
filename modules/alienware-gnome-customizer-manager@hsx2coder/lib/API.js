@@ -11,6 +11,7 @@ import {
     restoreShellAttentionHandlers,
     setFocusOnDemand,
 } from './attentionHandlers.js';
+import {addWorkspacesBoxPatch} from '../../../lib/workspacesBoxLayout.js';
 
 const XY_POSITION = {
     TOP_START: 0,
@@ -48,6 +49,13 @@ export class API
      * @type {object}
      */
     #originals = {};
+
+    /**
+     * App-grid height record in the shared workspaces-box patch, and its
+     * unsubscribe; the top bar owns the search-entry part of the same patch.
+     */
+    #wsBoxRec = {appGridHeight: undefined};
+    #wsBoxOff = null;
 
     /**
      * whether St animations are inhibited by animationsDisable()
@@ -756,35 +764,11 @@ export class API
 
     #computeWorkspacesBoxForStateChanged()
     {
-        let controlsLayout = this._main.overview._overview._controls.layout_manager;
-
-        if (!this.#originals['computeWorkspacesBoxForState']) {
-            this.#originals['computeWorkspacesBoxForState']
-            = controlsLayout._computeWorkspacesBoxForState;
-        }
-
-        controlsLayout._computeWorkspacesBoxForState = (state, box, searchHeight, ...args) => {
-
-            let inAppGrid = state === this._overviewControls.ControlsState.APP_GRID;
-
-            if (inAppGrid && !this._searchEntryVisibility) {
-                // We need some spacing on top of workspace box in app grid
-                // when the search entry is not visible.
-                searchHeight = 40;
-            }
-
-            box = this.#originals['computeWorkspacesBoxForState'].call(
-                controlsLayout, state, box, searchHeight, ...args);
-
-            if (inAppGrid && this._workspacesInAppGridHeight !== undefined) {
-                box.set_size(
-                    box.get_width(),
-                    this._workspacesInAppGridHeight
-                );
-            }
-
-            return box;
-        };
+        // Shared, refcounted patch (AGENT.md 1.5): a private wrapper here was
+        // dropped when the top bar restored the shell function, or restored
+        // after this module was disabled.
+        this.#wsBoxRec.appGridHeight = this._workspacesInAppGridHeight;
+        this.#wsBoxOff ??= addWorkspacesBoxPatch(this.#wsBoxRec);
 
         // Since workspace background has shadow around it, it can cause
         // unwanted shadows in app grid when the workspace height is 0.
@@ -821,14 +805,9 @@ export class API
      */
     #computeWorkspacesBoxForStateSetDefault()
     {
-        if (!this.#originals['computeWorkspacesBoxForState']) {
-            return;
-        }
-
-        let controlsLayout = this._main.overview._overview._controls.layout_manager;
-
-        controlsLayout._computeWorkspacesBoxForState
-        = this.#originals['computeWorkspacesBoxForState'];
+        this.#wsBoxOff?.();
+        this.#wsBoxOff = null;
+        this.#wsBoxRec.appGridHeight = undefined;
 
         if (this._appButtonForComputeWorkspacesSignal) {
             let showAppsButton = this._main.overview.dash.showAppsButton;

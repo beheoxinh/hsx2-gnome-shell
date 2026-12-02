@@ -197,6 +197,15 @@ export const SwitcherList = GObject.registerClass({
         });
     }
 
+    // GNOME's vfunc_get_preferred_width walks this._items via _maxChildWidth(),
+    // which calls get_preferred_width() on buttons already disposed with the list.
+    vfunc_get_preferred_width(forHeight) {
+        if (this._isDestroyed)
+            return [0, 0];
+
+        return super.vfunc_get_preferred_width(forHeight);
+    }
+
     vfunc_get_preferred_height() {
         if (this._isDestroyed)
             return [0, 0];

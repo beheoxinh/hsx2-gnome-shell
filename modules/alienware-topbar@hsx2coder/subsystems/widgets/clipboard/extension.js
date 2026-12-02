@@ -156,6 +156,11 @@ const ClipboardIndicator = GObject.registerClass({
         this.menu.connect('open-state-changed', (menu, isOpen) => {
             if (!isOpen)
                 this.menu.sourceActor = this;
+            this._menuOpen = isOpen;
+            if (isOpen)
+                this._startTimerLabelInterval();
+            else
+                this._stopTimerLabelInterval();
         });
 
         this.extension = extension;
@@ -1157,9 +1162,7 @@ const ClipboardIndicator = GObject.registerClass({
                 this._clearHistory(true);
                 this._scheduleNextHistoryClear();
             }, timeoutMs);
-            this._timerIntervalId = setInterval(() => {
-                this._updateIntervalTimer();
-            }, 1000);
+            this._startTimerLabelInterval();
         }
     }
 
@@ -1181,7 +1184,7 @@ const ClipboardIndicator = GObject.registerClass({
     _scheduleNextHistoryClear() {
         this._fetchSettings();
 
-        clearInterval(this._timerIntervalId);
+        this._stopTimerLabelInterval();
         if (this._historyClearTimeoutId) {
             clearTimeout(this._historyClearTimeoutId);
             this._historyClearTimeoutId = null;
@@ -1199,9 +1202,7 @@ const ClipboardIndicator = GObject.registerClass({
         this.extension.settings.set_int(PrefsFields.NEXT_HISTORY_CLEAR, NEXT_HISTORY_CLEAR);
 
         this._updateIntervalTimer();
-        this._timerIntervalId = setInterval(() => {
-            this._updateIntervalTimer();
-        }, 1000);
+        this._startTimerLabelInterval();
 
         this._historyClearTimeoutId = setTimeout(() => {
             this._clearHistory(true);
@@ -1219,6 +1220,22 @@ const ClipboardIndicator = GObject.registerClass({
         this._timerIntervalId = null;
         this._updateIntervalTimer();
         this.extension.settings.set_int(PrefsFields.NEXT_HISTORY_CLEAR, -1);
+    }
+
+    // The 1 s tick only repaints the countdown label, which is visible only
+    // while the menu is open. The clear timeout is separate and always runs.
+    _startTimerLabelInterval() {
+        if (!this._menuOpen || !CLEAR_HISTORY_ON_INTERVAL || this._timerIntervalId)
+            return;
+        this._timerIntervalId = setInterval(() => this._updateIntervalTimer(), 1000);
+        this._updateIntervalTimer();
+    }
+
+    _stopTimerLabelInterval() {
+        if (this._timerIntervalId) {
+            clearInterval(this._timerIntervalId);
+            this._timerIntervalId = null;
+        }
     }
 
     _updateIntervalTimer() {
@@ -1915,7 +1932,7 @@ const ClipboardIndicator = GObject.registerClass({
         if (this._pastingKeypressTimeout) clearTimeout(this._pastingKeypressTimeout);
         if (this._pastingResetTimeout) clearTimeout(this._pastingResetTimeout);
         if (this._historyClearTimeoutId) clearTimeout(this._historyClearTimeoutId);
-        if (this._timerIntervalId) clearInterval(this._timerIntervalId);
+        this._stopTimerLabelInterval();
         if (this._blinkAnimationTimeout) clearTimeout(this._blinkAnimationTimeout);
     }
 

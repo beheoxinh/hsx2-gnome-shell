@@ -2,6 +2,14 @@ import Clutter from "gi://Clutter";
 import GLib from "gi://GLib";
 import * as Main from "resource:///org/gnome/shell/ui/main.js";
 
+function _teardownStep(step) {
+  try {
+    step();
+  } catch (e) {
+    console.warn("[dash-to-panel] IndicatorEventHandlers teardown: " + ((e && e.message) ? e.message : e));
+  }
+}
+
 export class IndicatorEventHandlers {
   constructor(indicator) {
     this._indicator = indicator;
@@ -594,14 +602,15 @@ export class IndicatorEventHandlers {
   }
 
   destroy() {
-    this._indicator._controls?.disconnectObject(this);
-    this._indicator._panelUI?.panelPrevBtn?.disconnectObject(this);
-    this._indicator._panelUI?.panelPlayBtn?.disconnectObject(this);
-    this._indicator._panelUI?.panelNextBtn?.disconnectObject(this);
-    Main.sessionMode?.disconnectObject(this);
-
-    this.removeWindowMonitoring();
-    this._cancelSessionOperations();
+    // Each step runs on its own: one throwing disconnect used to skip the rest,
+    // leaving the global.stage captured-event handler connected after teardown.
+    _teardownStep(() => this._indicator._controls?.disconnectObject(this));
+    _teardownStep(() => this._indicator._panelUI?.panelPrevBtn?.disconnectObject(this));
+    _teardownStep(() => this._indicator._panelUI?.panelPlayBtn?.disconnectObject(this));
+    _teardownStep(() => this._indicator._panelUI?.panelNextBtn?.disconnectObject(this));
+    _teardownStep(() => Main.sessionMode?.disconnectObject(this));
+    _teardownStep(() => this.removeWindowMonitoring());
+    _teardownStep(() => this._cancelSessionOperations());
   }
 
   // Through the state's tracking so IndicatorState.destroy() cannot remove

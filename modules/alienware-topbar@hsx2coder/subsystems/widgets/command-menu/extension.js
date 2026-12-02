@@ -86,7 +86,15 @@ const CommandMenuPopup = GObject.registerClass(
         });
         item.add_child(label);
         item.connect('activate', () => {
-          GLib.spawn_command_line_async(cmd.command);
+          // spawn_command_line_async() never reaps the child (zombie per
+          // click) and throws on a bad command line inside shell code.
+          try {
+            const [, argv] = GLib.shell_parse_argv(cmd.command);
+            Gio.Subprocess.new(argv, Gio.SubprocessFlags.NONE)
+              .wait_async(null, null);
+          } catch (e) {
+            logError(e, `command menu: failed to run '${cmd.command}'`);
+          }
         });
         menu.addMenuItem(item);
       });

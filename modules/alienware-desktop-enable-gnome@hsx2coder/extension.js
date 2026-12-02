@@ -421,6 +421,10 @@ export default class DING extends Extension {
             content += 'copy\n';
         }
 
+        // A D-Bus caller can activate the action without a parameter.
+        if (!parameters) {
+            return;
+        }
         let first = true;
         for (let file of parameters.recursiveUnpack()) {
             if (!first) {
@@ -447,7 +451,19 @@ export default class DING extends Extension {
             this.data.currentProcess.cancel_timer();
             // null once the process has already exited
             this.data.currentProcess.cancellable?.cancel();
-            this.data.currentProcess.subprocess.send_signal(15);
+            const subprocess = this.data.currentProcess.subprocess;
+            subprocess.send_signal(15);
+            // A helper stuck in a Gtk/IO call ignores SIGTERM; without this it
+            // lives on beside its replacement and both draw the desktop. The
+            // timer only holds the subprocess, so it is deliberately not tied
+            // to disable(): it must still fire across a lock/unlock.
+            GLib.timeout_add_seconds(GLib.PRIORITY_LOW, 2, () => {
+                try {
+                    if (subprocess.get_identifier())
+                        subprocess.force_exit();
+                } catch (e) {}
+                return GLib.SOURCE_REMOVE;
+            });
         }
         this.data.currentProcess = null;
         this.data.x11Manager.setWaylandClient(null);
@@ -528,14 +544,25 @@ export default class DING extends Extension {
             return;
         }
 
-        let fileEnum = procFolder.enumerate_children('standard::*', Gio.FileQueryInfoFlags.NONE, null);
-        let info;
         let entries = [];
-        while ((info = fileEnum.next_file(null))) {
-            let filename = info.get_name();
-            if (filename) {
-                entries.push(filename);
+        let fileEnum = null;
+        try {
+            // Only the name is needed; '*' made Gio stat every /proc entry.
+            fileEnum = procFolder.enumerate_children('standard::name', Gio.FileQueryInfoFlags.NONE, null);
+            let info;
+            while ((info = fileEnum.next_file(null))) {
+                let filename = info.get_name();
+                // Only pid directories can hold a process cmdline.
+                if (filename && /^[0-9]+$/.test(filename)) {
+                    entries.push(filename);
+                }
             }
+        } catch (e) {
+            logError(e, 'DING /proc scan');
+        } finally {
+            try {
+                fileEnum?.close(null);
+            } catch (e) {}
         }
 
         this._killOldDesktopProcesses(entries);

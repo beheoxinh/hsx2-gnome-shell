@@ -144,11 +144,16 @@ export class DesktopIconsUsableAreaClass {
       GLib.source_remove(this._timedMarginsID)
       this._timedMarginsID = 0
     }
+    this._destroyed = true
+    // Cleared now, not through _changedMargins(): a timer armed after teardown
+    // would fire later and push margins from a disabled object.
+    // null (not {}) makes DING drop our entry instead of keeping an empty one.
     this._margins = null
-    this._changedMargins()
+    try { this._sendMarginsToAll() } catch (_e) {}
   }
 
   _changedMargins() {
+    if (this._destroyed) return
     if (this._timedMarginsID) {
       GLib.source_remove(this._timedMarginsID); this._timedMarginsID = null;
     }

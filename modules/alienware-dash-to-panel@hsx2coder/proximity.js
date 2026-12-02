@@ -60,7 +60,10 @@ class ProximityActorWatch extends ProximityRectWatch {
   }
 
   destroy() {
-    this.actor.disconnect(this._allocationChangedId)
+    // the watched actor may already be disposed (its destroy tears the handler down too)
+    try {
+      this.actor.disconnect(this._allocationChangedId)
+    } catch (_) {}
   }
 
   _updateWatchRect() {

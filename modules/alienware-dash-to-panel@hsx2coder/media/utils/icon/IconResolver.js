@@ -4,6 +4,29 @@ import Clutter from "gi://Clutter";
 export const _iconCache = new Map();
 const _monoCache = new Map();
 
+// Gio.AppInfo.get_all() walks every desktop entry on disk. It ran on the shell
+// main loop for each cache miss, so the list is kept until the monitor reports
+// a change. The monitor is module-level: it has no destroy() and one instance
+// is shared across enable/disable cycles.
+let _allApps = null;
+let _appMonitor = null;
+// bus name -> { sig, name }; sig is the candidate token set the name was matched with
+const _displayNameCache = new Map();
+
+function _invalidateAppList() {
+  _allApps = null;
+  _displayNameCache.clear();
+}
+
+function _getAllApps() {
+  if (!_appMonitor) {
+    _appMonitor = Gio.AppInfoMonitor.get();
+    _appMonitor.connect("changed", _invalidateAppList);
+  }
+  if (!_allApps) _allApps = Gio.AppInfo.get_all();
+  return _allApps;
+}
+
 const _IDENTITY_DESKTOP_MAP = new Map([
   ["firefox", "firefox.desktop"],
   ["firefox esr", "firefox-esr.desktop"],
@@ -187,8 +210,7 @@ export function resolveGicon(playerName, manager) {
     const knownId = _identityToDesktopId(identity);
     if (knownId) {
       try {
-        const allApps = Gio.AppInfo.get_all();
-        for (const app of allApps) {
+        for (const app of _getAllApps()) {
           const rawId = (app.get_id() || "").toLowerCase();
           if (rawId === knownId || rawId === knownId.replace(/\.desktop$/, "")) {
             const gi = app.get_icon();
@@ -206,11 +228,10 @@ export function resolveGicon(playerName, manager) {
     _iconCache.set(playerName, null);
     try {
       const cand = _buildCandidateTokens(playerName, manager);
-      const allApps = Gio.AppInfo.get_all();
       let bestApp = null;
       let bestScore = 0;
 
-      for (const app of allApps) {
+      for (const app of _getAllApps()) {
         const score = _scoreApp(app, cand.segments, cand.exact, identity);
         if (score > 0 && score > bestScore) {
           bestScore = score;
@@ -361,17 +382,28 @@ export function resolveDisplayName(playerName, manager) {
       }
     }
 
+    // Re-match when the candidate tokens change (desktop entry or identity
+    // arriving later), so a name is never reused for a different token set.
     const cand = _buildCandidateTokens(playerName, manager);
-    const allApps = Gio.AppInfo.get_all();
-
-    for (const app of allApps) {
-      const rawId = (app.get_id() || "").toLowerCase();
-      const noSuffix = rawId.endsWith(".desktop") ? rawId.slice(0, -8) : rawId;
-      if (cand.exact.has(rawId) || cand.exact.has(noSuffix)) {
-        const n = app.get_display_name();
-        if (n) return n;
+    const sig = [...cand.exact].join("|");
+    let hit = _displayNameCache.get(playerName);
+    if (!hit || hit.sig !== sig) {
+      let name = null;
+      for (const app of _getAllApps()) {
+        const rawId = (app.get_id() || "").toLowerCase();
+        const noSuffix = rawId.endsWith(".desktop") ? rawId.slice(0, -8) : rawId;
+        if (cand.exact.has(rawId) || cand.exact.has(noSuffix)) {
+          const n = app.get_display_name();
+          if (n) {
+            name = n;
+            break;
+          }
+        }
       }
+      hit = { sig, name };
+      _displayNameCache.set(playerName, hit);
     }
+    if (hit.name) return hit.name;
   } catch (_) {console.warn('[dash-to-panel] ?: ' + ((_ && _.message) ? _.message : _)) }
 
   if (playerName) {
@@ -391,4 +423,5 @@ export function resolveDisplayName(playerName, manager) {
 export function clearIconCache() {
   _iconCache.clear();
   _monoCache.clear();
+  _invalidateAppList();
 }
