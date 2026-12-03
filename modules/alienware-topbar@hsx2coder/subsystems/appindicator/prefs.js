@@ -22,6 +22,7 @@ const SettingsKey = {
     ICON_CONTRAST: 'icon-contrast',
     TRAY_POS: 'tray-pos',
     CUSTOM_ICONS: 'custom-icons',
+    HIDDEN_ICONS: 'hidden-icons',
 };
 
 export default class DockPreferences extends ExtensionPreferences {

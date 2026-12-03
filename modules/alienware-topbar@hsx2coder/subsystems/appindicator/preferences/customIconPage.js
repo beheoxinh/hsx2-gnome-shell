@@ -4,12 +4,19 @@
 //
 // Top group: the tray icons that are running now, read straight from the
 // StatusNotifierWatcher on the session bus, with their real icon, title and
-// Indicator ID. "Customize" turns one into a rule below.
+// Indicator ID. "Customize" turns one into a rule below; the eye button
+// hides it from the top bar.
 //
-// Bottom group: the rules stored in "custom-icons" (a(sss): ID, icon,
-// attention icon). Each rule has an ID field (with a menu of running IDs),
-// and two icon fields with the suite's shared icon picker. Changes are saved
-// as they are made; a rule is stored once it has both an ID and an icon.
+// Middle group: "hidden-icons" (as): IDs, Titles or legacy tray window
+// classes that are not shown.
+//
+// Bottom group: the rules stored in "custom-icons" (a(sss): ID or Title,
+// icon, attention icon). Each rule has an ID field (with a menu of running
+// IDs), and two icon fields with the suite's shared icon picker. Changes are
+// saved as they are made; a rule is stored once it has both an ID and an icon.
+//
+// A rule names an app by its ID, or by its Title when several running apps
+// share one ID (every Tauri app registers "tray-icon tray app main-tray").
 
 import Adw from 'gi://Adw';
 import Gdk from 'gi://Gdk';
@@ -20,7 +27,7 @@ import Gtk from 'gi://Gtk';
 import {gettext as _} from 'resource:///org/gnome/Shell/Extensions/js/extensions/prefs.js';
 
 import {createIconRow, setIconPreview} from '../../../../../lib/ui/iconPicker.js';
-import {customIconPatternMatches, findCustomIconRule} from '../customIconMatch.js';
+import {customIconPatternMatches, findCustomIconRule, isHiddenIndicator, ruleKeyFor} from '../customIconMatch.js';
 
 const WATCHER_NAME = 'org.kde.StatusNotifierWatcher';
 const WATCHER_PATH = '/StatusNotifierWatcher';
@@ -89,13 +96,15 @@ async function scanIndicators() {
         }
         return null;
     }));
-    // One row per ID: apps that register twice show once.
-    const byId = new Map();
+    // One row per app: an app that registers twice shows once, but apps that
+    // share an ID and differ by Title (Tauri) each get a row.
+    const byKey = new Map();
     for (const item of items) {
-        if (item?.id && !byId.has(item.id))
-            byId.set(item.id, item);
+        const key = `${item?.id}\n${item?.title}`;
+        if (item?.id && !byKey.has(key))
+            byKey.set(key, item);
     }
-    return [...byId.values()].sort((a, b) =>
+    return [...byKey.values()].sort((a, b) =>
         (a.title || a.id).localeCompare(b.title || b.id));
 }
 
@@ -154,6 +163,7 @@ class AppIndicatorCustomIconPage extends Adw.PreferencesPage {
         });
         this._settings = settings;
         this._key = settingsKey.CUSTOM_ICONS;
+        this._hiddenKey = settingsKey.HIDDEN_ICONS;
         this._rules = [];
         this._running = null;
         this._saveId = 0;
@@ -162,7 +172,9 @@ class AppIndicatorCustomIconPage extends Adw.PreferencesPage {
         this._lastSaved = null;
 
         this._buildRunningGroup();
+        this._buildHiddenGroup();
         this._buildRulesGroup();
+        this._fillHidden();
 
         for (const [id, name, atName] of this._settings.get_value(this._key).deep_unpack())
             this._addRule({id, name, atName});
@@ -176,6 +188,10 @@ class AppIndicatorCustomIconPage extends Adw.PreferencesPage {
             const now = JSON.stringify(this._settings.get_value(this._key).deep_unpack());
             if (now !== this._lastSaved)
                 this._reloadRules();
+        });
+        this._hiddenId = this._settings.connect(`changed::${this._hiddenKey}`, () => {
+            this._fillHidden();
+            this._fillRunning();
         });
 
         const bus = Gio.DBus.session;
@@ -192,7 +208,8 @@ class AppIndicatorCustomIconPage extends Adw.PreferencesPage {
     _buildRunningGroup() {
         this._runningGroup = new Adw.PreferencesGroup({
             title: _('Running Tray Icons'),
-            description: _('Tray icons shown in the top bar right now. Customize one to replace its icon.'),
+            description: _('Tray icons of the apps running now. Customize one to replace its icon, ' +
+                'or use the eye button to hide it from the top bar.'),
         });
         const refresh = new Gtk.Button({
             icon_name: 'view-refresh-symbolic',
@@ -223,6 +240,7 @@ class AppIndicatorCustomIconPage extends Adw.PreferencesPage {
             return;
         this._running = items;
         this._fillRunning();
+        this._fillHidden();
         for (const rule of this._rules)
             this._updateRuleHeader(rule);
     }
@@ -251,17 +269,31 @@ class AppIndicatorCustomIconPage extends Adw.PreferencesPage {
             return;
         }
         const rules = this._storedRules();
+        const hiddenPatterns = this._hiddenPatterns();
         for (const item of this._running) {
+            const hidden = isHiddenIndicator(hiddenPatterns, item);
             const row = new Adw.ActionRow({
                 title: esc(item.title || item.id),
-                subtitle: esc(`ID: ${item.id}`),
+                subtitle: esc(hidden ? `${_('Hidden')} · ID: ${item.id}` : `ID: ${item.id}`),
                 subtitle_selectable: true,
             });
             const image = new Gtk.Image({pixel_size: 24, valign: Gtk.Align.CENTER});
             setIndicatorPreview(image, item);
+            if (hidden)
+                image.opacity = 0.4;
             row.add_prefix(image);
 
-            const rule = findCustomIconRule(rules, item.id);
+            const eye = new Gtk.Button({
+                icon_name: hidden ? 'view-conceal-symbolic' : 'view-reveal-symbolic',
+                tooltip_text: hidden ? _('Hidden — show it in the top bar again')
+                    : _('Shown — hide it from the top bar'),
+                valign: Gtk.Align.CENTER,
+                css_classes: hidden ? ['flat', 'error'] : ['flat'],
+            });
+            eye.connect('clicked', () => this._toggleHidden(item, !hidden));
+            row.add_suffix(eye);
+
+            const rule = findCustomIconRule(rules, item.id, item.title);
             if (rule) {
                 const custom = new Gtk.Image({pixel_size: 24, valign: Gtk.Align.CENTER});
                 setIconPreview(custom, rule[1]);
@@ -288,7 +320,7 @@ class AppIndicatorCustomIconPage extends Adw.PreferencesPage {
         // the icon the app uses now (handy to start from).
         let rule = storedRule ? this._rules.find(r => r.id === storedRule[0]) : null;
         if (!rule) {
-            rule = this._addRule({id: item.id, name: '', atName: ''});
+            rule = this._addRule({id: ruleKeyFor(item, this._running ?? []), name: '', atName: ''});
             this._updateEmpty();
         }
         rule.row.expanded = true;
@@ -296,13 +328,108 @@ class AppIndicatorCustomIconPage extends Adw.PreferencesPage {
         rule.iconRow.grab_focus();
     }
 
+    // ── Hidden tray icons ──
+
+    _buildHiddenGroup() {
+        this._hiddenGroup = new Adw.PreferencesGroup({
+            title: _('Hidden Tray Icons'),
+            description: _('Not shown in the top bar; the apps keep running. Hide one with the eye button ' +
+                'above, or add an Indicator ID, a Title or a legacy tray window class ("*" is a wildcard).'),
+        });
+        this._hiddenEntry = new Adw.EntryRow({
+            title: _('Add by Indicator ID, Title or pattern'),
+            show_apply_button: true,
+        });
+        this._hiddenEntry.connect('apply', () => {
+            const value = this._hiddenEntry.text.trim();
+            if (value)
+                this._setHiddenPatterns([...this._hiddenPatterns().filter(p => p !== value), value]);
+            this._hiddenEntry.text = '';
+        });
+        const pick = new Gtk.MenuButton({
+            icon_name: 'find-location-symbolic',
+            tooltip_text: _('Pick a running tray icon'),
+            valign: Gtk.Align.CENTER,
+            css_classes: ['flat'],
+        });
+        const popover = new Gtk.Popover();
+        popover.connect('show', () => this._fillRunningPopover(popover, item => {
+            this._hiddenEntry.text = ruleKeyFor(item, this._running ?? []);
+            this._hiddenEntry.grab_focus();
+        }));
+        pick.popover = popover;
+        this._hiddenEntry.add_suffix(pick);
+        this._hiddenGroup.add(this._hiddenEntry);
+        this._hiddenRows = [];
+        this.add(this._hiddenGroup);
+    }
+
+    _hiddenPatterns() {
+        return this._settings.get_strv(this._hiddenKey);
+    }
+
+    _setHiddenPatterns(patterns) {
+        this._settings.set_strv(this._hiddenKey, [...new Set(patterns.filter(Boolean))]);
+    }
+
+    // Hide: add the item's ID (or Title when the ID is shared). Show: drop
+    // every pattern that names it, so it really comes back.
+    _toggleHidden(item, hide) {
+        const patterns = this._hiddenPatterns();
+        if (hide)
+            this._setHiddenPatterns([...patterns, ruleKeyFor(item, this._running ?? [])]);
+        else
+            this._setHiddenPatterns(patterns.filter(p => !isHiddenIndicator([p], item)));
+    }
+
+    _fillHidden() {
+        for (const row of this._hiddenRows)
+            this._hiddenGroup.remove(row);
+        this._hiddenRows = [];
+
+        for (const pattern of this._hiddenPatterns()) {
+            const matches = (this._running ?? []).filter(item => isHiddenIndicator([pattern], item));
+            let state;
+            if (this._running === null)
+                state = _('Hidden');
+            else if (matches.length)
+                state = `${matches.map(m => m.title || m.id).join(', ')} · ${_('running, hidden')}`;
+            else
+                state = _('Not running now (or a legacy tray icon)');
+            const row = new Adw.ActionRow({
+                title: esc(pattern),
+                subtitle: esc(state),
+                subtitle_selectable: true,
+            });
+            const image = new Gtk.Image({pixel_size: 24, valign: Gtk.Align.CENTER, opacity: 0.4});
+            if (matches.length)
+                setIndicatorPreview(image, matches[0]);
+            else
+                image.icon_name = 'view-conceal-symbolic';
+            row.add_prefix(image);
+            const show = new Gtk.Button({
+                icon_name: 'user-trash-symbolic',
+                tooltip_text: _('Remove — show it in the top bar again'),
+                valign: Gtk.Align.CENTER,
+                css_classes: ['flat'],
+            });
+            show.connect('clicked', () =>
+                this._setHiddenPatterns(this._hiddenPatterns().filter(p => p !== pattern)));
+            row.add_suffix(show);
+            this._hiddenGroup.add(row);
+            this._hiddenRows.push(row);
+        }
+    }
+
     // ── Rules ──
 
     _buildRulesGroup() {
         this._rulesGroup = new Adw.PreferencesGroup({
             title: _('Custom Icons'),
-            description: _('Replace the icon of a tray app. Indicator ID accepts "*" as a wildcard ' +
-                '(e.g. App_status_icon_*). The attention icon is optional and shown while the app asks for attention.'),
+            description: _('Replace the icon of a tray app. The Indicator ID field also takes the app\'s Title ' +
+                '(for apps that share an ID) and "*" as a wildcard (e.g. App_status_icon_*). ' +
+                'The icon is a theme icon or an image file. The attention icon is optional and shown ' +
+                'while the app asks for attention.'),
         });
         const add = new Gtk.Button({
             icon_name: 'list-add-symbolic',
@@ -389,6 +516,12 @@ class AppIndicatorCustomIconPage extends Adw.PreferencesPage {
     }
 
     _fillIdPopover(popover, rule) {
+        this._fillRunningPopover(popover, item => {
+            rule.idRow.text = ruleKeyFor(item, this._running ?? []);
+        });
+    }
+
+    _fillRunningPopover(popover, onPick) {
         const list = new Gtk.ListBox({selection_mode: Gtk.SelectionMode.NONE, css_classes: ['boxed-list']});
         const running = this._running ?? [];
         for (const item of running) {
@@ -402,7 +535,7 @@ class AppIndicatorCustomIconPage extends Adw.PreferencesPage {
             r.add_prefix(image);
             r.connect('activated', () => {
                 popover.popdown();
-                rule.idRow.text = item.id;
+                onPick(item);
             });
             list.append(r);
         }
@@ -423,7 +556,8 @@ class AppIndicatorCustomIconPage extends Adw.PreferencesPage {
 
     _updateRuleHeader(rule) {
         setIconPreview(rule.preview, rule.name, FALLBACK_ICON);
-        const matches = (this._running ?? []).filter(item => customIconPatternMatches(rule.id, item.id));
+        const matches = (this._running ?? []).filter(item =>
+            customIconPatternMatches(rule.id, item.id) || customIconPatternMatches(rule.id, item.title));
         rule.row.title = esc(rule.id || _('New custom icon'));
         let state;
         if (!rule.id || !rule.name)
@@ -521,6 +655,10 @@ class AppIndicatorCustomIconPage extends Adw.PreferencesPage {
         if (this._settingsId) {
             this._settings.disconnect(this._settingsId);
             this._settingsId = 0;
+        }
+        if (this._hiddenId) {
+            this._settings.disconnect(this._hiddenId);
+            this._hiddenId = 0;
         }
     }
 });

@@ -970,8 +970,15 @@ class AppIndicatorsIconActor extends St.Icon {
             if (this.is_mapped())
                 this._updateIcon();
         });
-        Util.connectSmart(this._indicator, 'reset', this,
-            () => this._invalidateIconWhenFullyReady());
+        Util.connectSmart(this._indicator, 'reset', this, () => {
+            this._updateCustomIcons();
+            this._invalidateIconWhenFullyReady();
+        });
+        // A rule may name the indicator by its Title, which can change.
+        Util.connectSmart(this._indicator, 'accessible-name', this, () => {
+            if (this._updateCustomIcons())
+                this._invalidateIconWhenFullyReady();
+        });
 
         const settings = SettingsManager.getDefaultGSettings();
         Util.connectSmart(settings, 'changed::icon-size', this, () =>
@@ -1464,19 +1471,58 @@ class AppIndicatorsIconActor extends St.Icon {
         }
 
         const {theme, name, pixmap} = icon;
-        const commonArgs = [theme, iconType, iconSize];
 
         if (this._customIcons.size) {
-            let customIcon = this._customIcons.get(iconType);
-            if (!await this._createAndSetIcon(customIcon, null, ...commonArgs)) {
-                if (iconType !== SNIconType.OVERLAY) {
-                    customIcon = this._customIcons.get(SNIconType.NORMAL);
-                    await this._createAndSetIcon(customIcon, null, ...commonArgs);
-                }
+            if (iconType === SNIconType.OVERLAY) {
+                // A replaced icon drops the app's overlay badge.
+                await this._createAndSetIcon(null, null, null, iconType, iconSize);
+                return;
             }
-        } else {
-            await this._createAndSetIcon(name, pixmap, ...commonArgs);
+            const custom = this._usableCustomIcon(iconType === SNIconType.ATTENTION
+                ? this._customIcons.get(SNIconType.ATTENTION) || this._customIcons.get(SNIconType.NORMAL)
+                : this._customIcons.get(SNIconType.NORMAL));
+            // A custom icon is a theme icon or a file of the user's: it is
+            // looked up in the default theme, never in the app's
+            // IconThemePath (Electron points that at a temp folder holding
+            // only its own icons, so a theme name was never found there and
+            // the app's icon stayed).
+            if (custom && await this._createAndSetIcon(custom, null, null, iconType, iconSize))
+                return;
         }
+        await this._createAndSetIcon(name, pixmap, theme, iconType, iconSize);
+    }
+
+    // The custom icon as something _getIconData() resolves ("~/" and
+    // file:// expanded), or null when it does not exist, so the app's own
+    // icon is kept instead of a "missing image" one.
+    _usableCustomIcon(value) {
+        let icon = (value ?? '').trim();
+        if (!icon)
+            return null;
+        if (icon.startsWith('file://')) {
+            try {
+                icon = GLib.filename_from_uri(icon)[0];
+            } catch {
+                return null;
+            }
+        } else if (icon === '~' || icon.startsWith('~/')) {
+            icon = GLib.build_filenamev([GLib.get_home_dir(), icon.slice(1)]);
+        }
+
+        let found;
+        if (icon.startsWith('/'))
+            found = GLib.file_test(icon, GLib.FileTest.IS_REGULAR);
+        else
+            found = Util.getDefaultTheme().has_icon?.(icon) ?? true;
+        if (!found) {
+            if (this._missingCustomIcon !== icon) {
+                this._missingCustomIcon = icon;
+                Util.Logger.warn(`${this.debugId}, custom icon '${icon}' not found; keeping the app's icon`);
+            }
+            return null;
+        }
+        delete this._missingCustomIcon;
+        return icon;
     }
 
     async _createAndSetIcon(name, pixmap, theme, iconType, iconSize) {
@@ -1651,18 +1697,24 @@ class AppIndicatorsIconActor extends St.Icon {
         this.set_icon_size(this._iconSize);
     }
 
+    // Returns true when the rule for this indicator changed.
     _updateCustomIcons() {
+        if (this._destroyed)
+            return false;
         const settings = SettingsManager.getDefaultGSettings();
+        const before = [...this._customIcons.values()].join('\n');
         this._customIcons.clear();
 
-        // An exact ID wins; otherwise the first "*" pattern that matches, for
-        // apps whose ID carries a counter or PID (Electron: "App_status_icon_1").
+        // An exact ID or Title wins; otherwise the first "*" pattern that
+        // matches, for apps whose ID carries a counter or PID (Electron:
+        // "App_status_icon_1") or that share an ID (Tauri) and differ by Title.
         const rule = findCustomIconRule(settings.get_value('custom-icons').deep_unpack(),
-            this._indicator?.id ?? '');
+            this._indicator?.id ?? '', this._indicator?.title ?? '');
         if (rule) {
             const [, normalIcon, attentionIcon] = rule;
             this._customIcons.set(SNIconType.NORMAL, normalIcon);
             this._customIcons.set(SNIconType.ATTENTION, attentionIcon);
         }
+        return before !== [...this._customIcons.values()].join('\n');
     }
 });

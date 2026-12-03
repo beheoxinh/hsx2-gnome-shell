@@ -45,7 +45,12 @@
     <key name="custom-icons" type="a(sss)">
       <default>[]</default>
       <summary>Custom icons</summary>
-      <description>Replace tray icons: (indicator ID, icon, attention icon). The ID may use "*" as a wildcard; an exact ID wins over a pattern. Icons are theme icon names or absolute file paths.</description>
+      <description>Replace tray icons: (indicator ID or Title, icon, attention icon). The ID may use "*" as a wildcard; an exact ID wins over a pattern. Icons are theme icon names or absolute file paths.</description>
+    </key>
+    <key name="hidden-icons" type="as">
+      <default>[]</default>
+      <summary>Hidden tray icons</summary>
+      <description>Tray icons not shown in the top bar, by indicator ID, Title or (legacy X11 tray icons) window class. "*" is a wildcard.</description>
     </key>
   </schema>
 </schemalist>

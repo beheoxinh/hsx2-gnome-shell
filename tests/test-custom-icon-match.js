@@ -2,6 +2,8 @@
 import {
     customIconPatternMatches,
     findCustomIconRule,
+    isHiddenIndicator,
+    ruleKeyFor,
 } from '../modules/alienware-topbar@hsx2coder/subsystems/appindicator/customIconMatch.js';
 
 const fail = msg => {
@@ -41,5 +43,40 @@ export default [
             fail('pattern not used');
         if (findCustomIconRule(rules, 'other') !== null)
             fail('unrelated matched');
+    }],
+    ['a rule can name an app by Title when IDs are shared', () => {
+        const id = 'tray-icon tray app main-tray';
+        const rules = [['hsx2dock', 'dock-icon', ''], ['hsx2*', 'any-hsx2', '']];
+        if (findCustomIconRule(rules, id, 'hsx2dock')?.[1] !== 'dock-icon')
+            fail('exact title');
+        if (findCustomIconRule(rules, id, 'hsx2bridgeweb-tauri')?.[1] !== 'any-hsx2')
+            fail('title pattern');
+        if (findCustomIconRule([[id, 'by-id', '']], id, 'hsx2dock')?.[1] !== 'by-id')
+            fail('id first');
+        if (findCustomIconRule(rules, id, '') !== null)
+            fail('empty title matched');
+    }],
+    ['hidden-icons match by ID, Title or window class', () => {
+        if (!isHiddenIndicator(['Antigravity_status_icon_*'], {id: 'Antigravity_status_icon_1', title: ''}))
+            fail('id pattern');
+        if (!isHiddenIndicator(['hsx2dock'], {id: 'tray-icon tray app main-tray', title: 'hsx2dock'}))
+            fail('title');
+        if (!isHiddenIndicator(['steam'], {wmClass: 'steam'}))
+            fail('wm class');
+        if (isHiddenIndicator(['hsx2dock'], {id: 'tray-icon tray app main-tray', title: 'hsx2bridgeweb-tauri'}))
+            fail('other app hidden');
+        if (isHiddenIndicator([], {id: 'x'}) || isHiddenIndicator([''], {id: ''}))
+            fail('empty');
+    }],
+    ['ruleKeyFor uses the Title only when the ID is shared', () => {
+        const a = {id: 'tray-icon tray app main-tray', title: 'hsx2dock'};
+        const b = {id: 'tray-icon tray app main-tray', title: 'hsx2bridgeweb-tauri'};
+        const c = {id: 'Antigravity_status_icon_1', title: ''};
+        if (ruleKeyFor(a, [a, b, c]) !== 'hsx2dock')
+            fail('shared id');
+        if (ruleKeyFor(c, [a, b, c]) !== c.id)
+            fail('unique id');
+        if (ruleKeyFor({id: 'x', title: ''}, [{id: 'x', title: 'y'}]) !== 'x')
+            fail('no title to use');
     }],
 ];

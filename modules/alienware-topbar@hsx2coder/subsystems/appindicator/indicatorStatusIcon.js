@@ -30,6 +30,7 @@ import * as PromiseUtils from './promiseUtils.js';
 import * as SettingsManager from './settingsManager.js';
 import * as Util from './util.js';
 import * as DBusMenu from './dbusMenu.js';
+import {isHiddenIndicator} from './customIconMatch.js';
 import { PanelHost } from '../../../alienware-topbar@hsx2coder/subsystems/panel/host.js';
 
 const DEFAULT_ICON_SIZE = Panel.PANEL_ICON_SIZE || 16;
@@ -73,6 +74,7 @@ class IndicatorBaseStatusIcon extends PanelMenu.Button {
 
         const settings = SettingsManager.getDefaultGSettings();
         Util.connectSmart(settings, 'changed::icon-opacity', this, this._updateOpacity);
+        Util.connectSmart(settings, 'changed::hidden-icons', this, () => this._onHiddenIconsChanged());
         this.connect('notify::hover', () => this._onHoverChanged());
 
         if (!super._onDestroy)
@@ -134,7 +136,22 @@ class IndicatorBaseStatusIcon extends PanelMenu.Button {
     }
 
     _showIfReady() {
-        this.visible = this.isReady();
+        this.visible = this.isReady() && !this.isHiddenByUser();
+    }
+
+    /** True when a "hidden-icons" rule names this icon. */
+    isHiddenByUser() {
+        const settings = SettingsManager.getDefaultGSettings();
+        return isHiddenIndicator(settings.get_strv('hidden-icons'), this.matchTarget);
+    }
+
+    /** What "hidden-icons" rules are matched against. */
+    get matchTarget() {
+        return {};
+    }
+
+    _onHiddenIconsChanged() {
+        this._showIfReady();
     }
 
     _onHoverChanged() {
@@ -273,8 +290,12 @@ class IndicatorStatusIcon extends BaseStatusIcon {
             this._updateStatus();
             this._updateLabel();
         });
-        Util.connectSmart(this._indicator, 'accessible-name', this, () =>
-            this.set_accessible_name(this._indicator.accessibleName));
+        Util.connectSmart(this._indicator, 'accessible-name', this, () => {
+            this.set_accessible_name(this._indicator.accessibleName);
+            // A "hidden-icons" rule may name the Title, which can change.
+            if (this.isReady())
+                this._updateStatus();
+        });
         Util.connectSmart(this._indicator, 'destroy', this, () => this.destroy());
 
         this.connect('notify::visible', () => this._updateMenu());
@@ -306,6 +327,16 @@ class IndicatorStatusIcon extends BaseStatusIcon {
         return this._indicator && this._indicator.isReady;
     }
 
+    get matchTarget() {
+        return {id: this._indicator?.id ?? '', title: this._indicator?.title ?? ''};
+    }
+
+    _onHiddenIconsChanged() {
+        // Only visibility changes; the menu follows through notify::visible.
+        if (this.isReady())
+            this._updateStatus();
+    }
+
     _updateLabel() {
         const {label} = this._indicator;
         if (label) {
@@ -330,10 +361,13 @@ class IndicatorStatusIcon extends BaseStatusIcon {
     }
 
     _updateStatus() {
-        const wasVisible = this.visible;
-        this.visible = this._indicator.status !== AppIndicator.SNIStatus.PASSIVE;
+        const wasShown = this._statusShown ?? this.visible;
+        this._statusShown = this._indicator.status !== AppIndicator.SNIStatus.PASSIVE;
+        this.visible = this._statusShown && !this.isHiddenByUser();
 
-        if (this.visible !== wasVisible)
+        // Only a Status change says anything about the app being alive; a
+        // hide rule does not.
+        if (this._statusShown !== wasShown)
             this._indicator.checkAlive().catch(logError);
     }
 
@@ -535,6 +569,10 @@ class IndicatorTrayIcon extends BaseStatusIcon {
 
     isReady() {
         return !!this._icon;
+    }
+
+    get matchTarget() {
+        return {wmClass: this._icon?.wm_class ?? '', title: this._icon?.title ?? ''};
     }
 
     get uniqueId() {
