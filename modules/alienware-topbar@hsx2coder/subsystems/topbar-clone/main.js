@@ -1,6 +1,7 @@
 import GLib from 'gi://GLib';
 import Clutter from 'gi://Clutter';
 import GObject from 'gi://GObject';
+import Meta from 'gi://Meta';
 import St from 'gi://St';
 
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
@@ -215,11 +216,33 @@ const SizedClone = GObject.registerClass(
 class SizedClone extends Clutter.Clone {
     _init(params) {
         super._init(params);
+        this._relayoutLaterId = 0;
+        // The parent can destroy this clone from C (shell teardown, a parent
+        // actor destroyed without going through our JS destroy()), so the
+        // later and the source handler are released on the signal.
+        this.connect('destroy', () => this._release());
         const src = this.source;
         if (src) {
+            this._src = src;
+            // The source's size changes while the stage is allocating it
+            // (Main.panel's boxes, or Clutter.Clone force-allocating a source
+            // that sits in a hidden panel). Queueing a relayout right there
+            // marks the clone chain (clone, CloneTopBar, the clone panel box)
+            // as needing allocation after the stage already allocated it, and
+            // Mutter logs "Can't update stage views actor ... needs an
+            // allocation" for each of them on that frame. Relayout before the
+            // next frame is drawn instead, once per frame however many times
+            // the size changed.
             this._srcNotifyId = src.connect('notify::size', () => {
-                if (this.source && !this._isDestroyed)
-                    this.queue_relayout();
+                if (this._relayoutLaterId || this._isDestroyed || !this.source)
+                    return;
+                this._relayoutLaterId = global.compositor.get_laters().add(
+                    Meta.LaterType.BEFORE_REDRAW, () => {
+                        this._relayoutLaterId = 0;
+                        if (!this._isDestroyed && this.source)
+                            this.queue_relayout();
+                        return GLib.SOURCE_REMOVE;
+                    });
             });
             // No notify::allocation handler: relayout from it caused an
             // allocation storm during lock/unlock, and the empty handler
@@ -247,12 +270,23 @@ class SizedClone extends Clutter.Clone {
         return [h, h];
     }
 
-    destroy() {
+    _release() {
         this._isDestroyed = true;
-        const src = this.source;
-        if (src) {
-            if (this._srcNotifyId) { try { src.disconnect(this._srcNotifyId); } catch (_e) { /* already disconnected */ } this._srcNotifyId = 0; }
+        if (this._relayoutLaterId) {
+            global.compositor.get_laters().remove(this._relayoutLaterId);
+            this._relayoutLaterId = 0;
         }
+        // Clutter.Clone can drop its source in dispose before 'destroy' is
+        // emitted, so disconnect through the reference kept in _init.
+        if (this._src && this._srcNotifyId) {
+            try { this._src.disconnect(this._srcNotifyId); } catch (_e) { /* already disconnected */ }
+        }
+        this._srcNotifyId = 0;
+        this._src = null;
+    }
+
+    destroy() {
+        this._release();
         this.source = null;
         super.destroy();
     }
