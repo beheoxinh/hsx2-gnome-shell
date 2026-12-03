@@ -135,6 +135,22 @@ export default [
             singBoxCheck(out);
         }
     }],
+    ['IPv6 off: rejected before sniff, so the SYN is refused and apps fall back to IPv4', () => {
+        // reject after sniff only closes an already established connection:
+        // browsers see a reset mid-TLS and never retry over IPv4
+        const s = memorySettings();
+        const [status, out, err] = helper('render', JSON.stringify(buildPayload(s, socks, 'pw')));
+        eq(status, 0, `render: ${err}`);
+        const rules = JSON.parse(out).route.rules;
+        const sniff = rules.findIndex(r => r.action === 'sniff');
+        const reject6 = rules.findIndex(r => r.ip_version === 6 && r.action === 'reject');
+        assert(reject6 >= 0 && reject6 < sniff, `v6 reject (${reject6}) must precede sniff (${sniff})`);
+        const lan6 = rules.findIndex(r => r.ip_version === 6 && r.ip_is_private && r.outbound === 'direct');
+        assert(lan6 >= 0 && lan6 < reject6, 'private IPv6 stays reachable when the LAN is bypassed');
+        s.set_boolean('proxy-ipv6', true);
+        const on = JSON.parse(helper('render', JSON.stringify(buildPayload(s, socks, 'pw')))[1]).route.rules;
+        assert(!on.some(r => r.ip_version === 6 && r.action === 'reject'), 'IPv6 on: nothing rejected');
+    }],
     ['helper refuses bad input with exit 2', () => {
         for (const bad of ['', 'nope', '[]', '{"server":{"type":"http","host":"a b","port":1}}',
             '{"server":{"type":"http","host":"ok.io","port":true}}',

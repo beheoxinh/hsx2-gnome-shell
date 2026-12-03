@@ -20,15 +20,20 @@ covered too.
      `/etc/polkit-1/rules.d/50-alienware-proxy.rules`, which lets the user
      who installed it turn the proxy on/off without a password while at the
      machine
-3. Turn on **Proxy toggle in Quick Settings**, click the gear, add a server.
-   A pasted `socks5://user@host:1080` in the Server field fills type, port
-   and user. **Test** connects through the server (curl) without touching
-   the running proxy and shows the exit IP.
+3. Click the gear and add a server. A pasted `socks5://user@host:1080` in
+   the Server field fills type, port and user. **Test** connects through
+   the server (curl) without touching the running proxy and shows the exit
+   IP.
+4. Click **Connect** on the **Connection** row, or turn on **Show in Quick
+   Settings** and use the Proxy tile. That switch only adds the tile; it
+   does not connect.
 
 ## Using it
 
-* Click the **Proxy** toggle: on/off. The subtitle shows the server, or
-  Connecting… / Failed.
+* **Connection** row in preferences: Connect / Disconnect, with the live
+  state of the service and the server in use.
+* Click the **Proxy** tile in Quick Settings: on/off. The subtitle shows
+  the server, or Connecting… / Failed.
 * The arrow opens the server list (pick one; a running proxy switches at
   once) and **Proxy Settings**, which opens the gear dialog directly.
 * A top bar icon shows while the proxy is on (Advanced → can be turned off).
@@ -70,6 +75,14 @@ proxy still verifies the original host name.
 systemctl status alienware-proxy
 journalctl -u alienware-proxy -f      # raise Log level in Advanced first
 ```
+
+* Cloudflare "network or extension incompatible" / random resets on some
+  sites: an IPv6 connection that the TUN accepted and then closed. Since
+  helper version 2, IPv6 is refused before the handshake, so browsers fall
+  back to IPv4 at once. Preferences show **Update** when the installed
+  helper is older.
+* A Cloudflare checkbox or captcha on every site is the proxy IP's
+  reputation (datacenter ranges are challenged more), not the setup.
 
 Remove everything: gear → Advanced → **Remove proxy service** (or
 `pkexec bash system/uninstall.sh`). sing-box itself stays installed.

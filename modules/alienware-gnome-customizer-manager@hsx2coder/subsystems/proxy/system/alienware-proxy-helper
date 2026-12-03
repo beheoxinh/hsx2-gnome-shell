@@ -29,7 +29,7 @@ import sys
 import tempfile
 import urllib.parse
 
-VERSION = 1
+VERSION = 2
 
 CONF_DIR = '/etc/alienware-proxy'
 CONF_PATH = CONF_DIR + '/config.json'
@@ -244,7 +244,18 @@ def render(cfg, server_ip):
     if cfg['domains']:
         dns_rules.append({'domain_suffix': cfg['domains'], 'server': 'local'})
 
-    rules = [
+    rules = []
+    if not cfg['ipv6']:
+        # Anything still dialing IPv6 (a browser with its own DoH gets AAAA
+        # records) must be refused at the SYN, so connect() fails and the app
+        # falls back to IPv4. That only happens before the sniff action:
+        # after it the TUN has completed the handshake, a reject is a reset
+        # mid-TLS and browsers give up on the request (Cloudflare challenges
+        # then fail with "network incompatible").
+        if cfg['bypass_lan']:
+            rules.append({'ip_version': 6, 'ip_is_private': True, 'outbound': 'direct'})
+        rules.append({'ip_version': 6, 'action': 'reject'})
+    rules += [
         {'action': 'sniff'},
         {'protocol': 'dns', 'action': 'hijack-dns'},
     ]
@@ -254,10 +265,6 @@ def render(cfg, server_ip):
         rules.append({'domain_suffix': cfg['domains'], 'outbound': 'direct'})
     if cfg['cidrs']:
         rules.append({'ip_cidr': cfg['cidrs'], 'outbound': 'direct'})
-    if not cfg['ipv6']:
-        # DNS hands out A records only; anything still dialing IPv6 is told
-        # "unreachable" so it falls back to IPv4 instead of leaking direct
-        rules.append({'ip_version': 6, 'action': 'reject'})
 
     # An HTTP proxy only carries TCP. "auto" rejects UDP for it, so browsers
     # drop QUIC and fall back to TCP at once; SOCKS5 relays UDP itself.

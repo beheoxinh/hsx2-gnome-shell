@@ -5,7 +5,8 @@
  *
  * The dialog only writes GSettings and the keyring. The shell's toggle sees
  * the change and re-applies a running proxy, so there is a single place that
- * talks to the root helper while the proxy runs.
+ * re-applies settings. The Connection row starts and stops the service like
+ * the tile does; the tile follows through systemd.
  */
 
 import Adw from 'gi://Adw';
@@ -15,11 +16,11 @@ import Gtk from 'gi://Gtk';
 
 import {
     DEFAULT_PORTS, DNS_PRESETS, LOG_LEVELS, PROFILE_TYPES, UDP_MODES,
-    activeProfile, describeProfile, installState, isValidHost, newProfileId, parseBypass,
-    parseProfiles, profileLabel, singBoxVersion, validateDohUrl, validateProfile,
+    activeProfile, buildPayload, describeProfile, installState, isValidHost, newProfileId,
+    parseBypass, parseProfiles, profileLabel, singBoxVersion, validateDohUrl, validateProfile,
 } from './common.js';
 import {clearPassword, lookupPassword, storePassword} from './secrets.js';
-import {runInstaller, runUninstaller, testProfile} from './helperClient.js';
+import {runHelper, runInstaller, runUninstaller, testProfile} from './helperClient.js';
 
 const ICON = 'network-vpn-symbolic';
 
@@ -108,9 +109,10 @@ export function buildProxyGroup(settings, {openDialog = false} = {}) {
     installRow.add_suffix(installButton);
     group.add(installRow);
 
+    // this switch only adds the tile; connecting is the row below or the tile
     const mainRow = new Adw.ActionRow({
-        title: 'Proxy toggle in Quick Settings',
-        subtitle: '',
+        title: 'Show in Quick Settings',
+        subtitle: 'Adds a Proxy tile to turn the proxy on and off from the top bar',
     });
     mainRow.add_prefix(new Gtk.Image({icon_name: ICON}));
     const toggle = new Gtk.Switch({valign: Gtk.Align.CENTER});
@@ -126,11 +128,44 @@ export function buildProxyGroup(settings, {openDialog = false} = {}) {
     group.add(mainRow);
     settings.bind('quick-settings-proxy', toggle, 'active', Gio.SettingsBindFlags.DEFAULT);
 
+    const connRow = new Adw.ActionRow({title: 'Connection'});
+    connRow.add_prefix(new Gtk.Image({icon_name: 'network-transmit-receive-symbolic'}));
+    const connButton = new Gtk.Button({valign: Gtk.Align.CENTER});
+    connRow.add_suffix(connButton);
+    group.add(connRow);
+
     let state = null;
     let version = null;
     let busy = false;
+    let connBusy = null;    // 'start' | 'stop' while pkexec runs
+    let service = 'unknown';
+    let refreshSerial = 0;
+
+    const showConnection = () => {
+        const {active} = activeProfile(settings);
+        const on = service === 'active' || service === 'activating' || service === 'reloading';
+        let subtitle;
+        if (connBusy === 'start' || (!connBusy && service === 'activating'))
+            subtitle = 'Connecting…';
+        else if (connBusy === 'stop')
+            subtitle = 'Disconnecting…';
+        else if (on)
+            subtitle = `Connected · ${active ? `${profileLabel(active)} (${describeProfile(active)})` : ''}`;
+        else if (service === 'failed')
+            subtitle = 'Failed · journalctl -u alienware-proxy';
+        else
+            subtitle = active ? `Not connected · ${profileLabel(active)}` : 'Not connected · add a server with the gear';
+        connRow.subtitle = `${subtitle} · sing-box ${version || ''}`.trim();
+
+        connButton.label = on ? 'Disconnect' : 'Connect';
+        // add/remove: assigning css_classes would drop GTK's own text-button
+        connButton.remove_css_class(on ? 'suggested-action' : 'destructive-action');
+        connButton.add_css_class(on ? 'destructive-action' : 'suggested-action');
+        connButton.sensitive = !connBusy;
+    };
 
     const refresh = async () => {
+        const serial = ++refreshSerial;
         state = installState();
         const ready = state === 'ready';
         // the feature cannot be on without sing-box and the service behind it
@@ -138,6 +173,7 @@ export function buildProxyGroup(settings, {openDialog = false} = {}) {
             settings.set_boolean('quick-settings-proxy', false);
         toggle.sensitive = ready;
         gear.sensitive = ready;
+        connRow.visible = ready;
 
         if (state !== 'no-singbox' && version === null)
             version = singBoxVersion();
@@ -149,18 +185,46 @@ export function buildProxyGroup(settings, {openDialog = false} = {}) {
             installRow.subtitle = text.subtitle.replace('%s', version ?? '');
             installButton.label = busy ? 'Working…' : text.button;
             installButton.sensitive = !busy;
-            mainRow.subtitle = 'Install sing-box and the proxy service first';
             return;
         }
 
-        const {active} = activeProfile(settings);
-        const service = await isServiceActive();
-        const on = service === 'active' || service === 'activating';
-        mainRow.subtitle = [
-            `sing-box ${version || ''}`.trim(),
-            on ? `on · ${active ? profileLabel(active) : ''}` : 'off',
-        ].join(' · ');
+        showConnection();
+        const now = await isServiceActive();
+        if (serial !== refreshSerial)
+            return;  // a newer refresh already ran
+        service = now;
+        showConnection();
     };
+
+    connButton.connect('clicked', async () => {
+        const on = service === 'active' || service === 'activating' || service === 'reloading';
+        const command = on ? 'stop' : 'start';
+        let payload = null;
+        if (command === 'start') {
+            const {active} = activeProfile(settings);
+            if (!active) {
+                toast(group, 'Add a proxy server first');
+                openProxyDialog(group, settings, refresh);
+                return;
+            }
+            const password = active.username ? await lookupPassword(active.id) : '';
+            payload = buildPayload(settings, active, password);
+        }
+        connBusy = command;
+        showConnection();
+        try {
+            await runHelper(command, payload);
+            toast(group, command === 'start' ? 'Proxy connected' : 'Proxy disconnected');
+        } catch (e) {
+            if (!e.cancelled) {
+                const what = command === 'start' ? 'Cannot connect' : 'Cannot disconnect';
+                toast(group, `${what}: ${e.detail?.split('\n').pop() || e.message}`);
+            }
+        } finally {
+            connBusy = null;
+            refresh();
+        }
+    });
 
     installButton.connect('clicked', async () => {
         busy = true;
@@ -186,6 +250,7 @@ export function buildProxyGroup(settings, {openDialog = false} = {}) {
     const ids = [
         settings.connect('changed::quick-settings-proxy', () => refresh()),
         settings.connect('changed::proxy-active-profile', () => refresh()),
+        settings.connect('changed::proxy-profiles', () => showConnection()),
     ];
     group.connect('destroy', () => ids.forEach(id => settings.disconnect(id)));
 
