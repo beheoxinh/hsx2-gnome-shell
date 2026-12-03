@@ -13,20 +13,27 @@ covered too.
    **Set Up** / **Update**. The switch and the gear stay disabled until the
    service is ready. Install asks for your password once and runs
    `system/install.sh`:
-   * `dnf install sing-box` when sing-box is missing
+   * sing-box (1.12 or newer) when it is missing or too old: from the
+     distribution (dnf, pacman, zypper) or the official SagerNet repository
+     (apt on Debian/Ubuntu, dnf when Fedora has none)
+   * a `sing-box` system user when the package did not create one
    * `/usr/local/libexec/alienware-proxy-helper` (the only root code)
    * `/etc/systemd/system/alienware-proxy.service`
    * polkit action `org.hsx2coder.alienware.proxy.manage`, plus
      `/etc/polkit-1/rules.d/50-alienware-proxy.rules`, which lets the user
      who installed it turn the proxy on/off without a password while at the
      machine
+   * `awproxy0` into firewalld's `trusted` zone / a ufw `allow in on
+     awproxy0` rule when those firewalls run (see Troubleshooting)
 3. Click the gear and add a server. A pasted `socks5://user@host:1080` in
    the Server field fills type, port and user. **Test** connects through
    the server (curl) without touching the running proxy and shows the exit
    IP.
 4. Click **Connect** on the **Connection** row, or turn on **Show in Quick
    Settings** and use the Proxy tile. That switch only adds the tile; it
-   does not connect.
+   does not connect. Connecting first checks the server (as **Test**
+   does): a server that refuses the connection or the login is not
+   turned on, so it cannot cut the network.
 
 ## Using it
 
@@ -48,15 +55,24 @@ covered too.
 | Everything else | through the proxy |
 | DNS (any resolver, including AdGuard Home's upstream queries) | hijacked, sent as DNS over HTTPS through the proxy (Cloudflare by default) |
 | Local network (private ranges), when "Local network" is on | direct |
-| "Go direct" domains / IP ranges | direct; their DNS uses the network's DHCP DNS |
+| "Go direct" domains / IP ranges | direct; their DNS uses the network's own DNS server (from resolved / resolv.conf, loopback resolvers skipped); remote DNS when there is none |
 | Tailscale (100.64.0.0/10, fd7a:115c:a1e0::/48) | direct, never captured |
 | The proxy server itself | direct (excluded from the TUN) |
-| UDP | Automatic: through SOCKS5; refused for HTTP proxies so browsers fall back from QUIC to TCP. Block / Direct available |
-| IPv6 | refused unless "IPv6 through the proxy" is on, so nothing leaks around the proxy |
+| UDP | Automatic: through SOCKS5; refused at the first packet for HTTP proxies so browsers fall back from QUIC to TCP (DNS and LAN UDP excepted). Block / Direct available |
+| IPv6 | refused at the SYN unless "IPv6 through the proxy" is on, so nothing leaks around the proxy and apps fall back to IPv4 at once |
 
 The proxy host name is resolved once by the helper before sing-box starts
 (it cannot be resolved through the tunnel it is building). TLS to an HTTPS
 proxy still verifies the original host name.
+
+The TUN uses 198.18.0.1/30 (a benchmarking range no LAN, VPN or Docker
+bridge uses). The helper writes options for the installed sing-box version:
+`dns_mode` from 1.14, `stack` only before 1.15 (deprecated, removed in 1.17).
+
+When the network changes (Wi-Fi, docking, boot on another network) the
+shell asks the helper to apply again, without a password prompt (skipped if
+polkit would ask). The helper re-reads the network's DNS server and the
+proxy's address and restarts sing-box only if the config changed.
 
 ## Security model
 
@@ -81,6 +97,14 @@ journalctl -u alienware-proxy -f      # raise Log level in Advanced first
   helper version 2, IPv6 is refused before the handshake, so browsers fall
   back to IPv4 at once. Preferences show **Update** when the installed
   helper is older.
+* Connected but nothing loads on another machine: a firewall dropping
+  traffic coming in on `awproxy0`. install.sh trusts the interface in
+  firewalld and ufw; for plain nftables/iptables rules allow input on
+  `awproxy0`.
+* "Go direct" intranet names do not resolve: check
+  `jq .dns.servers /etc/alienware-proxy/config.json` (root) lists your
+  network's DNS server. Only a loopback resolver configured means they go
+  through the remote DNS.
 * A Cloudflare checkbox or captcha on every site is the proxy IP's
   reputation (datacenter ranges are challenged more), not the setup.
 

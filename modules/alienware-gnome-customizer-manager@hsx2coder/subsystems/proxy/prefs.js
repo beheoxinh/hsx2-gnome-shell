@@ -15,20 +15,26 @@ import GLib from 'gi://GLib';
 import Gtk from 'gi://Gtk';
 
 import {
-    DEFAULT_PORTS, DNS_PRESETS, LOG_LEVELS, PROFILE_TYPES, UDP_MODES,
-    activeProfile, buildPayload, describeProfile, installState, isValidHost, newProfileId,
+    DEFAULT_PORTS, DNS_PRESETS, LOG_LEVELS, MIN_SING_BOX, PROFILE_TYPES, UDP_MODES,
+    activeProfile, buildPayload, describeProfile, installState, isUsable, isValidHost, newProfileId,
     parseBypass, parseProfiles, profileLabel, singBoxVersion, validateDohUrl, validateProfile,
+    versionAtLeast,
 } from './common.js';
 import {clearPassword, lookupPassword, storePassword} from './secrets.js';
-import {runHelper, runInstaller, runUninstaller, testProfile} from './helperClient.js';
+import {checkServer, runHelper, runInstaller, runUninstaller, testProfile} from './helperClient.js';
 
 const ICON = 'network-vpn-symbolic';
 
 const INSTALL_TEXT = {
     'no-singbox': {
         title: 'sing-box is not installed',
-        subtitle: 'The proxy needs sing-box. Install installs it (sudo dnf install sing-box) and sets up the proxy service.',
+        subtitle: 'The proxy needs sing-box. Install gets it from your distribution or the official sing-box repository and sets up the proxy service.',
         button: 'Install',
+    },
+    'too-old': {
+        title: 'sing-box is too old',
+        subtitle: `sing-box %s is installed; the proxy needs ${MIN_SING_BOX} or newer. Update installs a current one.`,
+        button: 'Update',
     },
     'no-helper': {
         title: 'Proxy service is not set up',
@@ -145,7 +151,9 @@ export function buildProxyGroup(settings, {openDialog = false} = {}) {
         const {active} = activeProfile(settings);
         const on = service === 'active' || service === 'activating' || service === 'reloading';
         let subtitle;
-        if (connBusy === 'start' || (!connBusy && service === 'activating'))
+        if (connBusy === 'check')
+            subtitle = 'Checking server…';
+        else if (connBusy === 'start' || (!connBusy && service === 'activating'))
             subtitle = 'Connecting…';
         else if (connBusy === 'stop')
             subtitle = 'Disconnecting…';
@@ -167,25 +175,29 @@ export function buildProxyGroup(settings, {openDialog = false} = {}) {
     const refresh = async () => {
         const serial = ++refreshSerial;
         state = installState();
-        const ready = state === 'ready';
-        // the feature cannot be on without sing-box and the service behind it
-        if (!ready && settings.get_boolean('quick-settings-proxy'))
-            settings.set_boolean('quick-settings-proxy', false);
-        toggle.sensitive = ready;
-        gear.sensitive = ready;
-        connRow.visible = ready;
-
         if (state !== 'no-singbox' && version === null)
             version = singBoxVersion();
+        if (state !== 'no-singbox' && !versionAtLeast(version))
+            state = 'too-old';
+        // an outdated helper still works: the proxy keeps its on/off switch
+        // and the banner offers the update
+        const usable = isUsable(state);
+        // the feature cannot be on without sing-box and the service behind it
+        if (!usable && settings.get_boolean('quick-settings-proxy'))
+            settings.set_boolean('quick-settings-proxy', false);
+        toggle.sensitive = usable;
+        gear.sensitive = usable;
+        connRow.visible = usable;
 
-        installRow.visible = !ready;
-        if (!ready) {
+        installRow.visible = state !== 'ready';
+        if (state !== 'ready') {
             const text = INSTALL_TEXT[state];
             installRow.title = text.title;
             installRow.subtitle = text.subtitle.replace('%s', version ?? '');
             installButton.label = busy ? 'Working…' : text.button;
             installButton.sensitive = !busy;
-            return;
+            if (!usable)
+                return;
         }
 
         showConnection();
@@ -210,9 +222,19 @@ export function buildProxyGroup(settings, {openDialog = false} = {}) {
             const password = active.username ? await lookupPassword(active.id) : '';
             payload = buildPayload(settings, active, password);
         }
-        connBusy = command;
+        connBusy = command === 'start' ? 'check' : command;
         showConnection();
         try {
+            if (command === 'start') {
+                // a dead server or a wrong password would cut the network
+                const problem = await checkServer(activeProfile(settings).active, payload.server.password);
+                if (problem) {
+                    toast(group, `Not connected: the server does not answer (${problem})`);
+                    return;
+                }
+                connBusy = command;
+                showConnection();
+            }
             await runHelper(command, payload);
             toast(group, command === 'start' ? 'Proxy connected' : 'Proxy disconnected');
         } catch (e) {
@@ -266,7 +288,7 @@ export function buildProxyGroup(settings, {openDialog = false} = {}) {
         if (openDialog) {
             openDialog = false;
             GLib.idle_add(GLib.PRIORITY_DEFAULT_IDLE, () => {
-                if (state === 'ready')
+                if (isUsable(state))
                     openProxyDialog(group, settings, refresh);
                 return GLib.SOURCE_REMOVE;
             });
@@ -671,7 +693,8 @@ function buildRoutingPage(settings) {
     const dns = new Adw.PreferencesGroup({
         title: 'DNS',
         description: 'While the proxy is on, DNS goes encrypted (DNS over HTTPS) through the proxy, ' +
-            'so neither your network nor your ISP sees the names you look up. Your local resolver (AdGuard Home) stays the system resolver.',
+            'so neither your network nor your ISP sees the names you look up. Your own resolver (AdGuard Home, dnsmasq…) stays the system resolver. ' +
+            '"Go direct" domains are looked up by the network\'s own DNS server.',
     });
     page.add(dns);
     const preset = new Adw.ComboRow({title: 'DNS server', model: stringList(DNS_PRESETS.map(d => d.label))});

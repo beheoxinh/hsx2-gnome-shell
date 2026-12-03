@@ -13,7 +13,10 @@ import GLib from 'gi://GLib';
 
 export const UNIT_NAME = 'alienware-proxy.service';
 export const UNIT_OBJECT_PATH = '/org/freedesktop/systemd1/unit/alienware_2dproxy_2eservice';
-export const SING_BOX = '/usr/bin/sing-box';
+/** Where install.sh and the helper look for sing-box, in this order. */
+export const SING_BOX_PATHS = ['/usr/bin/sing-box', '/usr/local/bin/sing-box'];
+/** Oldest sing-box the generated configuration works with (helper too). */
+export const MIN_SING_BOX = '1.12.0';
 export const HELPER = '/usr/local/libexec/alienware-proxy-helper';
 export const UNIT_FILE = '/etc/systemd/system/alienware-proxy.service';
 export const POLICY_FILE = '/usr/share/polkit-1/actions/org.hsx2coder.alienware.proxy.policy';
@@ -259,16 +262,22 @@ export function helperVersion(path) {
 export const BUNDLED_HELPER_VERSION = helperVersion(
     GLib.build_filenamev([SYSTEM_DIR, 'alienware-proxy-helper']));
 
+/** @returns {string|null} path of the installed sing-box */
+export function findSingBox() {
+    return SING_BOX_PATHS.find(p => GLib.file_test(p, GLib.FileTest.IS_EXECUTABLE)) ?? null;
+}
+
 /**
  * 'no-singbox'  sing-box itself is missing
  * 'no-helper'   sing-box is there but the service/helper is not installed
- * 'outdated'    an older helper is installed; install.sh updates it
+ * 'outdated'    an older helper is installed; it still works, install.sh
+ *               updates it
  * 'ready'
  *
  * Plain stat()s and one small read: cheap enough to call on every click.
  */
 export function installState() {
-    if (!GLib.file_test(SING_BOX, GLib.FileTest.IS_EXECUTABLE))
+    if (!findSingBox())
         return 'no-singbox';
     if (!GLib.file_test(HELPER, GLib.FileTest.IS_EXECUTABLE) ||
         !GLib.file_test(UNIT_FILE, GLib.FileTest.EXISTS) ||
@@ -279,10 +288,34 @@ export function installState() {
     return 'ready';
 }
 
+/**
+ * The proxy can be turned on and off: an outdated helper still runs the
+ * service, so a running proxy never loses its off switch before an update.
+ */
+export function isUsable(state) {
+    return state === 'ready' || state === 'outdated';
+}
+
+/** @returns {boolean} dotted version `v` is `min` or newer ('' counts as new) */
+export function versionAtLeast(v, min = MIN_SING_BOX) {
+    const parse = s => (/^(\d+)\.(\d+)\.(\d+)/.exec(s) ?? []).slice(1).map(Number);
+    const a = parse(v), b = parse(min);
+    if (a.length !== 3)
+        return true;  // unknown format: the helper's own check decides
+    for (let i = 0; i < 3; i++) {
+        if (a[i] !== b[i])
+            return a[i] > b[i];
+    }
+    return true;
+}
+
 /** sing-box version string ("1.14.4"), '' if missing. Prefs only: spawns. */
 export function singBoxVersion() {
+    const path = findSingBox();
+    if (!path)
+        return '';
     try {
-        const proc = Gio.Subprocess.new([SING_BOX, 'version'],
+        const proc = Gio.Subprocess.new([path, 'version'],
             Gio.SubprocessFlags.STDOUT_PIPE | Gio.SubprocessFlags.STDERR_SILENCE);
         const [, out] = proc.communicate_utf8(null, null);
         return /version\s+(\S+)/.exec(out ?? '')?.[1] ?? '';

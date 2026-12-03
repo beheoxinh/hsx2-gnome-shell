@@ -11,13 +11,17 @@
 #
 # Commands:
 #   version              print the helper version
-#   render               validate stdin, print the sing-box config (no root)
-#   apply                validate stdin, write the config, restart if running
-#   start                apply, then enable and start the service
+#   render [X.Y.Z]       validate stdin, print the sing-box config (no root);
+#                        X.Y.Z: render for that sing-box version
+#   apply                validate stdin, write the config; restart a running
+#                        service only if the config changed (cheap to call
+#                        again when the network changes)
+#   start                apply, then enable and (re)start the service
 #   stop                 stop and disable the service
 #
 # Exit status: 0 ok, 2 invalid input, 3 sing-box rejected the config,
-# 4 systemctl failed, 5 cannot resolve the proxy server.
+# 4 systemctl failed, 5 cannot resolve the proxy server, 6 sing-box missing
+# or too old.
 
 import ipaddress
 import json
@@ -29,12 +33,16 @@ import sys
 import tempfile
 import urllib.parse
 
-VERSION = 2
+VERSION = 3
 
 CONF_DIR = '/etc/alienware-proxy'
 CONF_PATH = CONF_DIR + '/config.json'
 UNIT = 'alienware-proxy.service'
-SING_BOX = '/usr/bin/sing-box'
+# distro packages use /usr/bin, manual installs /usr/local/bin; install.sh
+# writes the one it found into the unit
+SING_BOX_PATHS = ('/usr/bin/sing-box', '/usr/local/bin/sing-box')
+# dns server "type" fields, route actions and default_domain_resolver: 1.12
+MIN_SING_BOX = (1, 12, 0)
 SYSTEMCTL = '/usr/bin/systemctl'
 MAX_INPUT = 64 * 1024
 MAX_BYPASS = 512
@@ -51,6 +59,21 @@ DNS_PRESETS = {
     'quad9': ('9.9.9.9', 'dns.quad9.net', '/dns-query'),
     'adguard': ('94.140.14.14', 'dns.adguard-dns.com', '/dns-query'),
 }
+
+# Address of the TUN. 198.18.0.0/15 is reserved for benchmarking, so it
+# never collides with a LAN, a VPN or a Docker/Podman bridge (172.17-31.x).
+TUN_ADDRESS = ['198.18.0.1/30', 'fdfe:dcba:9876::1/126']
+
+# Where the network's own DNS servers are listed. resolved's file has the
+# real upstreams even when /etc/resolv.conf points at its 127.0.0.53 stub.
+RESOLV_FILES = ('/run/systemd/resolve/resolv.conf',
+                '/run/NetworkManager/no-stub-resolv.conf',
+                '/etc/resolv.conf')
+
+# refused at the first packet: an RST for TCP, ICMP unreachable for UDP.
+# no_drop: without it sing-box silently drops after 50 rejects in 30 s, and
+# apps then wait for a timeout instead of falling back at once
+REJECT = {'action': 'reject', 'no_drop': True}
 
 HOST_RE = re.compile(r'^(?=.{1,253}$)([A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)*'
                      r'[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?$')
@@ -150,21 +173,75 @@ def resolve(name, ipv6):
 
     sing-box would otherwise resolve it through the system resolver, whose
     own upstream queries are captured by the TUN and sent to the proxy whose
-    address is being looked up.
+    address is being looked up. Returns (ip, None) or (None, why).
     """
     if is_ip(name):
-        return name
+        return name, None
     try:
         infos = socket.getaddrinfo(name, None, type=socket.SOCK_STREAM)
     except OSError as e:
-        fail(5, f'cannot resolve proxy server {name}: {e.strerror or e}')
+        return None, f'cannot resolve proxy server {name}: {e.strerror or e}'
     v4 = [i[4][0] for i in infos if i[0] == socket.AF_INET]
     v6 = [i[4][0] for i in infos if i[0] == socket.AF_INET6]
     if v4:
-        return v4[0]
+        return v4[0], None
     if v6 and ipv6:
-        return v6[0]
-    fail(5, f'proxy server {name} has no usable address')
+        return v6[0], None
+    return None, f'proxy server {name} has no usable address'
+
+
+def system_dns_servers(files=RESOLV_FILES):
+    """The network's own DNS servers, for the "go direct" domains.
+
+    Loopback resolvers (resolved's stub, AdGuard Home, dnsmasq) are skipped:
+    their upstream queries come back through the TUN and would be answered by
+    this very server, a loop. sing-box dials the rest from the physical
+    interface (auto_detect_interface), outside the TUN. IPv4 first.
+    """
+    for path in files:
+        try:
+            with open(path) as f:
+                lines = f.read(64 * 1024).splitlines()
+        except OSError:
+            continue
+        found = []
+        for line in lines:
+            parts = line.split()
+            if len(parts) < 2 or parts[0] != 'nameserver' or '%' in parts[1]:
+                continue
+            try:
+                ip = ipaddress.ip_address(parts[1])
+            except ValueError:
+                continue
+            if not (ip.is_loopback or ip.is_unspecified or ip.is_link_local) and ip not in found:
+                found.append(ip)
+        if found:
+            return [str(ip) for ip in sorted(found, key=lambda ip: ip.version)]
+    return []
+
+
+def find_sing_box():
+    for path in SING_BOX_PATHS:
+        if os.access(path, os.X_OK):
+            return path
+    return None
+
+
+def sing_box_version(path):
+    """(major, minor, patch) of the installed sing-box, None if unknown."""
+    try:
+        proc = subprocess.run([path, 'version'], capture_output=True, text=True, timeout=15)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    m = re.search(r'version\s+(\d+)\.(\d+)\.(\d+)', proc.stdout)
+    return tuple(int(x) for x in m.groups()) if m else None
+
+
+def parse_version(value):
+    m = re.fullmatch(r'(\d+)\.(\d+)\.(\d+)', value)
+    if not m:
+        fail(2, f'not a version: {value}')
+    return tuple(int(x) for x in m.groups())
 
 
 def parse(raw):
@@ -210,7 +287,15 @@ def parse(raw):
     return cfg
 
 
-def render(cfg, server_ip):
+def render(cfg, server_ip, version=None, dns_servers=()):
+    """sing-box configuration for `cfg`.
+
+    version: (major, minor, patch) of the sing-box that will run it, None for
+    the newest. dns_servers: the network's own resolvers (system_dns_servers).
+    """
+    def at_least(*v):
+        return version is None or version >= v
+
     proxy = {
         'tag': 'proxy',
         'server': server_ip,
@@ -240,10 +325,27 @@ def render(cfg, server_ip):
                   'tls': {'enabled': True, 'server_name': dns_name}}
     remote.update(tag='remote', detour='proxy')
 
+    # "go direct" domains are looked up by the network's own DNS (intranet
+    # names, split horizon). Without one, they use the remote DNS too.
+    servers = [remote]
     dns_rules = []
-    if cfg['domains']:
-        dns_rules.append({'domain_suffix': cfg['domains'], 'server': 'local'})
+    local = 'remote'
+    if dns_servers:
+        local = 'local'
+        servers.append({'type': 'udp', 'tag': 'local', 'server': dns_servers[0]})
+        if cfg['domains']:
+            dns_rules.append({'domain_suffix': cfg['domains'], 'server': 'local'})
 
+    # An HTTP proxy only carries TCP. "auto" rejects UDP for it, so browsers
+    # drop QUIC and fall back to TCP at once; SOCKS5 relays UDP itself.
+    udp = cfg['udp']
+    if udp == 'auto':
+        udp = 'proxy' if cfg['type'] == 'socks5' else 'block'
+
+    # Rejects come before the sniff action: only there is the first packet
+    # refused (RST / ICMP unreachable) so connect() fails and the app falls
+    # back at once. After sniff the TUN has accepted the connection and a
+    # reject is a reset mid-TLS that browsers do not retry.
     rules = []
     if not cfg['ipv6']:
         # Anything still dialing IPv6 (a browser with its own DoH gets AAAA
@@ -252,9 +354,18 @@ def render(cfg, server_ip):
         # after it the TUN has completed the handshake, a reject is a reset
         # mid-TLS and browsers give up on the request (Cloudflare challenges
         # then fail with "network incompatible").
+        # DNS to IPv6 resolvers (AdGuard Home's bootstrap, resolved) is
+        # answered like any other DNS instead of failing with a timeout
+        rules.append({'ip_version': 6, 'port': 53, 'action': 'hijack-dns'})
         if cfg['bypass_lan']:
             rules.append({'ip_version': 6, 'ip_is_private': True, 'outbound': 'direct'})
-        rules.append({'ip_version': 6, 'action': 'reject'})
+        rules.append({'ip_version': 6, **REJECT})
+    if udp == 'block':
+        # DNS (port 53) still reaches hijack-dns, and LAN UDP stays direct
+        match = [{'network': 'udp'}, {'port': 53, 'invert': True}]
+        if cfg['bypass_lan']:
+            match.append({'ip_is_private': True, 'invert': True})
+        rules.append({'type': 'logical', 'mode': 'and', 'rules': match, **REJECT})
     rules += [
         {'action': 'sniff'},
         {'protocol': 'dns', 'action': 'hijack-dns'},
@@ -265,15 +376,7 @@ def render(cfg, server_ip):
         rules.append({'domain_suffix': cfg['domains'], 'outbound': 'direct'})
     if cfg['cidrs']:
         rules.append({'ip_cidr': cfg['cidrs'], 'outbound': 'direct'})
-
-    # An HTTP proxy only carries TCP. "auto" rejects UDP for it, so browsers
-    # drop QUIC and fall back to TCP at once; SOCKS5 relays UDP itself.
-    udp = cfg['udp']
-    if udp == 'auto':
-        udp = 'proxy' if cfg['type'] == 'socks5' else 'block'
-    if udp == 'block':
-        rules.append({'network': 'udp', 'action': 'reject'})
-    elif udp == 'direct':
+    if udp == 'direct':
         rules.append({'network': 'udp', 'outbound': 'direct'})
 
     exclude = list(ALWAYS_DIRECT)
@@ -282,48 +385,48 @@ def render(cfg, server_ip):
     exclude.append(str(ipaddress.ip_network(server_ip)))
     exclude.extend(cfg['cidrs'])
 
-    # IPv6 is always captured (and rejected above unless enabled) so it
-    # cannot slip past the proxy on dual-stack networks
-    address = ['172.19.0.1/30', 'fdfe:dcba:9876::1/126']
+    tun = {
+        'type': 'tun',
+        'tag': 'tun-in',
+        'interface_name': 'awproxy0',
+        # IPv6 is always captured (and rejected above unless enabled) so it
+        # cannot slip past the proxy on dual-stack networks
+        'address': TUN_ADDRESS,
+        'mtu': 9000,
+        'auto_route': True,
+        'strict_route': False,
+        'route_exclude_address': sorted(set(exclude)),
+    }
+    if at_least(1, 14, 0):
+        # AdGuardHome/resolved stay the system resolver; their upstream
+        # queries are caught by the hijack-dns rule instead. (Older sing-box
+        # never touched the system DNS and has no such option.)
+        tun['dns_mode'] = 'disabled'
+    if not at_least(1, 15, 0):
+        # deprecated in 1.15 (sing-tun's own stack), rejected from 1.17
+        tun['stack'] = 'system'
 
     return {
         'log': {'level': cfg['log_level'], 'timestamp': False},
         'dns': {
-            'servers': [
-                remote,
-                # bypassed domains are resolved by the network's own DNS
-                {'type': 'dhcp', 'tag': 'local'},
-            ],
+            'servers': servers,
             'rules': dns_rules,
             'final': 'remote',
             'strategy': 'prefer_ipv4' if cfg['ipv6'] else 'ipv4_only',
         },
-        'inbounds': [{
-            'type': 'tun',
-            'tag': 'tun-in',
-            'interface_name': 'awproxy0',
-            'address': address,
-            'mtu': 9000,
-            'auto_route': True,
-            'strict_route': False,
-            # AdGuardHome/resolved stay the system resolver; their upstream
-            # queries are caught by the hijack-dns rule instead
-            'dns_mode': 'disabled',
-            'route_exclude_address': sorted(set(exclude)),
-            'stack': 'system',
-        }],
+        'inbounds': [tun],
         'outbounds': [proxy, {'type': 'direct', 'tag': 'direct'}],
         'route': {
             'rules': rules,
             'final': 'proxy',
             'auto_detect_interface': True,
-            'default_domain_resolver': 'local',
+            'default_domain_resolver': local,
         },
     }
 
 
-def check_config(path):
-    proc = subprocess.run([SING_BOX, 'check', '-c', path],
+def check_config(sing_box, path):
+    proc = subprocess.run([sing_box, 'check', '-c', path],
                           capture_output=True, text=True, timeout=30)
     if proc.returncode != 0:
         fail(3, 'sing-box rejected the configuration: ' +
@@ -350,7 +453,15 @@ def read_request():
         fail(2, f'invalid proxy settings: {e}')
 
 
-def write_config(config):
+def write_config(config, sing_box):
+    """Install `config`; returns False when it equals the running one."""
+    data = json.dumps(config, indent=2) + '\n'
+    try:
+        with open(CONF_PATH) as f:
+            if f.read() == data:
+                return False
+    except OSError:
+        pass
     import grp
     gid = grp.getgrnam('sing-box').gr_gid
     os.makedirs(CONF_DIR, mode=0o750, exist_ok=True)
@@ -359,20 +470,20 @@ def write_config(config):
     fd, tmp = tempfile.mkstemp(dir=CONF_DIR, prefix='.config-', suffix='.json')
     try:
         with os.fdopen(fd, 'w') as f:
-            json.dump(config, f, indent=2)
-            f.write('\n')
+            f.write(data)
         os.chown(tmp, 0, gid)
         os.chmod(tmp, 0o640)
-        check_config(tmp)
+        check_config(sing_box, tmp)
         os.replace(tmp, CONF_PATH)
     finally:
         if os.path.exists(tmp):
             os.unlink(tmp)
+    return True
 
 
 def main():
-    if len(sys.argv) != 2:
-        fail(2, 'usage: alienware-proxy-helper version|render|apply|start|stop')
+    if len(sys.argv) not in (2, 3) or (len(sys.argv) == 3 and sys.argv[1] != 'render'):
+        fail(2, 'usage: alienware-proxy-helper version|render [X.Y.Z]|apply|start|stop')
     cmd = sys.argv[1]
 
     if cmd == 'version':
@@ -381,8 +492,16 @@ def main():
 
     if cmd == 'render':
         cfg = read_request()
+        if len(sys.argv) == 3:
+            version = parse_version(sys.argv[2])
+        else:
+            path = find_sing_box()
+            version = sing_box_version(path) if path else None
+        # tests point this at a sample file; unprivileged command only
+        files = os.environ.get('ALIENWARE_PROXY_RESOLV')
+        servers = system_dns_servers((files,) if files else RESOLV_FILES)
         server_ip = cfg['host'] if is_ip(cfg['host']) else '192.0.2.1'
-        json.dump(render(cfg, server_ip), sys.stdout, indent=2)
+        json.dump(render(cfg, server_ip, version, servers), sys.stdout, indent=2)
         print()
         return
 
@@ -396,12 +515,29 @@ def main():
         return
 
     cfg = read_request()
-    write_config(render(cfg, resolve(cfg['host'], cfg['ipv6'])))
+    sing_box = find_sing_box()
+    if not sing_box:
+        fail(6, 'sing-box is not installed')
+    version = sing_box_version(sing_box)
+    if version is not None and version < MIN_SING_BOX:
+        fail(6, f'sing-box {".".join(map(str, version))} is too old, '
+                f'{".".join(map(str, MIN_SING_BOX))} or newer is needed')
+
+    server_ip, why = resolve(cfg['host'], cfg['ipv6'])
+    if server_ip is None and cmd == 'start' and is_active():
+        # DNS goes through the running proxy: a dead server or a wrong
+        # password there makes every lookup fail, including this one
+        systemctl('stop')
+        server_ip, why = resolve(cfg['host'], cfg['ipv6'])
+    if server_ip is None:
+        fail(5, why)
+
+    changed = write_config(render(cfg, server_ip, version, system_dns_servers()), sing_box)
 
     if cmd == 'start':
         systemctl('enable')
         systemctl('restart')
-    elif is_active():
+    elif changed and is_active():
         systemctl('restart')
 
 

@@ -7,6 +7,10 @@
  *   * starts / stops it, and re-applies a running proxy when its settings
  *     change, by running the helper through pkexec
  *   * picks the active server from the toggle's menu
+ *   * checks the server before turning the proxy on, so a dead server or a
+ *     wrong password does not cut the network
+ *   * re-applies quietly when the network changes (the helper restarts the
+ *     service only if the network's DNS servers or the proxy's address moved)
  *
  * disable() (every screen lock) leaves the service alone: the proxy keeps
  * running while locked and after the shell restarts, like a VPN does.
@@ -24,14 +28,17 @@ import {Extension} from 'resource:///org/gnome/shell/extensions/extension.js';
 import {SUITE_SCHEMA} from '../../../../modules.js';
 import {
     CONFIG_KEYS, UNIT_OBJECT_PATH, activeProfile, buildPayload, describeProfile,
-    installState, profileLabel,
+    installState, isUsable, profileLabel,
 } from './common.js';
 import {lookupPassword} from './secrets.js';
-import {runHelper} from './helperClient.js';
+import {canRunWithoutPrompt, checkServer, runHelper} from './helperClient.js';
 
 const ICON = 'network-vpn-symbolic';
 const MODULE_UUID = 'alienware-gnome-customizer-manager@hsx2coder';
 const APPLY_DELAY_MS = 800;
+// networks flap while connecting (Wi-Fi roaming, VPNs coming up): wait for
+// them to settle before asking the helper to look again
+const NETWORK_DELAY_S = 5;
 const RUNNING = new Set(['active', 'activating', 'reloading']);
 
 const ProxyIndicator = GObject.registerClass(
@@ -102,9 +109,11 @@ export class ProxyController {
     #unit = null;
     #unitCancel = null;
     #state = 'inactive';
-    #busy = null;           // 'start' | 'stop' | 'apply' while pkexec runs
+    #busy = null;           // 'check' | 'start' | 'stop' | 'apply' | 'refresh'
     #applyPending = false;
     #applyId = 0;
+    #networkId = 0;
+    #monitor = null;
     #lastApplied = null;    // JSON of the payload the running service got from us
     #alive = false;
 
@@ -121,15 +130,23 @@ export class ProxyController {
             this);
         for (const key of CONFIG_KEYS)
             this.#settings.connectObject(`changed::${key}`, () => this.#onConfigChanged(), this);
+        this.#monitor = Gio.NetworkMonitor.get_default();
+        this.#monitor.connectObject('network-changed', () => this.#scheduleRefresh(), this);
         this.#sync();
     }
 
     stop() {
         this.#alive = false;
         this.#settings.disconnectObject(this);
+        this.#monitor?.disconnectObject(this);
+        this.#monitor = null;
         if (this.#applyId) {
             GLib.source_remove(this.#applyId);
             this.#applyId = 0;
+        }
+        if (this.#networkId) {
+            GLib.source_remove(this.#networkId);
+            this.#networkId = 0;
         }
         this.#destroyUi();
     }
@@ -137,7 +154,7 @@ export class ProxyController {
     // ── state ────────────────────────────────────────────────────────────
 
     #wanted() {
-        return this.#settings.get_boolean('quick-settings-proxy') && installState() === 'ready';
+        return this.#settings.get_boolean('quick-settings-proxy') && isUsable(installState());
     }
 
     #sync() {
@@ -151,7 +168,7 @@ export class ProxyController {
         // turning the feature off in preferences also turns the proxy off,
         // otherwise it would keep running with no switch left to stop it
         if (!this.#settings.get_boolean('quick-settings-proxy') && RUNNING.has(this.#state) &&
-            installState() === 'ready')
+            isUsable(installState()))
             this.#run('stop').catch(() => {});
         this.#sync();
     }
@@ -224,6 +241,10 @@ export class ProxyController {
         this.#state = state;
         if (!RUNNING.has(state))
             this.#lastApplied = null;
+        // already running when the shell starts (boot, login, unlock): the
+        // config may have been written on another network
+        if (initial && RUNNING.has(state))
+            this.#scheduleRefresh();
         if (state === 'failed' && was !== 'failed' && !initial && this.#busy !== 'stop') {
             Main.notifyError('Proxy stopped',
                 'sing-box exited with an error. Details: journalctl -u alienware-proxy');
@@ -242,7 +263,9 @@ export class ProxyController {
         const running = RUNNING.has(this.#state);
         const name = active ? profileLabel(active) : 'No server';
         let subtitle;
-        if (this.#busy === 'start')
+        if (this.#busy === 'check')
+            subtitle = 'Checking server…';
+        else if (this.#busy === 'start')
             subtitle = 'Connecting…';
         else if (this.#busy === 'stop')
             subtitle = 'Turning off…';
@@ -304,6 +327,32 @@ export class ProxyController {
         });
     }
 
+    /** Re-apply once the network has settled, only while the proxy runs. */
+    #scheduleRefresh() {
+        if (!this.#toggle || !RUNNING.has(this.#state))
+            return;
+        if (this.#networkId)
+            GLib.source_remove(this.#networkId);
+        this.#networkId = GLib.timeout_add_seconds(GLib.PRIORITY_DEFAULT, NETWORK_DELAY_S, () => {
+            this.#networkId = 0;
+            this.#refresh().catch(e => logError(e, '[proxy] refresh'));
+            return GLib.SOURCE_REMOVE;
+        });
+    }
+
+    /**
+     * The helper re-reads the network's DNS servers and re-resolves the proxy
+     * host, and restarts the service only if that changed the config. Never
+     * asks for a password: skipped when polkit would prompt.
+     */
+    async #refresh() {
+        if (this.#busy || !RUNNING.has(this.#state) || !this.#monitor?.network_available)
+            return;
+        if (!await canRunWithoutPrompt() || !this.#alive || this.#busy)
+            return;
+        await this.#run('apply', {quiet: true});
+    }
+
     async #payload() {
         const {active} = activeProfile(this.#settings);
         if (!active)
@@ -312,9 +361,13 @@ export class ProxyController {
         return buildPayload(this.#settings, active, password);
     }
 
-    /** @param {'start'|'stop'|'apply'} command */
-    async #run(command) {
-        if (command !== 'stop' && installState() !== 'ready') {
+    /**
+     * @param {'start'|'stop'|'apply'} command
+     * @param {{quiet?: boolean}} [opts] quiet: a background re-apply (network
+     *   change): always sent, no "Applying…", errors only logged
+     */
+    async #run(command, {quiet = false} = {}) {
+        if (command !== 'stop' && !isUsable(installState())) {
             Main.notifyError('Proxy', 'The proxy service is not installed or out of date. Open Proxy Settings to set it up.');
             this.#sync();
             return;
@@ -323,22 +376,39 @@ export class ProxyController {
         let payload = null;
         if (command !== 'stop') {
             payload = await this.#payload();
+            if (!payload && quiet)
+                return;
             if (!payload) {
                 Main.notify('Proxy', 'Add a proxy server first.');
                 this.openPrefs('proxy');
                 return;
             }
-            if (command === 'apply' && JSON.stringify(payload) === this.#lastApplied)
+            if (command === 'apply' && !quiet && JSON.stringify(payload) === this.#lastApplied)
                 return;
         }
 
-        this.#busy = command;
+        this.#busy = quiet ? 'refresh' : command;
         this.#updateUi();
         try {
+            if (command === 'start') {
+                this.#busy = 'check';
+                this.#updateUi();
+                const {active} = activeProfile(this.#settings);
+                const problem = await checkServer(active, payload.server.password);
+                if (problem) {
+                    if (this.#alive) {
+                        Main.notifyError('Proxy not turned on',
+                            `${profileLabel(active)} does not answer: ${problem}`);
+                    }
+                    return;
+                }
+                this.#busy = command;
+                this.#updateUi();
+            }
             await runHelper(command, payload);
             this.#lastApplied = payload ? JSON.stringify(payload) : null;
         } catch (e) {
-            if (!e.cancelled && this.#alive) {
+            if (!e.cancelled && this.#alive && !quiet) {
                 const what = {start: 'Cannot turn the proxy on', stop: 'Cannot turn the proxy off',
                     apply: 'Cannot apply proxy settings'}[command];
                 Main.notifyError(what, e.detail ? `${e.message}: ${e.detail}` : e.message);
