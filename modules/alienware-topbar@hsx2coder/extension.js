@@ -13,9 +13,14 @@
  * import Main.panel for writing.
  */
 
+import Clutter from 'gi://Clutter';
+import GLib from 'gi://GLib';
+
 import * as Config from 'resource:///org/gnome/shell/misc/config.js';
+import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import {Extension} from 'resource:///org/gnome/shell/extensions/extension.js';
 
+import {DateMenuVisibility} from '../../lib/dateMenuVisibility.js';
 import {isHeadlessSession} from '../../lib/headless.js';
 import {PanelHost} from './subsystems/panel/host.js';
 import {PanelExtension} from './subsystems/panel/extension.js';
@@ -41,6 +46,7 @@ export default class TopbarExtension extends Extension {
     #clipboard = null;
     #commandMenu = null;
     #systemMonitor = null;
+    #systemMonitorWait = null;
     #appIndicator = null;
     #capsNumTouchpad = null;
     #hostUnwatch = null;
@@ -115,6 +121,13 @@ export default class TopbarExtension extends Extension {
         }
         this.#appIndicator = null;
 
+        if (this.#systemMonitorWait) {
+            this.#systemMonitorWait();
+            this.#systemMonitorWait = null;
+            // the deferred build never ran: give the clock its place back
+            if (!this.#systemMonitor)
+                DateMenuVisibility.setOccupied(false);
+        }
         try {
             this.#systemMonitor?.disable();
         } catch (e) {
@@ -173,16 +186,22 @@ export default class TopbarExtension extends Extension {
         }
 
         if (settings.get_boolean('enable-system-monitor')) {
-            try {
-                this.#systemMonitor = new SystemMonitorExtension({
-                    ...baseMeta,
-                    ...this.metadata,
-                    'settings-schema': SUB_SCHEMAS.systemMonitor,
-                });
-                this.#systemMonitor.enable();
-            } catch (e) {
-                logError(e, '[alienware-topbar] systemMonitor enable failed');
-            }
+            const build = () => {
+                try {
+                    this.#systemMonitor = new SystemMonitorExtension({
+                        ...baseMeta,
+                        ...this.metadata,
+                        'settings-schema': SUB_SCHEMAS.systemMonitor,
+                    });
+                    this.#systemMonitor.enable();
+                } catch (e) {
+                    logError(e, '[alienware-topbar] systemMonitor enable failed');
+                }
+            };
+            if (Main.layoutManager._startingUp)
+                this.#systemMonitorWait = this.#afterStartup(build);
+            else
+                build();
         }
 
         if (settings.get_boolean('enable-indicators')) {
@@ -208,5 +227,42 @@ export default class TopbarExtension extends Extension {
         } catch (e) {
             logError(e, '[alienware-topbar] capsNumTouchpad enable failed');
         }
+    }
+
+    /**
+     * At login, build System Monitor only once the session is up. Its enable()
+     * makes a dozen charts and reads /proc and sysfs (~200 ms in the login log),
+     * and modules are enabled right as the shell starts its opening animation.
+     * The clock's place is held meanwhile, so the clock does not show and then
+     * get swapped out; the applet fades in when it is built.
+     * @param {Function} build builds and enables the applet
+     * @returns {Function} cancels the wait
+     */
+    #afterStartup(build) {
+        DateMenuVisibility.setOccupied(true);
+        let idleId = 0;
+        const startupId = Main.layoutManager.connect('startup-complete', () => {
+            Main.layoutManager.disconnect(startupId);
+            // let the first frames after the animation through first
+            idleId = GLib.idle_add(GLib.PRIORITY_LOW, () => {
+                idleId = 0;
+                this.#systemMonitorWait = null;
+                build();
+                if (!this.#systemMonitor)   // construction failed: hand the clock back
+                    DateMenuVisibility.setOccupied(false);
+                const tray = this.#systemMonitor?.__sm?.tray;
+                if (tray) {
+                    tray.opacity = 0;
+                    tray.ease({opacity: 255, duration: 250, mode: Clutter.AnimationMode.EASE_OUT_QUAD});
+                }
+                return GLib.SOURCE_REMOVE;
+            });
+        });
+        return () => {
+            if (idleId)
+                GLib.source_remove(idleId);
+            else
+                Main.layoutManager.disconnect(startupId);
+        };
     }
 }
