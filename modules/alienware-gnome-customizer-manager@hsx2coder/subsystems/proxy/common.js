@@ -21,6 +21,17 @@ export const HELPER = '/usr/local/libexec/alienware-proxy-helper';
 export const UNIT_FILE = '/etc/systemd/system/alienware-proxy.service';
 export const POLICY_FILE = '/usr/share/polkit-1/actions/org.hsx2coder.alienware.proxy.policy';
 
+/**
+ * The proxy's own icon (a globe and an arrow out): network-vpn-symbolic
+ * would look the same as a NetworkManager VPN. "-symbolic.svg" makes the
+ * shell and GTK recolor it like theme icons.
+ */
+export function proxyIcon() {
+    return Gio.FileIcon.new(Gio.File.new_for_path(GLib.build_filenamev([
+        GLib.path_get_dirname(GLib.filename_from_uri(import.meta.url)[0]),
+        'icons', 'alienware-proxy-symbolic.svg'])));
+}
+
 /** Directory holding the helper, unit and installer shipped with the suite. */
 export const SYSTEM_DIR = GLib.build_filenamev([
     GLib.path_get_dirname(GLib.filename_from_uri(import.meta.url)[0]), 'system']);

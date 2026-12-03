@@ -17,13 +17,11 @@ import Gtk from 'gi://Gtk';
 import {
     DEFAULT_PORTS, DNS_PRESETS, LOG_LEVELS, MIN_SING_BOX, PROFILE_TYPES, UDP_MODES,
     activeProfile, buildPayload, describeProfile, installState, isUsable, isValidHost, newProfileId,
-    parseBypass, parseProfiles, profileLabel, singBoxVersion, validateDohUrl, validateProfile,
-    versionAtLeast,
+    parseBypass, parseProfiles, profileLabel, proxyIcon, singBoxVersion, validateDohUrl,
+    validateProfile, versionAtLeast,
 } from './common.js';
 import {clearPassword, lookupPassword, storePassword} from './secrets.js';
 import {checkServer, runHelper, runInstaller, runUninstaller, testProfile} from './helperClient.js';
-
-const ICON = 'network-vpn-symbolic';
 
 const INSTALL_TEXT = {
     'no-singbox': {
@@ -120,7 +118,7 @@ export function buildProxyGroup(settings, {openDialog = false} = {}) {
         title: 'Show in Quick Settings',
         subtitle: 'Adds a Proxy tile to turn the proxy on and off from the top bar',
     });
-    mainRow.add_prefix(new Gtk.Image({icon_name: ICON}));
+    mainRow.add_prefix(new Gtk.Image({gicon: proxyIcon()}));
     const toggle = new Gtk.Switch({valign: Gtk.Align.CENTER});
     const gear = new Gtk.Button({
         icon_name: 'emblem-system-symbolic',

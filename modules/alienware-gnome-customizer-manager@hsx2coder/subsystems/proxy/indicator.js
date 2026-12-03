@@ -28,12 +28,11 @@ import {Extension} from 'resource:///org/gnome/shell/extensions/extension.js';
 import {SUITE_SCHEMA} from '../../../../modules.js';
 import {
     CONFIG_KEYS, UNIT_OBJECT_PATH, activeProfile, buildPayload, describeProfile,
-    installState, isUsable, profileLabel,
+    installState, isUsable, profileLabel, proxyIcon,
 } from './common.js';
 import {lookupPassword} from './secrets.js';
 import {canRunWithoutPrompt, checkServer, runHelper} from './helperClient.js';
 
-const ICON = 'network-vpn-symbolic';
 const MODULE_UUID = 'alienware-gnome-customizer-manager@hsx2coder';
 const APPLY_DELAY_MS = 800;
 // networks flap while connecting (Wi-Fi roaming, VPNs coming up): wait for
@@ -46,7 +45,7 @@ class AlienwareProxyIndicator extends SystemIndicator {
     constructor() {
         super();
         this._icon = this._addIndicator();
-        this._icon.icon_name = ICON;
+        this._icon.gicon = proxyIcon();
         this._icon.visible = false;
     }
 
@@ -58,11 +57,11 @@ class AlienwareProxyIndicator extends SystemIndicator {
 const ProxyToggle = GObject.registerClass(
 class AlienwareProxyToggle extends QuickMenuToggle {
     constructor(controller) {
-        super({title: 'Proxy', iconName: ICON, toggleMode: false});
+        super({title: 'Proxy', gicon: proxyIcon(), toggleMode: false});
         this._controller = controller;
         this.connect('clicked', () => controller.toggle());
 
-        this.menu.setHeader(ICON, 'System Proxy');
+        this.menu.setHeader(this.gicon, 'System Proxy');
         this._profiles = new PopupMenu.PopupMenuSection();
         this.menu.addMenuItem(this._profiles);
         this.menu.addMenuItem(new PopupMenu.PopupSeparatorMenuItem());
@@ -98,7 +97,7 @@ class AlienwareProxyToggle extends QuickMenuToggle {
     setStatus(checked, subtitle, headerSubtitle) {
         this.checked = checked;
         this.subtitle = subtitle;
-        this.menu.setHeader(ICON, 'System Proxy', headerSubtitle);
+        this.menu.setHeader(this.gicon, 'System Proxy', headerSubtitle);
     }
 });
 

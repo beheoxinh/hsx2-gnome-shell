@@ -43,7 +43,10 @@ covered too.
   the server, or Connecting… / Failed.
 * The arrow opens the server list (pick one; a running proxy switches at
   once) and **Proxy Settings**, which opens the gear dialog directly.
-* A top bar icon shows while the proxy is on (Advanced → can be turned off).
+* A top bar icon (a globe with an arrow, `icons/alienware-proxy-symbolic.svg`)
+  shows next to Wi-Fi and the battery while the proxy is on; Advanced → can
+  be turned off. The tile and preferences use the same icon, so it is not
+  mistaken for a NetworkManager VPN.
 * The proxy keeps running across screen lock, logout and reboot until you
   turn it off, like a VPN. Turning the Quick Settings feature off in
   preferences also turns the proxy off.
