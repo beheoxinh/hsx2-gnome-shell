@@ -118,12 +118,14 @@ export class UserShellThemeSubsystem {
                 return;
             }
 
-            // Re-applying an identical stylesheet costs a full shell theme
-            // reload (every actor re-styled). The module is re-enabled on every
-            // lock/unlock cycle, so without this check the theme reload runs on
-            // each transition -- exactly when mutter is rebuilding stage views.
-            if (this._appliedStylesheet === stylesheet ||
-                globalThis.__alienwareAppliedShellTheme === stylesheet)
+            // Re-applying the stylesheet the shell already uses costs a full
+            // theme reload (every actor re-styled) for nothing. Compare with
+            // what is loaded, not with what this module applied: the module is
+            // re-enabled on every lock/unlock cycle (exactly when mutter is
+            // rebuilding stage views), and at login the User Themes extension,
+            // which reads the same key, has usually loaded it already.
+            const current = Main.getThemeStylesheet()?.get_path() ?? null;
+            if (current === Gio.File.new_for_path(stylesheet).get_path())
                 return;
 
             log(`[UserShellTheme] loading user theme: ${stylesheet}`);
@@ -133,6 +135,9 @@ export class UserShellThemeSubsystem {
                 this._appliedStylesheet = stylesheet;
                 globalThis.__alienwareAppliedShellTheme = stylesheet;
             } catch (e) {
+                // put the previous stylesheet back, or the check above would
+                // see this one as loaded and skip the retry
+                Main.setThemeStylesheet(current);
                 log(`[UserShellTheme] loadTheme failed, will retry on next change: ${e.message}`);
             }
         } catch (e) {
