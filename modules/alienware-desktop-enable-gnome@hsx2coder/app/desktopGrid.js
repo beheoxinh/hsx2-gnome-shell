@@ -398,13 +398,13 @@ var DesktopGrid = class extends SignalManager.SignalManager {
         }
         if (this._desktopManager.showDropPlace && (this._selectedList !== null)) {
             for (let [x, y] of this._selectedList) {
-                this._roundedRectangle(cr, x + 0.5, y + 0.5, this._elementWidth, this._elementHeight);
+                this._squareRectangle(cr, x + 0.5, y + 0.5, this._elementWidth, this._elementHeight);
                 let color = this._desktopManager.selectColor;
                 color.alpha = 0.4;
                 Gdk.cairo_set_source_rgba(cr, color);
                 cr.fill();
                 cr.setLineWidth(0.5);
-                this._roundedRectangle(cr, x + 0.5, y + 0.5, this._elementWidth, this._elementHeight);
+                this._squareRectangle(cr, x + 0.5, y + 0.5, this._elementWidth, this._elementHeight);
                 color.alpha = 1.0;
                 Gdk.cairo_set_source_rgba(cr, color);
                 cr.stroke();
