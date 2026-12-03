@@ -4,7 +4,8 @@
  * an LED dot-matrix 24h clock (Doto, with the ":" in Bitcount Single), the
  * date in capitals, a bottom status strip (music · weather · battery), and on the
  * password page an avatar in a thin frame, an underline-only entry with a focus
- * line, a sweep while verifying and a shake on a wrong password.
+ * line, a sweep while verifying and a shake on a wrong password. The quick
+ * settings button keeps its icons but does not open (see _lockQuickSettings).
  *
  * The suite only runs in the 'user' session mode, yet this still works: the
  * shell builds the UnlockDialog (ScreenShield._ensureUnlockDialog) *before* it
@@ -255,6 +256,7 @@ class LockScreenStyle {
         this._im.overrideMethod(U, 'open', orig => function (...args) {
             const wasVisible = this.visible;
             const ret = orig.apply(this, args);
+            self._lockQuickSettings(this);
             self._clockStyle(this);
             self._syncOverlay(this);
             if (!wasVisible)
@@ -331,6 +333,23 @@ class LockScreenStyle {
             return;
         this._heldFile = file;
         this._heldImage = file ? Meta.BackgroundImageCache.get_default().load(file) : null;
+    }
+
+    // The quick settings menu on the lock screen is GNOME's stock one: the suite is
+    // off while locked, so none of its quick settings changes apply there. Keep the
+    // icons as a status line but don't let the menu open. setSensitive(false) blocks
+    // clicks, takes the button out of keyboard focus and also stops the shortcut
+    // (Panel._toggleMenu skips a button that isn't reactive). Handed back when GNOME
+    // destroys the dialog after unlock. hsx2theme's GDM extension does the same on
+    // the login screen.
+    _lockQuickSettings(dialog) {
+        const qs = Main.panel?.statusArea?.quickSettings;
+        if (dialog._hsx2QuickSettings || !qs?.reactive)
+            return;
+        qs.menu?.close();
+        qs.setSensitive(false);
+        dialog._hsx2QuickSettings = true;
+        dialog.connect('destroy', () => qs.setSensitive(true));
     }
 
     // One holder per monitor. The picture twice, each blurred once and then left
