@@ -43,7 +43,7 @@ Schema: `org.gnome.shell.extensions.indicators-appindicator` (10 keys)
 | `tray-pos` | s | 'right' | Tray position (left/right) |
 | `legacy-tray-enabled` | b | true | Enable legacy XEmbed tray icons |
 | `compact-mode-enabled` | b | false | Compact mode (icon only, no label) |
-| `custom-icons` | a(sss) | [] | Custom icon map [app_id, icon_name, icon_data] |
+| `custom-icons` | a(sss) | [] | Rule thay icon: [indicator ID, icon, attention icon]. ID nhận wildcard `*`; ID khớp chính xác thắng pattern. Icon là tên icon theme hoặc đường dẫn tuyệt đối |
 
 ---
 
@@ -97,6 +97,7 @@ X11 app creates tray window (XEmbed)
 ## 5. Lưu ý kỹ thuật
 
 - **Icon processing:** Dùng GdkPixbuf để xử lý custom icon data
+- **Custom Icons (prefs):** Trang `preferences/customIconPage.js` đọc trực tiếp `RegisteredStatusNotifierItems` của watcher qua D-Bus phiên để liệt kê tray icon đang chạy (icon thật, Title, Indicator ID), tự cập nhật khi có `StatusNotifierItemRegistered/Unregistered`. Mỗi rule dùng icon picker dùng chung `lib/ui/iconPicker.js`. Logic khớp rule nằm ở `customIconMatch.js`, dùng chung cho shell và prefs
 - **DBus interface:** Implementation của `org.kde.StatusNotifierWatcher`
 - **X11/Wayland:** Legacy tray chỉ hoạt động trên X11. Trên Wayland dùng SNI protocol
 - **Import pattern:** Module dùng `import * as Extension` thay vì `import { Extension }` — duy nhất trong suite

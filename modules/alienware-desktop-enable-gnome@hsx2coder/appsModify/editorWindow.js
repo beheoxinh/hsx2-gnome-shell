@@ -7,7 +7,7 @@ import GLib from 'gi://GLib';
 import Gtk from 'gi://Gtk';
 
 import * as D from './desktopFiles.js';
-import {IconPicker} from './iconPicker.js';
+import {IconPicker, setIconPreview} from '../../../lib/ui/iconPicker.js';
 
 // GtkSourceView gives highlighting, line numbers and search; without it the
 // Source tab is a plain monospace text view.
@@ -228,6 +228,7 @@ class DesktopEditor {
             if (kind === 'icon') {
                 row.add_prefix(this._iconPreview);
                 const picker = new IconPicker({
+                    mode: 'color',
                     onPick: name => {
                         row.text = name;
                     },
@@ -787,11 +788,9 @@ class DesktopEditor {
     }
 
     _updateIcon() {
-        const v = this._rows.get('Icon').text.trim();
-        if (v.startsWith('/') && GLib.file_test(v, GLib.FileTest.EXISTS))
-            this._iconPreview.set_from_file(v);
-        else
-            this._iconPreview.icon_name = v || 'application-x-executable';
+        // Same check as every other icon field: a name the theme lacks or a
+        // missing file shows a red "missing" icon with the reason as tooltip.
+        setIconPreview(this._iconPreview, this._rows.get('Icon').text, 'application-x-executable');
     }
 
     _currentId() {

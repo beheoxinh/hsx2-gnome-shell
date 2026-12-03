@@ -33,6 +33,7 @@ import * as PixmapsUtils from './pixmapsUtils.js';
 import * as PromiseUtils from './promiseUtils.js';
 import * as SettingsManager from './settingsManager.js';
 import {DBusProxy} from './dbusProxy.js';
+import {findCustomIconRule} from './customIconMatch.js';
 
 Gio._promisify(Gio.File.prototype, 'read_async');
 Gio._promisify(GdkPixbuf.Pixbuf, 'get_file_info_async');
@@ -1654,12 +1655,14 @@ class AppIndicatorsIconActor extends St.Icon {
         const settings = SettingsManager.getDefaultGSettings();
         this._customIcons.clear();
 
-        settings.get_value('custom-icons').deep_unpack().forEach(customIcons => {
-            const [indicatorId, normalIcon, attentionIcon] = customIcons;
-            if (this._indicator.id === indicatorId) {
-                this._customIcons.set(SNIconType.NORMAL, normalIcon);
-                this._customIcons.set(SNIconType.ATTENTION, attentionIcon);
-            }
-        });
+        // An exact ID wins; otherwise the first "*" pattern that matches, for
+        // apps whose ID carries a counter or PID (Electron: "App_status_icon_1").
+        const rule = findCustomIconRule(settings.get_value('custom-icons').deep_unpack(),
+            this._indicator?.id ?? '');
+        if (rule) {
+            const [, normalIcon, attentionIcon] = rule;
+            this._customIcons.set(SNIconType.NORMAL, normalIcon);
+            this._customIcons.set(SNIconType.ATTENTION, attentionIcon);
+        }
     }
 });

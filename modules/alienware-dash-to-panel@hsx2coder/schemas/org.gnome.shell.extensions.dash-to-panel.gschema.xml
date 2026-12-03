@@ -458,7 +458,7 @@
     <key type="s" name="show-apps-icon-file">
       <default>''</default>
       <summary>Custom Show Applications icon</summary>
-      <description>Customize the Show Applications icon</description>
+      <description>Customize the Show Applications icon: an image file path or a theme icon name. Empty uses the default icon.</description>
     </key>
     <key type="i" name="show-apps-icon-side-padding">
       <default>8</default>

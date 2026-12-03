@@ -2248,10 +2248,14 @@ export const ShowAppsIconWrapper = class extends EventEmitter {
         track_hover: true,
       })
 
-      if (customIconPath) {
+      // An absolute path is an image file; anything else is a theme icon
+      // name chosen with the prefs icon picker.
+      if (customIconPath?.includes('/')) {
         this._iconActor.gicon = new Gio.FileIcon({
           file: Gio.File.new_for_path(customIconPath),
         })
+      } else if (customIconPath) {
+        this._iconActor.icon_name = customIconPath
       }
 
       return this._iconActor

@@ -1,85 +1,148 @@
-/* exported  GeneralPage*/
+/* exported CustomIconPage */
+//
+// Tray Icons › Custom Icons.
+//
+// Top group: the tray icons that are running now, read straight from the
+// StatusNotifierWatcher on the session bus, with their real icon, title and
+// Indicator ID. "Customize" turns one into a rule below.
+//
+// Bottom group: the rules stored in "custom-icons" (a(sss): ID, icon,
+// attention icon). Each rule has an ID field (with a menu of running IDs),
+// and two icon fields with the suite's shared icon picker. Changes are saved
+// as they are made; a rule is stored once it has both an ID and an icon.
 
 import Adw from 'gi://Adw';
-import Gtk from 'gi://Gtk';
-import GObject from 'gi://GObject';
+import Gdk from 'gi://Gdk';
 import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
+import GObject from 'gi://GObject';
+import Gtk from 'gi://Gtk';
 import {gettext as _} from 'resource:///org/gnome/Shell/Extensions/js/extensions/prefs.js';
 
-const IconData = GObject.registerClass({
-    GTypeName: 'IconData',
-    Properties: {
-        'id': GObject.ParamSpec.string(
-            'id',
-            'Id',
-            'A read and write string property',
-            GObject.ParamFlags.READWRITE,
-            ''
-        ),
-        'name': GObject.ParamSpec.string(
-            'name',
-            'Name',
-            'A read and write string property',
-            GObject.ParamFlags.READWRITE,
-            ''
-        ),
-        'at-name': GObject.ParamSpec.string(
-            'at-name',
-            'At Name',
-            'A read and write string property',
-            GObject.ParamFlags.READWRITE,
-            ''
-        ),
+import {createIconRow, setIconPreview} from '../../../../../lib/ui/iconPicker.js';
+import {customIconPatternMatches, findCustomIconRule} from '../customIconMatch.js';
 
-    },
-}, class IconData extends GObject.Object {
-    constructor(props = {}) {
-        super(props);
+const WATCHER_NAME = 'org.kde.StatusNotifierWatcher';
+const WATCHER_PATH = '/StatusNotifierWatcher';
+const ITEM_INTERFACES = ['org.kde.StatusNotifierItem', 'org.freedesktop.StatusNotifierItem'];
+const DBUS_TIMEOUT_MS = 1500;
+const SAVE_DELAY_MS = 300;
+const RESCAN_DELAY_MS = 400;
+const FALLBACK_ICON = 'application-x-addon-symbolic';
+
+const esc = s => GLib.markup_escape_text(String(s ?? ''), -1);
+
+function dbusCall(bus, name, path, iface, method, params, replyType) {
+    return new Promise((resolve, reject) => {
+        bus.call(name, path, iface, method, params, replyType ? new GLib.VariantType(replyType) : null,
+            Gio.DBusCallFlags.NO_AUTO_START, DBUS_TIMEOUT_MS, null, (conn, res) => {
+                try {
+                    resolve(conn.call_finish(res));
+                } catch (e) {
+                    reject(e);
+                }
+            });
+    });
+}
+
+// Watcher entries are "busname@/object/path" (this suite's watcher),
+// "busname/object/path" (KDE style) or a bare bus name.
+function parseService(service) {
+    const at = service.indexOf('@');
+    if (at > 0)
+        return [service.slice(0, at), service.slice(at + 1)];
+    const slash = service.indexOf('/');
+    if (slash > 0)
+        return [service.slice(0, slash), service.slice(slash)];
+    return [service, '/StatusNotifierItem'];
+}
+
+/** @returns {Promise<object[]|null>} running items, or null without a watcher */
+async function scanIndicators() {
+    const bus = Gio.DBus.session;
+    let services;
+    try {
+        const reply = await dbusCall(bus, WATCHER_NAME, WATCHER_PATH, 'org.freedesktop.DBus.Properties', 'Get',
+            new GLib.Variant('(ss)', [WATCHER_NAME, 'RegisteredStatusNotifierItems']), '(v)');
+        services = reply.recursiveUnpack()[0];
+    } catch {
+        return null;
     }
-
-    get id() {
-        if (this._id === 'undefined')
-            this._id = null;
-        return this._id;
+    const items = await Promise.all(services.map(async service => {
+        const [busName, path] = parseService(service);
+        for (const iface of ITEM_INTERFACES) {
+            try {
+                const reply = await dbusCall(bus, busName, path, 'org.freedesktop.DBus.Properties', 'GetAll',
+                    new GLib.Variant('(s)', [iface]), '(a{sv})');
+                const p = reply.recursiveUnpack()[0];
+                return {
+                    service,
+                    id: p.Id ?? '',
+                    title: p.Title ?? '',
+                    iconName: p.IconName ?? '',
+                    attentionIconName: p.AttentionIconName ?? '',
+                    themePath: p.IconThemePath ?? '',
+                    pixmaps: p.IconPixmap ?? [],
+                    status: p.Status ?? '',
+                };
+            } catch {}
+        }
+        return null;
+    }));
+    // One row per ID: apps that register twice show once.
+    const byId = new Map();
+    for (const item of items) {
+        if (item?.id && !byId.has(item.id))
+            byId.set(item.id, item);
     }
+    return [...byId.values()].sort((a, b) =>
+        (a.title || a.id).localeCompare(b.title || b.id));
+}
 
-    set id(value) {
-        if (this.id === value)
+// The icon an indicator shows now: a file, a theme icon, an icon in the
+// app's own theme folder, or its ARGB pixmap.
+function setIndicatorPreview(image, item) {
+    const name = item.iconName;
+    if (name) {
+        if (name.startsWith('/') && GLib.file_test(name, GLib.FileTest.IS_REGULAR)) {
+            image.gicon = new Gio.FileIcon({file: Gio.File.new_for_path(name)});
             return;
-
-        this._id = value;
-        this.notify('id');
-    }
-
-    get name() {
-        if (this._name === 'undefined')
-            this._name = null;
-        return this._name;
-    }
-
-    set name(value) {
-        if (this.name === value)
+        }
+        if (item.themePath) {
+            for (const ext of ['png', 'svg', 'xpm']) {
+                const path = GLib.build_filenamev([item.themePath, `${name}.${ext}`]);
+                if (GLib.file_test(path, GLib.FileTest.IS_REGULAR)) {
+                    image.gicon = new Gio.FileIcon({file: Gio.File.new_for_path(path)});
+                    return;
+                }
+            }
+            const theme = new Gtk.IconTheme({search_path: [item.themePath]});
+            if (theme.has_icon(name)) {
+                image.paintable = theme.lookup_icon(name, null, image.pixel_size, 1,
+                    Gtk.TextDirection.NONE, 0);
+                return;
+            }
+        }
+        const theme = Gtk.IconTheme.get_for_display(image.get_display());
+        if (theme.has_icon(name)) {
+            image.icon_name = name;
             return;
-
-        this._name = value;
-        this.notify('name');
+        }
     }
-
-    get atName() {
-        if (this._atName === 'undefined')
-            this._atName = null;
-        return this._atName;
-    }
-
-    set atName(value) {
-        if (this.atName === value)
+    // IconPixmap: a(iiay), ARGB32 in network byte order; take the largest.
+    const best = [...(item.pixmaps ?? [])]
+        .filter(([w, h, data]) => w > 0 && h > 0 && data?.length >= w * h * 4)
+        .sort((a, b) => b[0] * b[1] - a[0] * a[1])[0];
+    if (best) {
+        try {
+            const [w, h, data] = best;
+            image.paintable = Gdk.MemoryTexture.new(w, h, Gdk.MemoryFormat.A8R8G8B8,
+                new GLib.Bytes(data), w * 4);
             return;
-
-        this._atName = value;
-        this.notify('at-name');
+        } catch {}
     }
-});
+    image.icon_name = FALLBACK_ICON;
+}
 
 export var CustomIconPage = GObject.registerClass(
 class AppIndicatorCustomIconPage extends Adw.PreferencesPage {
@@ -90,149 +153,374 @@ class AppIndicatorCustomIconPage extends Adw.PreferencesPage {
             name: 'Custom Icons Page',
         });
         this._settings = settings;
-        this._settingsKey = settingsKey;
+        this._key = settingsKey.CUSTOM_ICONS;
+        this._rules = [];
+        this._running = null;
+        this._saveId = 0;
+        this._rescanId = 0;
+        this._signalIds = [];
+        this._lastSaved = null;
 
-        this.group = new Adw.PreferencesGroup();
+        this._buildRunningGroup();
+        this._buildRulesGroup();
 
-        this.container = new Gtk.Box({
-            halign: Gtk.Align.FILL,
-            hexpand: true,
-            orientation: Gtk.Orientation.VERTICAL,
+        for (const [id, name, atName] of this._settings.get_value(this._key).deep_unpack())
+            this._addRule({id, name, atName});
+        this._lastSaved = this._serialize();
+        this._updateEmpty();
+
+        // Rules changed elsewhere (another prefs window, dconf) reload here,
+        // unless the change is the one this page just wrote.
+        // _save() records what it writes in _lastSaved before writing.
+        this._settingsId = this._settings.connect(`changed::${this._key}`, () => {
+            const now = JSON.stringify(this._settings.get_value(this._key).deep_unpack());
+            if (now !== this._lastSaved)
+                this._reloadRules();
         });
 
-        this.listStore = new Gio.ListStore({
-            item_type: IconData,
-        });
+        const bus = Gio.DBus.session;
+        for (const signal of ['StatusNotifierItemRegistered', 'StatusNotifierItemUnregistered']) {
+            this._signalIds.push(bus.signal_subscribe(null, WATCHER_NAME, signal, WATCHER_PATH, null,
+                Gio.DBusSignalFlags.NONE, () => this._queueRescan()));
+        }
+        this.connect('destroy', () => this._cleanup());
+        this._rescan();
+    }
 
-        const initList = this._settings.get_value(this._settingsKey.CUSTOM_ICONS).deep_unpack();
-        initList.forEach(pair => {
-            let data = new IconData({
-                id: pair[0],
-                name: pair[1],
-                atName: pair[2],
+    // ── Running indicators ──
+
+    _buildRunningGroup() {
+        this._runningGroup = new Adw.PreferencesGroup({
+            title: _('Running Tray Icons'),
+            description: _('Tray icons shown in the top bar right now. Customize one to replace its icon.'),
+        });
+        const refresh = new Gtk.Button({
+            icon_name: 'view-refresh-symbolic',
+            tooltip_text: _('Detect again'),
+            valign: Gtk.Align.CENTER,
+            css_classes: ['flat'],
+        });
+        refresh.connect('clicked', () => this._rescan());
+        this._runningGroup.set_header_suffix(refresh);
+        this._runningRows = [];
+        this.add(this._runningGroup);
+    }
+
+    _queueRescan() {
+        if (this._rescanId)
+            GLib.source_remove(this._rescanId);
+        this._rescanId = GLib.timeout_add(GLib.PRIORITY_DEFAULT_IDLE, RESCAN_DELAY_MS, () => {
+            this._rescanId = 0;
+            this._rescan();
+            return GLib.SOURCE_REMOVE;
+        });
+    }
+
+    async _rescan() {
+        const serial = (this._scanSerial = (this._scanSerial ?? 0) + 1);
+        const items = await scanIndicators();
+        if (this._destroyed || serial !== this._scanSerial)
+            return;
+        this._running = items;
+        this._fillRunning();
+        for (const rule of this._rules)
+            this._updateRuleHeader(rule);
+    }
+
+    _fillRunning() {
+        for (const row of this._runningRows)
+            this._runningGroup.remove(row);
+        this._runningRows = [];
+
+        const add = row => {
+            this._runningGroup.add(row);
+            this._runningRows.push(row);
+        };
+        if (this._running === null) {
+            add(new Adw.ActionRow({
+                title: _('No tray icon host found'),
+                subtitle: _('Turn on "Enable Tray Icons Applet" in the General tab, then press refresh.'),
+            }));
+            return;
+        }
+        if (!this._running.length) {
+            add(new Adw.ActionRow({
+                title: _('No tray icons are running'),
+                subtitle: _('Start an app with a tray icon; it appears here on its own.'),
+            }));
+            return;
+        }
+        const rules = this._storedRules();
+        for (const item of this._running) {
+            const row = new Adw.ActionRow({
+                title: esc(item.title || item.id),
+                subtitle: esc(`ID: ${item.id}`),
+                subtitle_selectable: true,
             });
-            this.listStore.append(data);
-        });
+            const image = new Gtk.Image({pixel_size: 24, valign: Gtk.Align.CENTER});
+            setIndicatorPreview(image, item);
+            row.add_prefix(image);
 
-        this.listStore.append(new IconData({id: '', name: '', atName: ''}));
-
-        this.selectionModel = new Gtk.SingleSelection({
-            model: this.listStore,
-        });
-
-        this.columnView = new Gtk.ColumnView({
-            hexpand: true,
-            model: this.selectionModel,
-            reorderable: false,
-        });
-
-        const columnTitles =  [
-            _('Indicator ID'),
-            _('Icon Name'),
-            _('Attention Icon Name'),
-        ];
-        const indicatorIdColumn = new Gtk.ColumnViewColumn({
-            title: columnTitles[0],
-            expand: true,
-        });
-        const iconNameColumn = new Gtk.ColumnViewColumn({
-            title: columnTitles[1],
-            expand: true,
-        });
-        const attentionIconNameColumn = new Gtk.ColumnViewColumn({
-            title: columnTitles[2],
-            expand: true,
-        });
-
-
-        const factoryId = new Gtk.SignalListItemFactory();
-        factoryId.connect('setup', (_widget, item) => {
-            const label = new Gtk.EditableLabel({text: ''});
-            item.set_child(label);
-        });
-        factoryId.connect('bind', (_widget, item) => {
-            const label = item.get_child();
-            const data = item.get_item();
-            label.set_text(data.id);
-            label.bind_property('text', data, 'id', GObject.BindingFlags.SYNC_CREATE);
-            label.connect('changed', () => this._autoSave(item));
-        });
-
-        const factoryName = new Gtk.SignalListItemFactory();
-        factoryName.connect('setup', (_widget, item) => {
-            const label = new Gtk.EditableLabel({text: ''});
-            item.set_child(label);
-        });
-        factoryName.connect('bind', (_widget, item) => {
-            const label = item.get_child();
-            const data = item.get_item();
-            label.set_text(data.name);
-            label.bind_property('text', data, 'name', GObject.BindingFlags.SYNC_CREATE);
-            label.connect('changed', () => this._autoSave(item));
-        });
-
-        const factoryItName = new Gtk.SignalListItemFactory();
-        factoryItName.connect('setup', (_widget, item) => {
-            const label = new Gtk.EditableLabel({text: ''});
-            item.set_child(label);
-        });
-        factoryItName.connect('bind', (_widget, item) => {
-            const label = item.get_child();
-            const data = item.get_item();
-            label.set_text(data.atName);
-            label.bind_property('text', data, 'at-name', GObject.BindingFlags.SYNC_CREATE);
-            label.connect('changed', () => this._autoSave(item));
-        });
-
-        indicatorIdColumn.set_factory(factoryId);
-        iconNameColumn.set_factory(factoryName);
-        attentionIconNameColumn.set_factory(factoryItName);
-
-        this.columnView.append_column(indicatorIdColumn);
-        this.columnView.append_column(iconNameColumn);
-        this.columnView.append_column(attentionIconNameColumn);
-
-        this.container.append(this.columnView);
-
-        this.group.add(this.container);
-        this.add(this.group);
-    }
-
-    _autoSave(item) {
-        const storeLength = this.listStore.get_n_items();
-        const newStore = [];
-
-        for (let i = 0; i < storeLength; i++) {
-            const currentItem = this.listStore.get_item(i);
-            const id = currentItem.id;
-            const name = currentItem.name;
-            const atName = currentItem.atName;
-            if (id && name)
-                newStore.push([id, name, atName || '']);
-        }
-
-        this._settings.set_value(this._settingsKey.CUSTOM_ICONS,
-            new GLib.Variant('a(sss)', newStore));
-
-        const id = item.get_item().id;
-        const name = item.get_item().name;
-
-        /* dynamic new entry*/
-        if (storeLength === 1 && (id || name))
-            this.listStore.append(new IconData({id: '', name: '', atName: ''}));
-
-        if (storeLength > 1) {
-            if ((id || name) && item.get_position() >= storeLength - 1)
-                this.listStore.append(new IconData({id: '', name: '', atName: ''}));
+            const rule = findCustomIconRule(rules, item.id);
+            if (rule) {
+                const custom = new Gtk.Image({pixel_size: 24, valign: Gtk.Align.CENTER});
+                setIconPreview(custom, rule[1]);
+                const arrow = new Gtk.Image({icon_name: 'go-next-symbolic', css_classes: ['dim-label']});
+                const box = new Gtk.Box({spacing: 6, valign: Gtk.Align.CENTER});
+                box.append(arrow);
+                box.append(custom);
+                row.add_suffix(box);
+            }
+            const button = new Gtk.Button({
+                label: rule ? _('Edit') : _('Customize'),
+                valign: Gtk.Align.CENTER,
+                css_classes: rule ? ['flat'] : ['suggested-action'],
+            });
+            button.connect('clicked', () => this._customize(item, rule));
+            row.add_suffix(button);
+            row.activatable_widget = button;
+            add(row);
         }
     }
 
-    _autoDelete(item) {
-        const storeLength = this.listStore.get_n_items();
-        const id = item.get_item().id;
-        const name = item.get_item().name;
-        if (storeLength > 1 && !id && !name &&
-            item.get_position() < storeLength - 1)
-            this.listStore.remove(item.get_position());
+    _customize(item, storedRule) {
+        // Open the rule that applies, or add one prefilled with the ID and
+        // the icon the app uses now (handy to start from).
+        let rule = storedRule ? this._rules.find(r => r.id === storedRule[0]) : null;
+        if (!rule) {
+            rule = this._addRule({id: item.id, name: '', atName: ''});
+            this._updateEmpty();
+        }
+        rule.row.expanded = true;
+        // Focus scrolls the page to the rule.
+        rule.iconRow.grab_focus();
+    }
+
+    // ── Rules ──
+
+    _buildRulesGroup() {
+        this._rulesGroup = new Adw.PreferencesGroup({
+            title: _('Custom Icons'),
+            description: _('Replace the icon of a tray app. Indicator ID accepts "*" as a wildcard ' +
+                '(e.g. App_status_icon_*). The attention icon is optional and shown while the app asks for attention.'),
+        });
+        const add = new Gtk.Button({
+            icon_name: 'list-add-symbolic',
+            tooltip_text: _('Add Custom Icon'),
+            valign: Gtk.Align.CENTER,
+            css_classes: ['flat'],
+        });
+        add.connect('clicked', () => {
+            const rule = this._addRule({id: '', name: '', atName: ''});
+            this._updateEmpty();
+            rule.row.expanded = true;
+            rule.idRow.grab_focus();
+        });
+        this._rulesGroup.set_header_suffix(add);
+        this._emptyRow = new Adw.ActionRow({
+            title: _('No custom icons yet'),
+            subtitle: _('Use Customize on a running tray icon, or the + button.'),
+        });
+        this._rulesGroup.add(this._emptyRow);
+        this.add(this._rulesGroup);
+    }
+
+    _addRule({id, name, atName}) {
+        const rule = {id: id ?? '', name: name ?? '', atName: atName ?? ''};
+
+        const row = new Adw.ExpanderRow();
+        rule.row = row;
+        rule.preview = new Gtk.Image({pixel_size: 24, valign: Gtk.Align.CENTER});
+        row.add_prefix(rule.preview);
+
+        const del = new Gtk.Button({
+            icon_name: 'user-trash-symbolic',
+            tooltip_text: _('Remove'),
+            valign: Gtk.Align.CENTER,
+            css_classes: ['flat'],
+        });
+        del.connect('clicked', () => this._removeRule(rule));
+        row.add_suffix(del);
+
+        // Indicator ID, with a menu of the IDs running now.
+        rule.idRow = new Adw.EntryRow({title: _('Indicator ID'), text: rule.id, use_markup: false});
+        rule.idRow.connect('changed', () => {
+            rule.id = rule.idRow.text.trim();
+            this._ruleChanged(rule);
+        });
+        const idMenu = new Gtk.MenuButton({
+            icon_name: 'find-location-symbolic',
+            tooltip_text: _('Pick a running tray icon'),
+            valign: Gtk.Align.CENTER,
+            css_classes: ['flat'],
+        });
+        const idPopover = new Gtk.Popover();
+        idPopover.connect('show', () => this._fillIdPopover(idPopover, rule));
+        idMenu.popover = idPopover;
+        rule.idRow.add_suffix(idMenu);
+
+        rule.iconRow = createIconRow({
+            title: _('Icon'),
+            text: rule.name,
+            mode: 'all',
+            onChanged: value => {
+                rule.name = value;
+                this._ruleChanged(rule);
+            },
+        });
+        rule.atRow = createIconRow({
+            title: _('Attention icon (optional)'),
+            text: rule.atName,
+            mode: 'all',
+            fallback: 'dialog-warning-symbolic',
+            onChanged: value => {
+                rule.atName = value;
+                this._ruleChanged(rule);
+            },
+        });
+
+        row.add_row(rule.idRow);
+        row.add_row(rule.iconRow);
+        row.add_row(rule.atRow);
+        this._rulesGroup.add(row);
+        this._rules.push(rule);
+        this._updateRuleHeader(rule);
+        return rule;
+    }
+
+    _fillIdPopover(popover, rule) {
+        const list = new Gtk.ListBox({selection_mode: Gtk.SelectionMode.NONE, css_classes: ['boxed-list']});
+        const running = this._running ?? [];
+        for (const item of running) {
+            const r = new Adw.ActionRow({
+                title: esc(item.title || item.id),
+                subtitle: esc(item.id),
+                activatable: true,
+            });
+            const image = new Gtk.Image({pixel_size: 24});
+            setIndicatorPreview(image, item);
+            r.add_prefix(image);
+            r.connect('activated', () => {
+                popover.popdown();
+                rule.idRow.text = item.id;
+            });
+            list.append(r);
+        }
+        if (!running.length) {
+            list.append(new Adw.ActionRow({
+                title: this._running === null ? _('No tray icon host found') : _('No tray icons are running'),
+            }));
+        }
+        popover.child = new Gtk.ScrolledWindow({
+            child: list,
+            hscrollbar_policy: Gtk.PolicyType.NEVER,
+            propagate_natural_height: true,
+            propagate_natural_width: true,
+            max_content_height: 360,
+            margin_top: 6, margin_bottom: 6, margin_start: 6, margin_end: 6,
+        });
+    }
+
+    _updateRuleHeader(rule) {
+        setIconPreview(rule.preview, rule.name, FALLBACK_ICON);
+        const matches = (this._running ?? []).filter(item => customIconPatternMatches(rule.id, item.id));
+        rule.row.title = esc(rule.id || _('New custom icon'));
+        let state;
+        if (!rule.id || !rule.name)
+            state = _('Incomplete — needs an Indicator ID and an icon; not saved yet');
+        else if (this._running === null)
+            state = rule.name;
+        else if (matches.length)
+            state = `${matches.map(m => m.title || m.id).join(', ')} · ${_('running')}`;
+        else
+            state = `${rule.name} · ${_('not running now')}`;
+        rule.row.subtitle = esc(state);
+        if (!rule.id || !rule.name)
+            rule.row.add_css_class('warning');
+        else
+            rule.row.remove_css_class('warning');
+    }
+
+    _ruleChanged(rule) {
+        this._updateRuleHeader(rule);
+        this._queueSave();
+    }
+
+    _removeRule(rule) {
+        this._rulesGroup.remove(rule.row);
+        this._rules = this._rules.filter(r => r !== rule);
+        this._updateEmpty();
+        this._queueSave();
+    }
+
+    _reloadRules() {
+        // The stored value wins over an edit not saved yet.
+        if (this._saveId) {
+            GLib.source_remove(this._saveId);
+            this._saveId = 0;
+        }
+        for (const rule of this._rules)
+            this._rulesGroup.remove(rule.row);
+        this._rules = [];
+        for (const [id, name, atName] of this._settings.get_value(this._key).deep_unpack())
+            this._addRule({id, name, atName});
+        this._lastSaved = this._serialize();
+        this._updateEmpty();
+        this._fillRunning();
+    }
+
+    _updateEmpty() {
+        this._emptyRow.visible = this._rules.length === 0;
+    }
+
+    _storedRules() {
+        return this._rules
+            .filter(r => r.id && r.name)
+            .map(r => [r.id, r.name, r.atName || '']);
+    }
+
+    _serialize() {
+        return JSON.stringify(this._storedRules());
+    }
+
+    _queueSave() {
+        if (this._saveId)
+            GLib.source_remove(this._saveId);
+        this._saveId = GLib.timeout_add(GLib.PRIORITY_DEFAULT, SAVE_DELAY_MS, () => {
+            this._saveId = 0;
+            this._save();
+            return GLib.SOURCE_REMOVE;
+        });
+    }
+
+    _save() {
+        const value = this._serialize();
+        if (value === this._lastSaved)
+            return;
+        this._lastSaved = value;
+        this._settings.set_value(this._key, new GLib.Variant('a(sss)', this._storedRules()));
+        // The running list shows which apps a rule now covers.
+        if (this._running)
+            this._fillRunning();
+    }
+
+    _cleanup() {
+        this._destroyed = true;
+        if (this._saveId) {
+            GLib.source_remove(this._saveId);
+            this._saveId = 0;
+            this._save();
+        }
+        if (this._rescanId) {
+            GLib.source_remove(this._rescanId);
+            this._rescanId = 0;
+        }
+        for (const id of this._signalIds)
+            Gio.DBus.session.signal_unsubscribe(id);
+        this._signalIds = [];
+        if (this._settingsId) {
+            this._settings.disconnect(this._settingsId);
+            this._settingsId = 0;
+        }
     }
 });

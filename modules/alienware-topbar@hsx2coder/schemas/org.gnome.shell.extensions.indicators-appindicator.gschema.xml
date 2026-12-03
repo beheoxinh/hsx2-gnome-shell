@@ -45,7 +45,7 @@
     <key name="custom-icons" type="a(sss)">
       <default>[]</default>
       <summary>Custom icons</summary>
-      <description>Replace any icons with custom icons from themes</description>
+      <description>Replace tray icons: (indicator ID, icon, attention icon). The ID may use "*" as a wildcard; an exact ID wins over a pattern. Icons are theme icon names or absolute file paths.</description>
     </key>
   </schema>
 </schemalist>

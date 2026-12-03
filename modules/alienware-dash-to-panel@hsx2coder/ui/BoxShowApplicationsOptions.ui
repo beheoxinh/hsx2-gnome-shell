@@ -37,13 +37,20 @@
         <child>
           <object class="AdwPreferencesRow">
             <child>
-              <object class="GtkButton" id="show_applications_icon_file_filebutton">
+              <object class="GtkBox" id="show_applications_icon_box">
+                <property name="spacing">6</property>
                 <property name="margin-start">8</property>
                 <property name="margin-end">8</property>
                 <property name="margin-top">8</property>
                 <property name="margin-bottom">8</property>
-                <property name="width_request">140</property>
-                <property name="visible">True</property>
+                <child>
+                  <object class="GtkButton" id="show_applications_icon_file_filebutton">
+                    <property name="hexpand">True</property>
+                    <property name="width_request">140</property>
+                    <property name="visible">True</property>
+                    <property name="tooltip-text" translatable="yes">Load Icon from File</property>
+                  </object>
+                </child>
               </object>
             </child>
           </object>

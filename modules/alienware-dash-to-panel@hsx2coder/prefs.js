@@ -42,6 +42,7 @@ import {
 } from 'resource:///org/gnome/Shell/Extensions/js/extensions/prefs.js';
 const ngettext = (str, plural, n) => (n === 1 ? _(str) : _(plural));
 import { SplitPreferencesView } from '../../lib/ui/splitPrefsView.js'
+import { IconPicker, chooseIconFile, expandIconPath, isIconPath } from '../../lib/ui/iconPicker.js'
 
 const SCALE_UPDATE_TIMEOUT = 500
 const DEFAULT_PANEL_SIZES = [128, 96, 64, 48, 32, 22]
@@ -829,60 +830,78 @@ const Preferences = class {
       },
     )
 
+    // The builder's widgets outlive the dialog (it only detaches them on
+    // close), so the icon controls are wired once, not on every open.
+    this._showAppsIconChange ??= this._buildShowAppsIconControls()
+    const handleIconChange = this._showAppsIconChange
+    handleIconChange(this._settings.get_string('show-apps-icon-file'))
+
+    dialog.present()
+    // dialog.set_default_size(1, 1)
+  }
+
+  // Show Applications icon: a theme icon from the shared picker, an image
+  // file, or the default. Returns the handler that applies and stores one.
+  _buildShowAppsIconControls() {
     let fileChooserButton = this._builder.get_object(
       'show_applications_icon_file_filebutton',
     )
     let fileImage = this._builder.get_object(
       'show_applications_current_icon_image',
     )
-    let handleIconChange = (newIconPath) => {
-      if (newIconPath && GLib.file_test(newIconPath, GLib.FileTest.EXISTS)) {
-        let file = Gio.File.new_for_path(newIconPath)
-        let pixbuf = GdkPixbuf.Pixbuf.new_from_stream_at_scale(
-          file.read(null),
-          32,
-          32,
-          true,
-          null,
-        )
-
-        fileImage.set_from_pixbuf(pixbuf)
-        fileChooserButton.set_label(newIconPath)
-      } else {
-        newIconPath = ''
-        fileImage.set_from_icon_name('view-app-grid-symbolic')
-        fileChooserButton.set_label('(None)')
+    // The key holds an image path or a theme icon name; the shell side
+    // (appIcons.js) accepts both.
+    let handleIconChange = (newIcon) => {
+      newIcon = (newIcon || '').trim()
+      if (newIcon && isIconPath(newIcon)) {
+        const path = expandIconPath(newIcon)
+        try {
+          let pixbuf = GdkPixbuf.Pixbuf.new_from_file_at_scale(path, 32, 32, true)
+          fileImage.set_from_pixbuf(pixbuf)
+          fileChooserButton.set_label(path)
+          newIcon = path
+        } catch {
+          newIcon = ''
+        }
+      } else if (newIcon) {
+        fileImage.set_from_icon_name(newIcon)
+        fileChooserButton.set_label(newIcon)
       }
+      if (!newIcon) {
+        fileImage.set_from_icon_name('view-app-grid-symbolic')
+        fileChooserButton.set_label(_('(Default)'))
+      }
+      resetIconButton.sensitive = !!newIcon
 
-      this._settings.set_string('show-apps-icon-file', newIconPath || '')
+      if (this._settings.get_string('show-apps-icon-file') !== newIcon)
+        this._settings.set_string('show-apps-icon-file', newIcon)
     }
 
+    const iconBox = this._builder.get_object('show_applications_icon_box')
+    const iconPicker = new IconPicker({
+      mode: 'symbolic',
+      getCurrent: () => this._settings.get_string('show-apps-icon-file'),
+      onPick: handleIconChange,
+    })
+    iconPicker.button.remove_css_class('flat')
+    const resetIconButton = new Gtk.Button({
+      icon_name: 'edit-clear-symbolic',
+      tooltip_text: _('Use the default icon'),
+      valign: Gtk.Align.CENTER,
+    })
+    resetIconButton.connect('clicked', () => handleIconChange(''))
+    iconBox.append(iconPicker.button)
+    iconBox.append(resetIconButton)
+
     fileChooserButton.connect('clicked', () => {
-      let fileFilter = new Gtk.FileFilter()
-      let filters = new Gio.ListStore({ itemType: Gtk.FileFilter })
-      let iconFile = this._settings.get_string('show-apps-icon-file')
-
-      if (!iconFile)
-        iconFile = GLib.get_user_special_dir(
-          GLib.UserDirectory.DIRECTORY_PICTURES,
-        )
-
-      fileFilter.add_pixbuf_formats()
-      filters.append(fileFilter)
-
-      this._showFileDialog(
-        _('Open icon'),
-        'open',
-        Gio.File.new_for_path(iconFile),
-        filters,
+      chooseIconFile(
+        fileChooserButton,
+        this._settings.get_string('show-apps-icon-file'),
         handleIconChange,
       )
     })
 
-    handleIconChange(this._settings.get_string('show-apps-icon-file'))
-
-    dialog.present()
-    // dialog.set_default_size(1, 1)
+    return handleIconChange
   }
 
   _showDesktopButtonOptions() {
