@@ -291,6 +291,7 @@ class LockScreenStyle {
 
     // Re-apply to a dialog that already exists (setting changed while it shows).
     refresh() {
+        this._holdImage();
         const dialog = Main.screenShield?._dialog;
         if (!(dialog instanceof UnlockDialog) || !dialog._updateBackgrounds)
             return;
@@ -316,6 +317,20 @@ class LockScreenStyle {
             return null;
         const file = s.includes('://') ? Gio.File.new_for_uri(s) : Gio.File.new_for_path(s);
         return file.query_exists(null) ? file : null;
+    }
+
+    // Keep the lock-only picture loaded between locks. GNOME builds a new unlock
+    // dialog, and so a new Meta.Background, on every lock; the image cache only
+    // keeps a picture while something references it, so each lock decoded and
+    // uploaded the file again while the screen faded in. One texture (~26 MB for
+    // 2560²) while the style is on. The desktop wallpaper needs no hold: the
+    // desktop's own background keeps it loaded.
+    _holdImage() {
+        const file = this._destroyed ? null : this._customFile();
+        if (file && this._heldFile?.equal(file))
+            return;
+        this._heldFile = file;
+        this._heldImage = file ? Meta.BackgroundImageCache.get_default().load(file) : null;
     }
 
     // One holder per monitor. The picture twice, each blurred once and then left
