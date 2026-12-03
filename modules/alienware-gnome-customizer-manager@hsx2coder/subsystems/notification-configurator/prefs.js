@@ -4,6 +4,9 @@ import Gio from "gi://Gio";
 import Gtk from "gi://Gtk";
 import { ExtensionPreferences, gettext as _, } from "resource:///org/gnome/Shell/Extensions/js/extensions/prefs.js";
 import {SplitPreferencesView} from '../../../../lib/ui/splitPrefsView.js';
+import {AppPicker} from '../../../../lib/ui/appPicker.js';
+
+const escapeRegex = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 import { migrateRegexSchema } from "./migrations/regex.js";
 import { DEFAULT_THEME } from "./utils/constants.js";
 import { SettingsManager } from "./utils/settings.js";
@@ -261,6 +264,14 @@ export default class NotificationConfiguratorPreferences extends ExtensionPrefer
             pattern.matcher.appName = value;
             this.savePatterns();
         });
+        // Choosing an app writes an exact, escaped pattern for its name.
+        const appNamePicker = new AppPicker({
+            kind: "name",
+            hidden: true,
+            tooltip: _("Match an Installed App"),
+            onPick: (name) => appNameRow.set_text(`^${escapeRegex(name)}$`),
+        });
+        appNameRow.add_suffix(appNamePicker.button);
         matcherGroup.add(appNameRow);
         const titleRow = this.createRegexEntryRow(_("Title"), pattern.matcher.title, (value) => {
             pattern.matcher.title = value;
@@ -825,6 +836,13 @@ export default class NotificationConfiguratorPreferences extends ExtensionPrefer
             title: _("App Name"),
         });
         appEntry.set_text(_("Test Application Name"));
+        appEntry.add_suffix(new AppPicker({
+            kind: "name",
+            hidden: true,
+            tooltip: _("Use an Installed App's Name"),
+            getCurrent: () => appEntry.get_text(),
+            onPick: (name) => appEntry.set_text(name),
+        }).button);
         testGroup.add(appEntry);
         const titleEntry = new Adw.EntryRow({
             title: _("Title"),

@@ -8,6 +8,8 @@ import Gtk from 'gi://Gtk';
 
 import * as D from './desktopFiles.js';
 import {IconPicker, setIconPreview} from '../../../lib/ui/iconPicker.js';
+import {attachCommandTools} from '../../../lib/ui/appPicker.js';
+import {attachPathTools, chooseFile} from '../../../lib/ui/pathPicker.js';
 
 // GtkSourceView gives highlighting, line numbers and search; without it the
 // Source tab is a plain monospace text view.
@@ -236,9 +238,9 @@ class DesktopEditor {
                 });
                 row.add_suffix(picker.button);
             } else if (kind === 'exec') {
-                row.add_suffix(this._pickButton('Choose a program', () => this._pickFile(row, 'exec')));
+                this._execTools(row);
             } else if (kind === 'folder') {
-                row.add_suffix(this._pickButton('Choose a folder', () => this._pickFile(row, 'folder')));
+                attachPathTools(row, {mode: 'folder', title: 'Choose Working Directory'});
             }
             basics.add(row);
             this._rows.set(key, row);
@@ -369,15 +371,16 @@ class DesktopEditor {
         this.window.add_controller(sc);
     }
 
-    _pickButton(tooltip, fn) {
-        const b = new Gtk.Button({
-            icon_name: 'document-open-symbolic',
-            tooltip_text: tooltip,
-            valign: Gtk.Align.CENTER,
-            css_classes: ['flat'],
+    // Exec field: program status, app/program picker and a file chooser.
+    // A chosen file replaces only the program word; arguments and field
+    // codes (%U) after it stay. A chosen app brings its whole Exec line.
+    _execTools(row) {
+        attachCommandTools(row, {
+            kind: 'exec',
+            onPickFile: (r, path) => {
+                r.text = D.replaceExecProgram(r.text, path);
+            },
         });
-        b.connect('clicked', fn);
-        return b;
     }
 
     // ── Change tracking ──
@@ -533,7 +536,7 @@ class DesktopEditor {
                 this._changed('form');
             });
             execRow.connect('changed', () => this._changed('form'));
-            execRow.add_suffix(this._pickButton('Choose a program', () => this._pickFile(execRow, 'exec')));
+            this._execTools(execRow);
             const del = new Gtk.Button({icon_name: 'user-trash-symbolic', tooltip_text: 'Remove Action', valign: Gtk.Align.CENTER, css_classes: ['flat']});
             del.connect('clicked', () => this._removeAction(id));
             row.add_suffix(del);
@@ -817,36 +820,16 @@ class DesktopEditor {
         }
     }
 
-    _pickFile(row, kind) {
-        const dialog = new Gtk.FileDialog({modal: true});
-        if (kind === 'icon') {
-            const filter = new Gtk.FileFilter({name: 'Images'});
-            filter.add_pixbuf_formats();
-            filter.add_mime_type('image/svg+xml');
-            const filters = new Gio.ListStore({item_type: Gtk.FileFilter});
-            filters.append(filter);
-            dialog.filters = filters;
-            dialog.title = 'Choose Icon';
-        } else {
-            dialog.title = kind === 'exec' ? 'Choose Program' : 'Choose Working Directory';
-        }
-        const done = (d, res) => {
-            let path = null;
-            try {
-                const f = kind === 'folder' ? d.select_folder_finish(res) : d.open_finish(res);
-                path = f?.get_path() ?? null;
-            } catch {
-                return; // dismissed
-            }
-            // The program is only the first word of Exec; arguments and
-            // field codes (%U) after it stay.
-            if (path)
-                row.text = kind === 'exec' ? D.replaceExecProgram(row.text, path) : path;
-        };
-        if (kind === 'folder')
-            dialog.select_folder(this.window, null, done);
-        else
-            dialog.open(this.window, null, done);
+    async _pickFile(row, kind) {
+        if (kind !== 'icon')
+            return;
+        const path = await chooseFile(this.window, {
+            mode: 'image',
+            title: 'Choose Icon',
+            current: row.text.startsWith('/') ? row.text : '',
+        });
+        if (path)
+            row.text = path;
     }
 
     // ── Validation ──

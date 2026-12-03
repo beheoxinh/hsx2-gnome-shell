@@ -11,6 +11,7 @@ import Adw from "gi://Adw";
 import { ExtensionPreferences, gettext as _ } from "resource:///org/gnome/Shell/Extensions/js/extensions/prefs.js";
 
 import { check_sensors } from './common.js';
+import { attachCommandTools } from '../../../../lib/ui/appPicker.js';
 
 // Order of the widgets when no position has been saved yet.
 const WIDGET_TYPES = ['cpu', 'freq', 'memory', 'swap', 'net', 'disk', 'gpu', 'thermal', 'fan', 'battery'];
@@ -80,6 +81,7 @@ const SMGeneralPrefsPage = GObject.registerClass({
 
         this._settings.bind('custom-monitor-command', this._custom_monitor_command,
             'text', Gio.SettingsBindFlags.DEFAULT);
+        attachCommandTools(this._custom_monitor_command);
     }
 });
 

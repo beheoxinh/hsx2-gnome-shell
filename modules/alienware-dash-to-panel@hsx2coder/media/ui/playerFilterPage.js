@@ -7,6 +7,7 @@ try {
   GioUnix = (await import("gi://GioUnix")).default;
 } catch (_) {console.warn('[dash-to-panel] ?: ' + ((_ && _.message) ? _.message : _)) }
 import { gettext as _ } from "resource:///org/gnome/Shell/Extensions/js/extensions/prefs.js";
+import { AppPicker } from "../../../../lib/ui/appPicker.js";
 
 /**
  * Built-in fallback helper to resolve Gio.AppInfo from desktop/mpris id
@@ -272,143 +273,27 @@ export function buildPlayerFilterPage(pageOrSettings, settings, findAppInfo) {
   addHeaderRow.add_suffix(addAppBtn);
   savedGroup.add(addHeaderRow);
 
-  const _showAddAppDialog = () => {
-    let rootWin = null;
-    try {
-      if (typeof page.get_root === "function") {
-        rootWin = page.get_root();
-      }
-    } catch (_) {console.warn('[dash-to-panel] ?: ' + ((_ && _.message) ? _.message : _)) }
-    if (!(rootWin instanceof Gtk.Window)) rootWin = null;
-
-    const dialog = new Gtk.Dialog({
-      title: _("Add Application to Filter"),
-      transient_for: rootWin,
-      use_header_bar: true,
-      modal: true,
-      default_width: 500,
-      default_height: 550,
-    });
-    dialog.add_button(_("Cancel"), Gtk.ResponseType.CANCEL);
-    dialog.add_button(_("Add"), Gtk.ResponseType.OK);
-    dialog.set_default_response(Gtk.ResponseType.OK);
-
-    const box = new Gtk.Box({
-      orientation: Gtk.Orientation.VERTICAL,
-      spacing: 8,
-      margin_top: 8,
-      margin_bottom: 8,
-      margin_start: 8,
-      margin_end: 8,
-    });
-
-    const searchEntry = new Gtk.SearchEntry({
-      placeholder_text: _("Search applications..."),
-    });
-    box.append(searchEntry);
-
-    const scrolled = new Gtk.ScrolledWindow({ vexpand: true });
-    const listbox = new Gtk.ListBox({
-      selection_mode: Gtk.SelectionMode.SINGLE,
-    });
-    listbox.add_css_class("boxed-list");
-    scrolled.set_child(listbox);
-    box.append(scrolled);
-
-    let allApps = [];
-    try {
-      allApps = Gio.AppInfo.get_all().filter((app) => app.should_show());
-      allApps.sort((a, b) =>
-        (a.get_name() || "").localeCompare(b.get_name() || ""),
-      );
-    } catch (_) {console.warn('[dash-to-panel] ?: ' + ((_ && _.message) ? _.message : _)) }
-
-    const currentSavedNames = new Set(parseList().map((e) => e.name.toLowerCase()));
-
-    for (const app of allApps) {
-      const rawId = app.get_id() || "";
-      const baseName = rawId.endsWith(".desktop")
-        ? rawId.slice(0, -8)
-        : rawId;
-      if (!baseName) continue;
-      if (currentSavedNames.has(baseName.toLowerCase()) || currentSavedNames.has(rawId.toLowerCase()))
-        continue;
-
-      const row = new Gtk.ListBoxRow();
-      row._appInfo = app;
-      row._baseName = baseName;
-
-      const rowBox = new Gtk.Box({
-        orientation: Gtk.Orientation.HORIZONTAL,
-        spacing: 10,
-        margin_top: 6,
-        margin_bottom: 6,
-        margin_start: 10,
-        margin_end: 10,
-      });
-
-      const icon = new Gtk.Image({
-        gicon: app.get_icon(),
-        icon_size: Gtk.IconSize.LARGE,
-      });
-      const label = new Gtk.Label({
-        label: app.get_name() || baseName,
-        xalign: 0,
-        hexpand: true,
-      });
-      const subLabel = new Gtk.Label({
-        label: baseName,
-        xalign: 1,
-        css_classes: ["dim-label"],
-      });
-
-      rowBox.append(icon);
-      rowBox.append(label);
-      rowBox.append(subLabel);
-      row.set_child(rowBox);
-      listbox.append(row);
-    }
-
-    searchEntry.connect("search-changed", () => {
-      const text = searchEntry.get_text().toLowerCase().trim();
-      let child = listbox.get_first_child();
-      while (child) {
-        if (child instanceof Gtk.ListBoxRow && child._appInfo) {
-          const name = (child._appInfo.get_name() || "").toLowerCase();
-          const id = (child._baseName || "").toLowerCase();
-          child.set_visible(
-            text === "" || name.includes(text) || id.includes(text),
-          );
-        }
-        child = child.get_next_sibling();
-      }
-    });
-
-    listbox.connect("row-activated", () =>
-      dialog.response(Gtk.ResponseType.OK),
+  // Shared app picker: searchable, shows icons and ids, marks apps that
+  // are already in the list.
+  const isSaved = (value) => {
+    const v = value.toLowerCase();
+    return parseList().some(
+      (e) => e.name.toLowerCase() === v || `${e.name.toLowerCase()}.desktop` === v,
     );
-
-    dialog.get_content_area().append(box);
-
-    dialog.connect("response", (dlg, id) => {
-      if (id === Gtk.ResponseType.OK) {
-        const selected = listbox.get_selected_row();
-        if (selected && selected._baseName) {
-          const chosen = selected._baseName;
-          const current = parseList();
-          if (!current.some((e) => e.name.toLowerCase() === chosen.toLowerCase())) {
-            current.push({ name: chosen, enabled: true });
-            serializeList(current);
-          }
-        }
-      }
-      dlg.destroy();
-    });
-
-    dialog.present();
   };
-
-  addAppBtn.connect("clicked", _showAddAppDialog);
+  new AppPicker({
+    kind: "base",
+    hidden: true,
+    isAdded: isSaved,
+    onCustom: (text) => {
+      if (isSaved(text)) return;
+      serializeList([...parseList(), { name: text, enabled: true }]);
+    },
+    onPick: (value) => {
+      if (isSaved(value)) return;
+      serializeList([...parseList(), { name: value, enabled: true }]);
+    },
+  }).attachTo(addAppBtn);
 
   let savedFilterRows = [];
 

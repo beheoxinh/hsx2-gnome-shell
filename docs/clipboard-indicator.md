@@ -151,6 +151,7 @@ User toggles private mode (keybinding or menu)
 - **Max image size:** giới hạn cache-size để tránh memory leak
 - **Cogl image rendering:** Dùng `Cogl.PixelBuffer` để render clipboard images
 - **Signal chaining:** Dùng signal ID để disconnect, tránh double-bind after disable/enable
+- **Excluded apps (`excluded-apps`, `as`):** Thêm app trong prefs bằng `AppListEditor` dùng chung (`lib/ui/appPicker.js`), hoặc gõ tay WM class / app id. `isExcludedWindow()` so khớp không phân biệt hoa thường, có hoặc không có `.desktop`, với các giá trị sau của cửa sổ: `wm_class`, `wm_class_instance`, `gtk_application_id`, `sandboxed_app_id` và app id do `Shell.WindowTracker` trả về.
 
 ---
 

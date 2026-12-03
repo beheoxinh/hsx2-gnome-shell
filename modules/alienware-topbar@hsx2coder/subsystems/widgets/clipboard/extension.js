@@ -63,6 +63,28 @@ let SHOW_PIN_BUTTON           = true;
 let SHOW_EDIT_BUTTON          = true;
 let SHOW_PREVIEW_BUTTON       = true;
 
+// Excluded apps are stored as a window class or an app id (with or without
+// ".desktop"); older entries were stored either way, so accept both and
+// ignore case.
+function isExcludedWindow (win) {
+    if (!win || EXCLUDED_APPS.length === 0) return false;
+    const names = new Set();
+    const add = v => {
+        if (!v) return;
+        const lower = String(v).toLowerCase();
+        names.add(lower);
+        names.add(lower.replace(/\.desktop$/, ''));
+    };
+    add(win.get_wm_class());
+    add(win.get_wm_class_instance?.());
+    add(win.get_gtk_application_id?.());
+    add(win.get_sandboxed_app_id?.());
+    try {
+        add(Shell.WindowTracker.get_default().get_window_app(win)?.get_id());
+    } catch (_) {}
+    return EXCLUDED_APPS.some(app => names.has(app));
+}
+
 export default class ClipboardIndicatorExtension extends Extension {
     enable () {
         let current = Main.panel.statusArea['clipboardIndicator'];
@@ -1059,9 +1081,7 @@ const ClipboardIndicator = GObject.registerClass({
         if (PRIVATEMODE || this._destroyed) return; // Private mode, do not.
 
         const focussedWindow = Shell.Global.get().display.focusWindow;
-        const wmClass = focussedWindow?.get_wm_class();
-
-        if (wmClass && EXCLUDED_APPS.includes(wmClass)) return; // Excluded app, do not.
+        if (isExcludedWindow(focussedWindow)) return; // Excluded app, do not.
 
         // A copy made while the previous read is still in flight would be
         // lost; remember it and read the clipboard again when that finishes.
@@ -1467,7 +1487,8 @@ const ClipboardIndicator = GObject.registerClass({
         PASTE_BUTTON                = settings.get_boolean(PrefsFields.PASTE_BUTTON);
         PINNED_ON_BOTTOM            = settings.get_boolean(PrefsFields.PINNED_ON_BOTTOM);
         CACHE_IMAGES                = settings.get_boolean(PrefsFields.CACHE_IMAGES);
-        EXCLUDED_APPS               = settings.get_strv(PrefsFields.EXCLUDED_APPS);
+        EXCLUDED_APPS               = settings.get_strv(PrefsFields.EXCLUDED_APPS)
+            .map(app => app.trim().toLowerCase().replace(/\.desktop$/, '')).filter(Boolean);
         CLEAR_HISTORY_ON_INTERVAL   = settings.get_boolean(PrefsFields.CLEAR_HISTORY_ON_INTERVAL);
         CLEAR_HISTORY_INTERVAL      = settings.get_int(PrefsFields.CLEAR_HISTORY_INTERVAL);
         NEXT_HISTORY_CLEAR          = settings.get_int(PrefsFields.NEXT_HISTORY_CLEAR);

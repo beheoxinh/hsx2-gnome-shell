@@ -13,6 +13,7 @@ import Gtk from 'gi://Gtk';
 import GObject from 'gi://GObject';
 import Gio from 'gi://Gio';
 import Adw from 'gi://Adw';
+import { enableDropDownSearch } from '../../../lib/ui/choiceSelector.js';
 
 
 export const ItemFactory = class ItemFactory {
@@ -107,6 +108,8 @@ export const ItemFactory = class ItemFactory {
             const item = listItem.get_item();
             label.set_text(item.text);
         });
+        // Long option lists get type-to-find in the popup.
+        enableDropDownSearch(widget, DropDownItem.$gtype, 'text');
 
         widget.connect('notify::selected-item', dropDown => {
             const item = dropDown.get_selected_item();

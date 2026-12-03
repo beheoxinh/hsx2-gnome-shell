@@ -43,6 +43,46 @@ import {
 const ngettext = (str, plural, n) => (n === 1 ? _(str) : _(plural));
 import { SplitPreferencesView } from '../../lib/ui/splitPrefsView.js'
 import { IconPicker, chooseIconFile, expandIconPath, isIconPath } from '../../lib/ui/iconPicker.js'
+import { AppListEditor } from '../../lib/ui/appPicker.js'
+import { chooseFile } from '../../lib/ui/pathPicker.js'
+import { upgradeComboBoxText, upgradeComboBoxTexts } from '../../lib/ui/choiceSelector.js'
+
+// Icon and one-line explanation per option id, shown by the shared choice
+// selector that replaces the plain combo boxes of the .ui files. Built on
+// first use so gettext runs after the extension is loaded.
+let choiceDetailsCache = null
+const choiceDetails = () => (choiceDetailsCache ??= {
+  'CYCLE-MIN': { icon: 'view-refresh-symbolic', description: _('Focus each window in turn, then minimize them all') },
+  CYCLE: { icon: 'view-refresh-symbolic', description: _('Focus the next window of the app on each click') },
+  'TOGGLE-SHOWPREVIEW': { icon: 'view-paged-symbolic', description: _('One window: minimize or raise it. Several: show previews') },
+  'TOGGLE-CYCLE': { icon: 'view-refresh-symbolic', description: _('One window: minimize or raise it. Several: cycle through them') },
+  'TOGGLE-SPREAD': { icon: 'view-grid-symbolic', description: _('One window: minimize or raise it. Several: spread them out') },
+  MINIMIZE: { icon: 'window-minimize-symbolic', description: _('Minimize the app windows, or raise them when minimized') },
+  RAISE: { icon: 'go-top-symbolic', description: _('Bring every window of the app to the front') },
+  LAUNCH: { icon: 'list-add-symbolic', description: _('Open another window of the app') },
+  QUIT: { icon: 'application-exit-symbolic', description: _('Close every window of the app') },
+  NOTHING: { icon: 'action-unavailable-symbolic', description: _('Ignore this action') },
+  SWITCH_WORKSPACE: { icon: 'focus-windows-symbolic', description: _('Scroll to the previous or next workspace') },
+  CYCLE_WINDOWS: { icon: 'view-refresh-symbolic', description: _('Scroll to focus the previous or next window') },
+  CHANGE_VOLUME: { icon: 'audio-volume-high-symbolic', description: _('Scroll to raise or lower the sound volume') },
+  PASS_THROUGH: { icon: 'go-up-symbolic', description: _('Use the panel scroll action') },
+  ALL_WINDOWS: { icon: 'view-grid-symbolic', description: _('Any window on the monitor') },
+  FOCUSED_WINDOWS: { icon: 'window-symbolic', description: _('Only the focused window') },
+  MAXIMIZED_WINDOWS: { icon: 'window-maximize-symbolic', description: _('Only maximized windows') },
+  NEVER: { icon: 'action-unavailable-symbolic' },
+  ALWAYS: { icon: 'view-reveal-symbolic' },
+  TEMPORARILY: { icon: 'alarm-symbolic' },
+  START: { icon: 'format-justify-left-symbolic' },
+  MIDDLE: { icon: 'format-justify-center-symbolic' },
+  END: { icon: 'format-justify-right-symbolic' },
+  NUM_ROW: { description: _('Super + 1 … 0 on the number row') },
+  NUM_KEYPAD: { description: _('Super + 1 … 0 on the numeric keypad') },
+  BOTH: { description: _('Number row and numeric keypad') },
+  [Pos.STACKED_TL]: { icon: 'format-justify-left-symbolic', description: _('After the elements on the start side') },
+  [Pos.STACKED_BR]: { icon: 'format-justify-right-symbolic', description: _('Before the elements on the end side') },
+  [Pos.CENTERED]: { icon: 'format-justify-center-symbolic', description: _('In the middle of the free space') },
+  [Pos.CENTERED_MONITOR]: { icon: 'video-display-symbolic', description: _('In the middle of the monitor') },
+})
 
 const SCALE_UPDATE_TIMEOUT = 500
 const DEFAULT_PANEL_SIZES = [128, 96, 64, 48, 32, 22]
@@ -325,6 +365,9 @@ const Preferences = class {
 
     PanelSettings.setMonitorsInfo(settings).then(() => {
       this._bindSettings()
+      // After binding: the combos stay (hidden) as the bound widgets and the
+      // selectors follow them.
+      upgradeComboBoxTexts(this._builder.get_objects(), { details: choiceDetails() })
 
       PanelSettings.displayConfigProxy.connectSignal(
         'MonitorsChanged',
@@ -350,7 +393,7 @@ const Preferences = class {
 
       this._loadHiddenApps()
       maybeGoToPage()
-    })
+    }).catch((e) => logError(e, '[dash-to-panel] preferences setup failed'))
   }
 
   /**
@@ -732,6 +775,7 @@ const Preferences = class {
       })
       combo.set_valign(Gtk.Align.CENTER)
       actionRow.add_suffix(combo)
+      upgradeComboBoxText(combo, { details: choiceDetails() })
 
       const group = new Adw.PreferencesGroup()
       group.add(actionRow)
@@ -4265,115 +4309,26 @@ const Preferences = class {
       .get_object('zorin_os_logo')
       .set_filename(`${this._path}/img/zorin-os.svg`)
 
-    this._settings.connect('changed::hidden-apps', () => this._loadHiddenApps());
-
-    let addBtn = this._builder.get_object('add_hidden_app_button');
-    if (addBtn) {
-      addBtn.connect('clicked', () => this._showAddHiddenAppDialog());
+    // Apps hidden from the panel: shared app list editor (icon, name, id;
+    // ids of apps no longer installed stay listed so they can be removed).
+    let hiddenList = this._builder.get_object('hidden_apps_listbox')
+    if (hiddenList) {
+      this._hiddenApps = new AppListEditor({
+        container: hiddenList,
+        addButton: this._builder.get_object('add_hidden_app_button'),
+        kind: 'id',
+        manual: false,
+        emptyTitle: _('No hidden apps'),
+        emptySubtitle: _('Use the add button to hide an app from the panel.'),
+        get: () => this._settings.get_strv('hidden-apps'),
+        set: (values) => this._settings.set_strv('hidden-apps', values),
+      })
+      this._settings.connect('changed::hidden-apps', () => this._loadHiddenApps())
     }
-  }
-
-  _showAddHiddenAppDialog() {
-    const rootWin = (this.notebook && typeof this.notebook.get_root === 'function') ? this.notebook.get_root() : (this.notebook instanceof Gtk.Window ? this.notebook : null);
-    let dialog = new Gtk.Dialog({
-      title: _('Add Hidden Application'),
-      transient_for: rootWin,
-      use_header_bar: true,
-      modal: true,
-      default_width: 600,
-      default_height: 600,
-    });
-    dialog.add_button(_('Cancel'), Gtk.ResponseType.CANCEL);
-    dialog.add_button(_('Add'), Gtk.ResponseType.OK);
-    dialog.set_default_response(Gtk.ResponseType.OK);
-
-    let box = new Gtk.Box({ orientation: Gtk.Orientation.VERTICAL, spacing: 6, margin_top: 6, margin_bottom: 6, margin_start: 6, margin_end: 6 });
-
-    let searchEntry = new Gtk.SearchEntry({ placeholder_text: _('Search applications...') });
-    box.append(searchEntry);
-
-    let scrolled = new Gtk.ScrolledWindow({ vexpand: true });
-    let listbox = new Gtk.ListBox({ selection_mode: Gtk.SelectionMode.SINGLE });
-    listbox.add_css_class('boxed-list');
-    scrolled.set_child(listbox);
-    box.append(scrolled);
-
-    let allApps = Gio.AppInfo.get_all().filter(app => app.should_show());
-    allApps.sort((a, b) => a.get_name().localeCompare(b.get_name()));
-    let currentHidden = this._settings.get_strv('hidden-apps');
-
-    for (let app of allApps) {
-      if (currentHidden.includes(app.get_id())) continue;
-      let row = new Gtk.ListBoxRow();
-      row._appInfo = app;
-      let rowBox = new Gtk.Box({ orientation: Gtk.Orientation.HORIZONTAL, spacing: 8, margin_top: 4, margin_bottom: 4, margin_start: 8, margin_end: 8 });
-      let icon = new Gtk.Image({ gicon: app.get_icon(), icon_size: Gtk.IconSize.LARGE });
-      let label = new Gtk.Label({ label: app.get_name(), xalign: 0, hexpand: true });
-      rowBox.append(icon);
-      rowBox.append(label);
-      row.set_child(rowBox);
-      listbox.append(row);
-    }
-
-    searchEntry.connect('search-changed', () => {
-      let text = searchEntry.get_text().toLowerCase();
-      let child = listbox.get_first_child();
-      while (child) {
-        if (child instanceof Gtk.ListBoxRow) {
-          let name = child._appInfo.get_name().toLowerCase();
-          child.set_visible(text === '' || name.includes(text));
-        }
-        child = child.get_next_sibling();
-      }
-    });
-
-    listbox.connect('row-activated', () => dialog.response(Gtk.ResponseType.OK));
-
-    dialog.get_content_area().append(box);
-
-    dialog.connect('response', (dlg, id) => {
-      if (id === Gtk.ResponseType.OK) {
-        let selected = listbox.get_selected_row();
-        if (selected && selected._appInfo) {
-          let current = this._settings.get_strv('hidden-apps');
-          let appId = selected._appInfo.get_id();
-          if (!current.includes(appId)) {
-            this._settings.set_strv('hidden-apps', [...current, appId]);
-          }
-        }
-      }
-      dlg.destroy();
-    });
-
-    dialog.present();
   }
 
   _loadHiddenApps() {
-    let listbox = this._builder.get_object('hidden_apps_listbox');
-    if (!listbox) return;
-    let child = listbox.get_first_child();
-    while (child) {
-      let next = child.get_next_sibling();
-      listbox.remove(child);
-      child = next;
-    }
-    let hiddenAppIds = this._settings.get_strv('hidden-apps');
-    for (let appId of hiddenAppIds) {
-      let app = GioUnix.DesktopAppInfo ? GioUnix.DesktopAppInfo.new(appId) : Gio.DesktopAppInfo.new(appId);
-      if (app) {
-        let row = new Adw.ActionRow({ title: app.get_name() });
-        let icon = new Gtk.Image({ gicon: app.get_icon() });
-        row.add_prefix(icon);
-        let removeBtn = new Gtk.Button({ label: _('Remove'), valign: Gtk.Align.CENTER });
-        removeBtn.connect('clicked', () => {
-          let currentApps = this._settings.get_strv('hidden-apps');
-          let newApps = currentApps.filter(id => id !== appId);
-          this._settings.set_strv('hidden-apps', newApps);
-        });
-        row.add_suffix(removeBtn);
-        listbox.append(row);
-      }
-    }
+    this._hiddenApps?.reload()
   }
 
   _setPreviewTitlePosition() {
@@ -4391,23 +4346,19 @@ const Preferences = class {
     }
   }
 
-  _showFileDialog(title, action, initialFile, filters, acceptHandler) {
-    let fileDialog = new Gtk.FileDialog({
+  async _showFileDialog(title, action, initialFile, filters, acceptHandler) {
+    const path = await chooseFile(this.notebook, {
+      mode: action === 'save' ? 'save' : 'open',
       title,
+      startIn: initialFile?.get_path?.() ?? null,
+      filters,
     })
-
-    if (initialFile) fileDialog.set_initial_folder(initialFile)
-
-    if (filters) fileDialog.set_filters(filters)
-
-    const rootWin = (this.notebook && typeof this.notebook.get_root === 'function') ? this.notebook.get_root() : (this.notebook instanceof Gtk.Window ? this.notebook : null);
-    fileDialog[action](rootWin, null, async (self, result) => {
-      try {
-        const file = self[`${action}_finish`](result)
-
-        if (file) acceptHandler.call(this, file.get_path())
-      } catch {console.warn('[dash-to-panel] _showFileDialog: ' + ((e && e.message) ? e.message : e)) }
-    })
+    if (!path) return
+    try {
+      acceptHandler.call(this, path)
+    } catch (e) {
+      console.warn(`[dash-to-panel] ${title}: ${e?.message ?? e}`)
+    }
   }
 }
 

@@ -11,6 +11,7 @@ import {
     themeNameToRowLabel,
 } from './theme-names.js';
 import {gettext as _} from 'resource:///org/gnome/Shell/Extensions/js/extensions/prefs.js';
+import {enableComboRowSearch} from '../../../../lib/ui/choiceSelector.js';
 
 const SETTINGS_KEY = 'name';
 
@@ -34,6 +35,8 @@ export function buildShellThemeGroup(moduleDir) {
         title: _('Shell Theme'),
         subtitle: _('GNOME Shell theme applied immediately on change.'),
     });
+    // Type-to-find once the theme list is long (the model is set below).
+    enableComboRowSearch(themeRow);
 
     const scanDir = dir => {
         try {

@@ -5,7 +5,7 @@ import Gtk from 'gi://Gtk';
 import Gdk from 'gi://Gdk';
 import GLib from 'gi://GLib';
 import GObject from 'gi://GObject';
-import CmdChooser from './prefsCmdChooser.js';
+import {attachCommandTools} from '../../../../../lib/ui/appPicker.js';
 import {createIconRow, setIconPreview} from '../../../../../lib/ui/iconPicker.js';
 
 let draggedRow = null;
@@ -358,34 +358,27 @@ export default class CommandsUI extends Adw.PreferencesPage {
                     row.set_title(markup(item.title || _('Untitled')));
                 });
 
-                const commandBox = new Gtk.Box({ orientation: Gtk.Orientation.HORIZONTAL });
-                const entryRowCommand = new Adw.EntryRow({ title: _('Command:'), text: item.command || '', hexpand: true });
+                const entryRowCommand = new Adw.EntryRow({ title: _('Command:'), text: item.command || '' });
                 entryRowCommand.connect('notify::text', () => {
                     item.command = entryRowCommand.text;
                 });
-                const chooseAppButton = new Gtk.Button({
-                    label: _('Apps...'),
-                    halign: Gtk.Align.END,
-                    margin_bottom: 5,
-                    margin_top: 5,
-                    margin_start: 8,
-                    margin_end: 8,
+                const iconRow = makeIconRow();
+                // Picking an app also fills an empty title and icon from it.
+                attachCommandTools(entryRowCommand, {
+                    kind: 'command',
+                    onPickApp: (r, value, entry) => {
+                        r.text = value;
+                        if (entry && !entryRowTitle.text.trim())
+                            entryRowTitle.text = entry.name;
+                        const icon = entry?.app.get_icon()?.to_string();
+                        if (icon && !iconRow.text.trim())
+                            iconRow.text = icon;
+                    },
                 });
-                chooseAppButton.connect('clicked', () => {
-                    const dialog = new CmdChooser(this.get_root(), (cli) => {
-                        if (cli) {
-                            entryRowCommand.set_text(cli);
-                            item.command = cli;
-                        }
-                    });
-                    dialog.present();
-                });
-                commandBox.append(entryRowCommand);
-                commandBox.append(chooseAppButton);
 
                 row.add_row(entryRowTitle);
-                row.add_row(makeIconRow());
-                row.add_row(commandBox);
+                row.add_row(iconRow);
+                row.add_row(entryRowCommand);
             }
 
             const gMenu = new Gio.Menu();

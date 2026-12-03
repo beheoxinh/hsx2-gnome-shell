@@ -198,6 +198,20 @@ User clicks Configure
   → runtime module đọc thay đổi qua signal 'changed'
 ```
 
+### 4.4 Selector dùng chung (`lib/ui/`)
+
+Mọi ô chọn icon, đường dẫn, ứng dụng và tùy chọn trong prefs đều dùng chung các widget sau. Đừng tự viết lại dialog riêng.
+
+| File | Dùng cho | API chính |
+|------|----------|-----------|
+| `searchList.js` | Nền chung: popover có ô tìm kiếm, tab, xếp hạng kết quả (khớp chính xác hoặc khớp đầu từ đứng trước), dấu check cho mục đang chọn | `SearchListPopover`, `attachPopover`, `rankItems` |
+| `iconPicker.js` | Ô chọn icon | (xem `appindicator-support.md`) |
+| `appPicker.js` | Chọn ứng dụng. Trả về id, base id, WM class, tên, Exec hoặc lệnh tùy `kind`. Có cache theo `Gio.AppInfoMonitor` | `AppPicker`, `attachCommandTools` (gắn nút chọn app, chọn chương trình và trạng thái lệnh vào `Adw.EntryRow`), `createCommandRow`, `AppListEditor` (danh sách app có thêm/xóa, lưu vào một key `as`) |
+| `pathPicker.js` | Chọn file, folder, ảnh hoặc chương trình. Hỗ trợ `~`, `$HOME`, URI `file://`, kéo-thả file vào ô, kiểm tra loại file và hiện trạng thái ngay | `createPathRow`, `attachPathTools`, `bindPathRow`, `chooseFile`, `expandPath`, `contractPath`, `describePath` |
+| `choiceSelector.js` | Chọn một tùy chọn (hành động hoặc chế độ). Mỗi mục có icon và mô tả; danh sách dài có ô tìm kiếm | `ChoiceSelector`, `upgradeComboBoxText(s)` (thay `Gtk.ComboBoxText` trong file `.ui`; combo vẫn được giữ, ẩn đi, làm nguồn dữ liệu nên các `settings.bind` cũ vẫn chạy), `enableDropDownSearch`, `enableComboRowSearch` |
+
+Các helper không cần màn hình (đường dẫn, lệnh, xếp hạng) được test trong `tests/test-shared-pickers.js`.
+
 ---
 
 ## 5. GSettings schema design

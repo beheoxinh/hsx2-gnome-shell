@@ -4,6 +4,7 @@ import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
 import Gtk from 'gi://Gtk';
 import {SplitPreferencesView} from '../../lib/ui/splitPrefsView.js';
+import {attachCommandTools} from '../../lib/ui/appPicker.js';
 import * as NautilusSync from './nautilusSync.js';
 import {AppsModifyPage} from './appsModify/prefsPage.js';
 
@@ -124,6 +125,7 @@ class Settings {
         this.useNativeProgress = this.#sw('Native Progress Dialogs', 'Show Nautilus-style file operation dialogs instead of the desktop popup.');
         this.checkX11Wayland = this.#sw('X11/Wayland Popup Warning', 'Show a warning if running under X11 or Wayland.');
         this.terminalCommand = this.#entry('Custom Terminal', 'Terminal command for "Open in Console" (leave empty for system default).');
+        attachCommandTools(this.terminalCommand, {clearable: true});
         this.behaviour = new Adw.PreferencesGroup({title: 'Behaviour', description: 'Icon arrangement, file manager and terminal. File entries shared with Nautilus are in Nautilus Context.'});
 
         // ── Transfers ──
@@ -289,6 +291,14 @@ class Settings {
         this.#switchAfterArrow(this.openWithRow);
         this.customMenuLabel = this.#entry('Menu Entry Label', 'Shown as "Open with <label>".');
         this.customMenuCommand = this.#entry('Menu Entry Command', 'Command plus arguments; the file path is appended.');
+        // Picking an app (an editor or IDE) also fills an empty label.
+        attachCommandTools(this.customMenuCommand, {
+            onPickApp: (row, value, app) => {
+                row.text = value;
+                if (app && !this.customMenuLabel.text.trim())
+                    this.customMenuLabel.text = app.name;
+            },
+        });
         this.openWithRow.add_row(this.customMenuLabel);
         this.openWithRow.add_row(this.customMenuCommand);
         this.schema.bind('open-with-enabled', this.openWithRow, 'enable-expansion', Gio.SettingsBindFlags.DEFAULT);

@@ -79,6 +79,8 @@ Schema: `org.gnome.shell.extensions.commandmenu2` (2 keys)
 
 - **File watching:** Dùng `Gio.FileMonitor` để auto-reload khi config file thay đổi
 - **Restart counter:** Incremented on each schema change, dùng để detect reload
+- **Chọn file config (prefs):** Ô *Location* dùng `createPathRow` (mode `save`). Nếu file đã tồn tại thì nạp file đó, không ghi đè. Nếu file chưa có thì tạo mới (kèm thư mục cha) với các menu hiện tại. Đường dẫn được lưu ở dạng `~/...`. Nút *Edit* mở file bằng trình soạn thảo mặc định.
+- **Ô Command (prefs):** Có `attachCommandTools`: chọn app (tự điền tiêu đề và icon nếu đang trống), chọn chương trình và kiểm tra lệnh có trên `$PATH` hay không.
 
 ---
 

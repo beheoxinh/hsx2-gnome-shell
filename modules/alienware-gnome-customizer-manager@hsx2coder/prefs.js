@@ -3,6 +3,8 @@ import Gio from 'gi://Gio';
 import Gtk from 'gi://Gtk';
 import {ExtensionPreferences, gettext as _} from 'resource:///org/gnome/Shell/Extensions/js/extensions/prefs.js';
 import {SplitPreferencesView} from '../../lib/ui/splitPrefsView.js';
+import {createPathRow, bindPathRow} from '../../lib/ui/pathPicker.js';
+import {enableComboRowSearch} from '../../lib/ui/choiceSelector.js';
 
 import NotificationConfiguratorPreferences from './subsystems/notification-configurator/prefs.js';
 import {buildShellThemeGroup} from './subsystems/user-shell-theme/theme-prefs.js';
@@ -293,50 +295,22 @@ function makeRow(title, subtitle, kind) {
     const name = kind.slice('combo:'.length);
     const choices = name === 'animation' ? ANIMATION_CHOICES
         : name === 'osd' ? OSD_POSITIONS : name.split('|');
-    return [new Adw.ComboRow({...props, model: stringList(choices)}), 'selected'];
+    return [enableComboRowSearch(new Adw.ComboRow({...props, model: stringList(choices)})), 'selected'];
 }
 
-// Image picker bound to a string key: shows the file name, a chooser and a clear button.
+// Image path bound to a string key, through the shared path picker: image
+// thumbnail, browse, places (System Backgrounds, Pictures …), drag and drop,
+// clear. Commits on Enter, the apply button or a pick, not on every key.
 function makeFileRow(settings, key, title, subtitle) {
-    const row = new Adw.ActionRow({title: _(title), subtitle: subtitle ? _(subtitle) : ''});
-    const name = new Gtk.Label({css_classes: ['dim-label'], ellipsize: 3 /* END */, max_width_chars: 24});
-    const pick = new Gtk.Button({icon_name: 'document-open-symbolic', valign: Gtk.Align.CENTER, tooltip_text: _('Choose image')});
-    const clear = new Gtk.Button({icon_name: 'edit-clear-symbolic', valign: Gtk.Align.CENTER, tooltip_text: _('Use the desktop wallpaper')});
-    pick.add_css_class('flat');
-    clear.add_css_class('flat');
-    row.add_suffix(name);
-    row.add_suffix(pick);
-    row.add_suffix(clear);
-    row.activatable_widget = pick;
-
-    const sync = () => {
-        const value = settings.get_string(key);
-        const file = value.includes('://') ? Gio.File.new_for_uri(value) : Gio.File.new_for_path(value);
-        name.label = value ? file.get_basename() : _('Desktop wallpaper');
-        clear.sensitive = !!value;
-    };
-    settings.connect(`changed::${key}`, sync);
-    sync();
-
-    pick.connect('clicked', () => {
-        const filter = new Gtk.FileFilter({name: _('Images')});
-        filter.add_pixbuf_formats();
-        const filters = new Gio.ListStore({item_type: Gtk.FileFilter});
-        filters.append(filter);
-        const dialog = new Gtk.FileDialog({title: _(title), modal: true, filters, default_filter: filter});
-        const current = settings.get_string(key);
-        if (current && !current.includes('://'))
-            dialog.initial_file = Gio.File.new_for_path(current);
-        dialog.open(row.get_root(), null, (d, res) => {
-            try {
-                const file = d.open_finish(res);
-                if (file)
-                    settings.set_string(key, file.get_path() ?? file.get_uri());
-            } catch {}  // cancelled
-        });
+    const row = createPathRow({
+        title: _(title),
+        mode: 'image',
+        apply: true,
+        emptyMessage: subtitle ? _(subtitle) : null,
+        onChanged: value => settings.set_string(key, value),
     });
-    clear.connect('clicked', () => settings.reset(key));
-    return row;
+    row.tooltip_text = subtitle ? _(subtitle) : null;
+    return bindPathRow(settings, key, row);
 }
 
 function buildPage(settings, def, moduleDir) {

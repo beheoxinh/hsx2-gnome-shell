@@ -4,6 +4,7 @@ import GLib from 'gi://GLib';
 import Gio from 'gi://Gio';
 import Adw from 'gi://Adw';
 import { gettext } from 'resource:///org/gnome/Shell/Extensions/js/extensions/prefs.js';
+import {createPathRow, expandPath, contractPath, JSON_FILTERS} from '../../../../../lib/ui/pathPicker.js';
 
 export default class GeneralPreferencesPage extends Adw.PreferencesPage {
   static {
@@ -31,81 +32,53 @@ export default class GeneralPreferencesPage extends Adw.PreferencesPage {
     description.get_style_context().add_class('dim-label');
     group0.add(description);
 
-    const group = new Adw.PreferencesGroup({ title: gettext("Configuration File:") });
-    const editManuallyBox = new Gtk.Box({
-      orientation: Gtk.Orientation.HORIZONTAL,
-      spacing: 6,
-      halign: Gtk.Align.FILL,
-      hexpand: true
+    const group = new Adw.PreferencesGroup({
+      title: gettext('Configuration File'),
+      description: gettext('Menus are stored in this JSON file. Choosing an existing file loads its menus; a new file name saves the current menus there.'),
     });
 
     const editConfigButton = new Gtk.Button({
-      halign: Gtk.Align.START,
-      label: gettext('Edit Manually'),
+      icon_name: 'document-edit-symbolic',
+      tooltip_text: gettext('Edit Manually in a Text Editor'),
+      valign: Gtk.Align.CENTER,
+      css_classes: ['flat'],
     });
     editConfigButton.connect("clicked", () => {
-      let path = this._settings.get_string('config-filepath');
-      if (path.startsWith('~/'))
-        path = GLib.build_filenamev([GLib.get_home_dir(), path.substring(2)]);
-      const file = Gio.File.new_for_path(path);
+      const file = Gio.File.new_for_path(expandPath(this._settings.get_string('config-filepath')));
       const defaultTextApp = Gio.AppInfo.get_default_for_type('text/plain', false);
-      if (defaultTextApp) {
-        defaultTextApp.launch([file], null);
-      } else {
-        Gio.AppInfo.launch_default_for_uri(file.get_uri(), null);
+      try {
+        if (defaultTextApp)
+          defaultTextApp.launch([file], null);
+        else
+          Gio.AppInfo.launch_default_for_uri(file.get_uri(), null);
+      } catch (e) {
+        logError(e, 'command-menu: cannot open the configuration file');
       }
     });
-    editManuallyBox.append(editConfigButton);
 
-    const refreshConfigBtn = new Gtk.Button({ icon_name: 'view-refresh-symbolic', halign: Gtk.Align.START });
-    refreshConfigBtn.set_tooltip_text(gettext("Refresh from configuration file"));
+    const refreshConfigBtn = new Gtk.Button({
+      icon_name: 'view-refresh-symbolic',
+      tooltip_text: gettext('Reload from the Configuration File'),
+      valign: Gtk.Align.CENTER,
+      css_classes: ['flat'],
+    });
     refreshConfigBtn.connect('clicked', () => refreshConfig());
-    editManuallyBox.append(refreshConfigBtn);
 
-    const configPathEntry = new Gtk.Entry({
-      hexpand: true,
-      editable: false,
+    const headerButtons = new Gtk.Box({ spacing: 4 });
+    headerButtons.append(editConfigButton);
+    headerButtons.append(refreshConfigBtn);
+    group.set_header_suffix(headerButtons);
+
+    const configRow = createPathRow({
+      title: gettext('Location'),
       text: this._settings.get_string('config-filepath'),
+      mode: 'save',
+      filters: JSON_FILTERS,
+      apply: true,
+      clearable: false,
+      onChanged: value => this._useConfigFile(value, refreshConfig, configRow),
     });
-    configPathEntry.get_style_context().add_class('gtk-disabled');
-    editManuallyBox.append(configPathEntry);
-
-    const changeConfigFilepathBtn = new Gtk.Button({ icon_name: 'document-edit-symbolic', halign: Gtk.Align.END });
-    changeConfigFilepathBtn.set_tooltip_text(gettext("Change configuration file location"));
-    changeConfigFilepathBtn.connect('clicked', () => {
-      const dialog = new Gtk.FileChooserDialog({
-        title: "Select Command Menu Config",
-        action: Gtk.FileChooserAction.SAVE,
-        transient_for: this.get_root(),
-        modal: true,
-        default_width: 650,
-        default_height: 500,
-      });
-      dialog.add_button("_Cancel", Gtk.ResponseType.CANCEL);
-      dialog.add_button("_Select", Gtk.ResponseType.OK);
-      let filepath = this._settings.get_string('config-filepath');
-      if (filepath.startsWith('~/'))
-        filepath = GLib.build_filenamev([GLib.get_home_dir(), filepath.substring(2)]);
-      const filename = GLib.path_get_basename(filepath);
-      const dir = GLib.path_get_dirname(filepath);
-      dialog.set_current_folder(Gio.File.new_for_path(dir));
-      dialog.set_current_name(filename);
-      dialog.connect('response', (dlg, response) => {
-        if (response === Gtk.ResponseType.OK) {
-          const file = dialog.get_file();
-          const path = file.get_path();
-          this._settings.set_string('config-filepath', path);
-          configPathEntry.set_text(path);
-          GLib.file_set_contents(path, JSON.stringify(this._menus, null, 2));
-          refreshConfig();
-        }
-        dlg.destroy();
-      });
-      dialog.show();
-    });
-    editManuallyBox.append(changeConfigFilepathBtn);
-
-    group.add(editManuallyBox);
+    group.add(configRow);
 
     const group3 = new Adw.PreferencesGroup({ title: gettext("Templates:") });
     const templates = [
@@ -215,6 +188,30 @@ export default class GeneralPreferencesPage extends Adw.PreferencesPage {
     this.add(group0);
     this.add(group);
     this.add(group3);
+  }
+
+  // Switch to another configuration file: an existing one is loaded as is,
+  // a new one is created with the current menus. Never overwrites a file.
+  _useConfigFile(value, refreshConfig, row) {
+    const path = expandPath(value);
+    if (!path || !GLib.path_is_absolute(path)) {
+      row.add_css_class('error');
+      return;
+    }
+    try {
+      if (!GLib.file_test(path, GLib.FileTest.EXISTS)) {
+        GLib.mkdir_with_parents(GLib.path_get_dirname(path), 0o755);
+        GLib.file_set_contents(path, JSON.stringify(this._menus, null, 2));
+      }
+    } catch (e) {
+      logError(e, `command-menu: cannot create "${path}"`);
+      row.add_css_class('error');
+      return;
+    }
+    const stored = contractPath(path);
+    row.text = stored;
+    this._settings.set_string('config-filepath', stored);
+    refreshConfig();
   }
 
   updateMenus() {
