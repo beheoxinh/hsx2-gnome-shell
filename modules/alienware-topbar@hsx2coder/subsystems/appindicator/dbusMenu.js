@@ -353,7 +353,7 @@ export const DBusClient = GObject.registerClass({
     // we try to save us from multiple kinds of race conditions by always requesting a full layout
     _beginLayoutUpdate(cancellable) {
         this._layoutUpdateUpdateAsync(cancellable).catch(e => {
-            if (!e.matches(Gio.IOErrorEnum, Gio.IOErrorEnum.CANCELLED))
+            if (!e?.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.CANCELLED))
                 logError(e);
         });
     }
@@ -378,7 +378,7 @@ export const DBusClient = GObject.registerClass({
             this._flagLayoutUpdateRequired = false;
             this._flagItemsUpdateRequired = false;
         } catch (e) {
-            if (!e.matches(Gio.IOErrorEnum, Gio.IOErrorEnum.CANCELLED))
+            if (!e?.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.CANCELLED))
                 this._updateLayoutState(false);
             throw e;
         } finally {
@@ -448,7 +448,7 @@ export const DBusClient = GObject.registerClass({
         }
 
         this._requestProperties(id, cancellable).catch(e => {
-            if (!e.matches(Gio.IOErrorEnum, Gio.IOErrorEnum.CANCELLED))
+            if (!e?.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.CANCELLED))
                 Util.Logger.warn(`Could not get menu properties menu proxy: ${e}`);
         });
 
@@ -479,7 +479,7 @@ export const DBusClient = GObject.registerClass({
         // throws "Invalid value 'undefined' for property parent".
         const cancellable = new Util.CancellableChild(this._cancellable || null);
         this._doPropertiesUpdateAsync(cancellable).catch(e => {
-            if (!e.matches(Gio.IOErrorEnum, Gio.IOErrorEnum.CANCELLED))
+            if (!e?.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.CANCELLED))
                 Util.Logger.warn(`Could not get menu properties menu proxy: ${e}`);
         });
     }
@@ -543,12 +543,12 @@ export const DBusClient = GObject.registerClass({
         } catch (e) {
             Util.Logger.debug('Error when calling \'AboutToShow()\' in ' +
                 `${this.gName}, ${this.gObjectPath}, ${this.gInterfaceName}`);
-            if (e.matches(Gio.DBusError, Gio.DBusError.UNKNOWN_METHOD) ||
-                e.matches(Gio.DBusError, Gio.DBusError.FAILED)) {
+            if (e?.matches?.(Gio.DBusError, Gio.DBusError.UNKNOWN_METHOD) ||
+                e?.matches?.(Gio.DBusError, Gio.DBusError.FAILED)) {
                 this._hasAboutToShow = false;
                 return;
             }
-            if (!e.matches(Gio.IOErrorEnum, Gio.IOErrorEnum.CANCELLED))
+            if (!e?.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.CANCELLED))
                 logError(e);
         }
     }
@@ -560,7 +560,7 @@ export const DBusClient = GObject.registerClass({
         try {
             await this.EventAsync(id, event, params, timestamp, this._cancellable);
         } catch (e) {
-            if (e.matches(Gio.IOErrorEnum, Gio.IOErrorEnum.CANCELLED))
+            if (e?.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.CANCELLED))
                 return;
 
             throw e;
@@ -792,7 +792,7 @@ const MenuItemFactory = {
                 this._icon.gicon = await GdkPixbuf.Pixbuf.new_from_stream_async(
                     inputStream, this._dbusItemCancellable);
             } catch (e) {
-                if (!e.matches(Gio.IOErrorEnum, Gio.IOErrorEnum.CANCELLED))
+                if (!e?.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.CANCELLED))
                     logError(e);
             }
         }
@@ -877,7 +877,7 @@ export class Client extends Signals.EventEmitter {
         this.cancellable = new Util.CancellableChild(this.indicator.cancellable);
 
         this._client.initAsync(this.cancellable).catch(e => {
-            if (!e.matches(Gio.IOErrorEnum, Gio.IOErrorEnum.CANCELLED))
+            if (!e?.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.CANCELLED))
                 logError(e);
         });
 
@@ -988,7 +988,7 @@ export class Client extends Signals.EventEmitter {
             this._rootItem.sendAboutToShow();
         } else {
             this._rootItem.handleEvent('closed', null, 0).catch(e => {
-                if (e.matches(Gio.DBusError, Gio.DBusError.UNKNOWN_OBJECT)) {
+                if (e?.matches?.(Gio.DBusError, Gio.DBusError.UNKNOWN_OBJECT)) {
                     // The menu hay have been removed at this point, thus do not
                     // spam the users about this if it happens.
                     return;

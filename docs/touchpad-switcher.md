@@ -36,7 +36,7 @@ Schema: `org.gnome.shell.extensions.touchpad_gpawru` (3 keys)
 |-----|------|---------|-------|
 | `show-indicator` | b | true | Show indicator in panel |
 | `show-notifications` | b | true | Show notification on toggle |
-| `toggle-shortcut` | as | ['<Super>Insert', 'XF86TouchpadToggle'] | Shortcut để toggle |
+| `toggle-shortcut` | as | ['<Super>Insert'] | Shortcut để toggle |
 
 ---
 

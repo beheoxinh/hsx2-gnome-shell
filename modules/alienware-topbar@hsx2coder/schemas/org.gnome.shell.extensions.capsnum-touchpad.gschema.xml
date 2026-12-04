@@ -28,9 +28,9 @@
       <description>Whether to show the touchpad panel indicator.</description>
     </key>
     <key name="toggle-shortcut" type="as">
-      <default>['&lt;Super&gt;Insert', 'XF86TouchpadToggle']</default>
+      <default>['&lt;Super&gt;Insert']</default>
       <summary>Touchpad toggle shortcut</summary>
-      <description>Shortcut to toggle the touchpad state.</description>
+      <description>Shortcut to toggle the touchpad state. The XF86TouchpadToggle key is already handled by GNOME Settings Daemon (media-keys); binding it here too only makes Mutter report an overwritten binding.</description>
     </key>
   </schema>
 </schemalist>

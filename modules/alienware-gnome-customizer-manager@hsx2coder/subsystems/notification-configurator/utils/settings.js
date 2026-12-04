@@ -244,6 +244,7 @@ export class SettingsManager {
         return configuration.notificationCenter.disableGrouping;
     }
     load() {
+        this._regexCache.clear();
         this._globalConfiguration = SettingsManager.parseGlobalConfiguration(this.settings.get_string("global"));
         this._patterns = SettingsManager.parsePatternConfigurations(this.settings.get_string("patterns"));
         this._colorsEnabled =
@@ -410,16 +411,26 @@ export class SettingsManager {
         }
         return this.matchesRegex(value, matcher);
     }
+    // Every notification runs each enabled pattern's matchers several times
+    // (position, theme, margins, filter...), so compile each source once.
+    // An invalid source is cached as null and never matches.
+    _regexCache = new Map();
     matchesRegex(text, pattern) {
         if (!pattern.trim()) {
             return false;
         }
-        try {
-            const regex = new RegExp(pattern, "i");
-            return regex.test(text);
+        let regex = this._regexCache.get(pattern);
+        if (regex === undefined) {
+            try {
+                regex = new RegExp(pattern, "i");
+            }
+            catch {
+                regex = null;
+            }
+            if (this._regexCache.size >= 256)
+                this._regexCache.clear();
+            this._regexCache.set(pattern, regex);
         }
-        catch {
-            return false;
-        }
+        return regex ? regex.test(text) : false;
     }
 }

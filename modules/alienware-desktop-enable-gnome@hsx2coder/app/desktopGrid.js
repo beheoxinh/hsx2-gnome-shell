@@ -399,7 +399,9 @@ var DesktopGrid = class extends SignalManager.SignalManager {
         if (this._desktopManager.showDropPlace && (this._selectedList !== null)) {
             for (let [x, y] of this._selectedList) {
                 this._squareRectangle(cr, x + 0.5, y + 0.5, this._elementWidth, this._elementHeight);
-                let color = this._desktopManager.selectColor;
+                // a copy: writing alpha on the shared selectColor left it at
+                // 1.0 for every other user of that colour
+                let color = this._desktopManager.selectColor.copy();
                 color.alpha = 0.4;
                 Gdk.cairo_set_source_rgba(cr, color);
                 cr.fill();
@@ -434,7 +436,7 @@ var DesktopGrid = class extends SignalManager.SignalManager {
         if (this._coordinatesBelongToThisGrid(x, y)) {
             return 0;
         }
-        return Math.pow(x - (this._x + this._windowWidth * this._zoom / 2), 2) + Math.pow(x - (this._y + this._windowHeight * this._zoom / 2), 2);
+        return Math.pow(x - (this._x + this._windowWidth * this._zoom / 2), 2) + Math.pow(y - (this._y + this._windowHeight * this._zoom / 2), 2);
     }
 
     coordinatesGlobalToLocal(X, Y, widget = null) {

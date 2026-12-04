@@ -39,6 +39,7 @@ export class DateMenuCustomizer {
     #calendarOrder = null;
     #calendarMenu = null;
     #panelsCreatedId = null;
+    #panelsCreatedSource = null;
 
     /**
      * @param {Gio.Settings} settings gnome-customizer-manager settings
@@ -61,19 +62,25 @@ export class DateMenuCustomizer {
         // Dash-to-Panel builds its own date menu when its panels are created
         // (and again if they are rebuilt); the one that is on screen is that
         // one, so re-apply to it then.
+        // Disconnected from this object, not from whatever global.dashToPanel
+        // is at stop(): Dash-to-Panel replaces it when it is re-enabled, and
+        // the id would then hit (or miss) a handler on the new instance.
         const dtp = global.dashToPanel;
-        if (dtp)
+        if (dtp) {
+            this.#panelsCreatedSource = dtp;
             this.#panelsCreatedId = dtp.connect('panels-created', () => this.#applyAll());
+        }
     }
 
     stop() {
         if (this.#panelsCreatedId) {
             try {
-                global.dashToPanel?.disconnect(this.#panelsCreatedId);
+                this.#panelsCreatedSource?.disconnect(this.#panelsCreatedId);
             } catch (_) {
                 /* already gone */
             }
             this.#panelsCreatedId = null;
+            this.#panelsCreatedSource = null;
         }
 
         for (const id of this.#signalIds) {

@@ -461,7 +461,7 @@ class IndicatorStatusIcon extends BaseStatusIcon {
             await this._waitDoubleClickPromise;
             this.menu.toggle();
         } catch (e) {
-            if (!e.matches(Gio.IOErrorEnum, Gio.IOErrorEnum.CANCELLED))
+            if (!e?.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.CANCELLED))
                 throw e;
         } finally {
             delete this._waitDoubleClickPromise;

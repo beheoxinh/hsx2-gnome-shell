@@ -355,7 +355,16 @@ async function copyItemsWithProgress(uriList, destDirUri, progressItem, kept = [
             // Pasting a copy into its own folder: copying a file onto itself
             // only rewrites it, so leave it as it is.
             if (await _isSameFile(sourceFile, destFile, cancellable)) {
+                // totalBytes counted this item, so credit it or the bar
+                // finishes short of 100%
+                const skippedBytes = await calculateTotalSize([uriList[i]], cancellable);
+                if (skippedBytes < 0) {
+                    progressItem.setCancelled();
+                    return false;
+                }
+                completedBytes += skippedBytes;
                 progressItem.incrementCompleted();
+                progressItem.setProgress(completedBytes, totalBytes);
                 continue;
             }
 

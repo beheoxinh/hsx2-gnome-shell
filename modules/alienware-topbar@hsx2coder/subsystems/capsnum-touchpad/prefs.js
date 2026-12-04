@@ -55,7 +55,9 @@ export default class CapsNumTouchpadPreferences extends ExtensionPreferences {
         settings.bind('show-notifications', showNotifications, 'active', Gio.SettingsBindFlags.DEFAULT);
 
         const shortcutEntry = new Adw.EntryRow({
-            title: 'Shortcut (e.g. &lt;Super&gt;Insert, XF86TouchpadToggle)',
+            // XF86TouchpadToggle is left out on purpose: gsd-media-keys owns
+            // that key and toggles the touchpad itself.
+            title: 'Shortcut (e.g. &lt;Super&gt;Insert, &lt;Super&gt;F9)',
         });
 
         let currentShortcuts = settings.get_strv('toggle-shortcut');

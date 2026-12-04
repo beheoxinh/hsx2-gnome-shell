@@ -468,10 +468,16 @@ export const PanelManager = class {
 
     delete Main.layoutManager.findIndexForActor
 
-    SETTINGS.disconnect(this._forceHotCornerId)
+    // ids cleared so a second disable() (or an enable() that skips the
+    // connect) never disconnects a stale id
+    if (this._forceHotCornerId) {
+      SETTINGS.disconnect(this._forceHotCornerId)
+      this._forceHotCornerId = 0
+    }
 
     if (this._enableHotCornersId) {
-      Main.layoutManager._interfaceSettings.disconnect(this._enableHotCornersId)
+      Main.layoutManager._interfaceSettings?.disconnect(this._enableHotCornersId)
+      this._enableHotCornersId = 0
     }
 
     Main.layoutManager._updatePanelBarrier = this._oldUpdatePanelBarrier

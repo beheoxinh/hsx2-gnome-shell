@@ -29,6 +29,11 @@ const PANEL_HIDE_MODE = {
     DESKTOP: 1,
 };
 
+// The shell's panel icon size. ui/panel.js exported it as PANEL_ICON_SIZE
+// before GNOME 45; GNOME 50 has no such constant (and no 'Panel' dependency
+// is passed in), so reading it threw on null and broke the icon-size setting.
+const DEFAULT_PANEL_ICON_SIZE = 16;
+
 export class PanelApi
 {
     #shellVersion = null;
@@ -407,6 +412,26 @@ export class PanelApi
     {
         this._panelVisibility = true;
 
+        let panelBox = this._main.layoutManager.panelBox;
+
+        // Drop panelHide()'s re-hide hooks before the early return below, so
+        // a show or a revert never leaves them connected (they hold `this`
+        // and would hide the panel again on the next workarea change).
+        if (this._hidePanelWorkareasChangedSignal) {
+            global.display.disconnect(this._hidePanelWorkareasChangedSignal);
+            delete(this._hidePanelWorkareasChangedSignal);
+        }
+
+        if (this._hidePanelHeightSignal) {
+            panelBox.disconnect(this._hidePanelHeightSignal);
+            delete(this._hidePanelHeightSignal);
+        }
+
+        if (this.#timeoutIds.panelHide) {
+            this._glib.source_remove(this.#timeoutIds.panelHide);
+            delete(this.#timeoutIds.panelHide);
+        }
+
         let classname = this.#getAPIClassname('no-panel');
 
         if (!this.UIStyleClassContain(classname)) {
@@ -419,24 +444,16 @@ export class PanelApi
 
         let overview = this._main.overview;
         let searchEntryParent = overview.searchEntry.get_parent();
-        let panelBox = this._main.layoutManager.panelBox;
 
         panelBox.translation_y = 0;
 
-        this._main.layoutManager.overviewGroup.remove_child(panelBox);
-        this._main.layoutManager.addChrome(panelBox, {
-            affectsStruts: true,
-            trackFullscreen: true,
-        });
-
-        if (this._hidePanelWorkareasChangedSignal) {
-            global.display.disconnect(this._hidePanelWorkareasChangedSignal);
-            delete(this._hidePanelWorkareasChangedSignal);
-        }
-
-        if (this._hidePanelHeightSignal) {
-            panelBox.disconnect(this._hidePanelHeightSignal);
-            delete(this._hidePanelHeightSignal);
+        if (panelBox.get_parent() === this._main.layoutManager.overviewGroup)
+            this._main.layoutManager.overviewGroup.remove_child(panelBox);
+        if (!panelBox.get_parent()) {
+            this._main.layoutManager.addChrome(panelBox, {
+                affectsStruts: true,
+                trackFullscreen: true,
+            });
         }
 
         searchEntryParent.set_style(`margin-top: 0;`);
@@ -444,11 +461,6 @@ export class PanelApi
         // hide and show can fix windows going under panel
         panelBox.hide();
         panelBox.show();
-
-        if (this.#timeoutIds.panelHide) {
-            this._glib.source_remove(this.#timeoutIds.panelHide);
-            delete(this.#timeoutIds.panelHide);
-        }
     }
 
     /**
@@ -1379,7 +1391,8 @@ export class PanelApi
         }
 
         if (!this.#originals['panelIconSize']) {
-            this.#originals['panelIconSize'] = this._panel.PANEL_ICON_SIZE;
+            this.#originals['panelIconSize'] =
+                this._panel?.PANEL_ICON_SIZE ?? DEFAULT_PANEL_ICON_SIZE;
         }
 
         let classnameStarter = this.#getAPIClassname('panel-icon-size');
@@ -1502,7 +1515,7 @@ export class PanelApi
             return this._panelIconSize;
         }
 
-        return this._panel.PANEL_ICON_SIZE;
+        return this._panel?.PANEL_ICON_SIZE ?? DEFAULT_PANEL_ICON_SIZE;
     }
     /**
      * disable window picker icon

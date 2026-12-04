@@ -976,6 +976,18 @@ export const Preview = GObject.registerClass(
 
     assignWindow(window, animateSize) {
       if (this.window != window) {
+        // A wait still pending belongs to the previous window: left running
+        // it would add that window's clone over this one.
+        if (this._waitWindowId) {
+          GLib.source_remove(this._waitWindowId)
+          this._waitWindowId = 0
+        }
+
+        // The actor normally shows up within a frame or two. The old idle
+        // re-queued itself without a pause or a limit, spinning the main
+        // loop for as long as the menu stayed open on a window that never
+        // got one (a window being unmanaged).
+        let attempts = 0
         let _assignWindowClone = () => {
           if (window.get_compositor_private()) {
             let cloneBin = this._getWindowCloneBin(window)
@@ -983,13 +995,14 @@ export const Preview = GObject.registerClass(
             this._resizeClone(cloneBin, window)
             this._addClone(cloneBin, animateSize)
             this._previewMenu.updatePosition()
-          } else if (!this._waitWindowId) {
-            this._waitWindowId = GLib.idle_add(
+          } else if (!this._waitWindowId && attempts++ < 20) {
+            this._waitWindowId = GLib.timeout_add(
               GLib.PRIORITY_DEFAULT_IDLE,
+              50,
               () => {
                 this._waitWindowId = 0
 
-                if (this._previewMenu.opened) {
+                if (this._previewMenu.opened && this.window === window) {
                   _assignWindowClone()
                 }
 
@@ -1135,7 +1148,15 @@ export const Preview = GObject.registerClass(
         height: 0,
       })
 
-      let menu = Main.wm._windowMenuManager._manager._menus[0]
+      // The window menu just opened is the last one added to the manager
+      // (it destroys each menu when it closes). Nothing is added when the
+      // session mode has no WM menus.
+      let menu = Main.wm._windowMenuManager?._manager?._menus?.at(-1)
+
+      if (!menu) {
+        delete this._previewMenu.hasGrab
+        return
+      }
 
       menu.connect('open-state-changed', (menu, opened) => {
         if (!opened) {

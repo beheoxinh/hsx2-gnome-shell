@@ -116,40 +116,38 @@ class AppIndicatorGeneralPage extends Adw.PreferencesPage {
     }
 
     _createSpinRow(args) {
-        let title =  args.title || 'Default Title';
-        let subtitle = args.subtitle || null;
-        let settingsKey = args.settingsKey || '';
-        let from = args.from || 0;
-        let to = args.to || 100;
-        let step = args.step || 1;
-        let round = args.round || false;
+        const {
+            title = 'Default Title',
+            subtitle = null,
+            settingsKey = '',
+            from = 0,
+            to = 100,
+            step = 1,
+            round = false,
+        } = args;
 
-        let spin = Adw.SpinRow.new_with_range(from, to, step);
+        const spin = Adw.SpinRow.new_with_range(from, to, step);
         spin.title = title;
         if (subtitle !== null)
             spin.subtitle = subtitle;
 
-        if (round)
-            spin.set_value(this._settings.get_int(settingsKey));
-        else
-            spin.set_value(this._settings.get_int(settingsKey));
+        // The non-round keys are doubles ('d'): reading them with get_int()
+        // tripped a GVariant type assertion and always showed 0, and with no
+        // digits a 0.1 step displayed as 0 or 1.
+        spin.digits = round ? 0 : 2;
+        spin.set_value(round
+            ? this._settings.get_int(settingsKey)
+            : this._settings.get_double(settingsKey));
 
-
-        spin.connect('input', widget => {
+        // notify::value fires on real changes only. The old 'output' handler
+        // ran on every redraw and wrote the shown value back, so opening the
+        // page could overwrite the stored one.
+        spin.connect('notify::value', widget => {
+            const value = widget.get_value();
             if (round)
-                this._settings.set_int(settingsKey, parseInt(widget.get_value(), 10));
+                this._settings.set_int(settingsKey, Math.round(value));
             else
-                this._settings.set_double(settingsKey, widget.get_value());
-
-            return false;
-        });
-        spin.connect('output', widget => {
-            if (round)
-                this._settings.set_int(settingsKey, parseInt(widget.get_value(), 10));
-            else
-                this._settings.set_double(settingsKey, widget.get_value());
-
-            return false;
+                this._settings.set_double(settingsKey, value);
         });
 
         this.group.add(spin);

@@ -103,11 +103,11 @@ export const ControlButtons = GObject.registerClass(
       this._feedback = [];
 
       // A parent actor can be destroyed by the shell (menu teardown) without
-      // calling our destroy(). Without this flag the MPRIS callbacks keep
-      // mutating buttons that Clutter already disposed.
-      this.connect("destroy", () => {
-        this._isDestroyed = true;
-      });
+      // calling our destroy(). Release everything from the signal as well:
+      // the MPRIS callbacks must stop touching disposed buttons, and the
+      // settings handler would otherwise outlive the popup, one per rebuild
+      // (every lock cycle re-creates the media popup).
+      this.connect("destroy", () => this._release());
 
       this._buildUI();
 
@@ -218,14 +218,25 @@ export const ControlButtons = GObject.registerClass(
       this._setToggle(this._repeatBtn, loop === "Track" || loop === "Playlist");
     }
 
-    destroy() {
+    _release() {
       this._isDestroyed = true;
-      for (const off of this._feedback) off();
+      for (const off of this._feedback) {
+        try {
+          off();
+        } catch (_e) {
+          /* button already disposed */
+        }
+      }
       this._feedback = [];
       if (this._widthChangedId && this._settings) {
         this._settings.disconnect(this._widthChangedId);
         this._widthChangedId = 0;
       }
+      this._settings = null;
+    }
+
+    destroy() {
+      this._release();
       super.destroy();
     }
   },

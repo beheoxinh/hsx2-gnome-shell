@@ -68,7 +68,7 @@ export class StatusNotifierWatcher {
         }
 
         this._seekStatusNotifierItems(extension).catch(e => {
-            if (!e.matches(Gio.IOErrorEnum, Gio.IOErrorEnum.CANCELLED))
+            if (!e?.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.CANCELLED))
                 logError(e, 'Looking for StatusNotifierItem\'s');
         });
     }
@@ -113,7 +113,7 @@ export class StatusNotifierWatcher {
                         if (this._items?.has(id) && !indicator.hasNameOwner)
                             indicator.destroy();
                     } catch (e) {
-                        if (!e.matches(Gio.IOErrorEnum, Gio.IOErrorEnum.CANCELLED))
+                        if (!e?.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.CANCELLED))
                             logError(e);
                     }
                 }
@@ -129,7 +129,7 @@ export class StatusNotifierWatcher {
             this._dbusImpl.emit_property_changed('RegisteredStatusNotifierItems',
                 GLib.Variant.new('as', this.RegisteredStatusNotifierItems));
         } catch (e) {
-            if (!e.matches(Gio.IOErrorEnum, Gio.IOErrorEnum.CANCELLED))
+            if (!e?.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.CANCELLED))
                 logError(e);
             throw e;
         }
@@ -262,7 +262,7 @@ export class StatusNotifierWatcher {
             await this._ensureItemRegistered(service, busName, objPath);
             invocation.return_value(null);
         } catch (e) {
-            if (!e.matches(Gio.IOErrorEnum, Gio.IOErrorEnum.CANCELLED))
+            if (!e?.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.CANCELLED))
                 logError(e);
             invocation.return_dbus_error('org.gnome.gjs.JSError.ValueError',
                 e.message);

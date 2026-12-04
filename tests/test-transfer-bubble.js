@@ -221,7 +221,13 @@ export default [
             throw new Error('same-disk Gio.move fast path missing');
         // the MOVE branch must route to the rename path, not the Copy painter
         const dm = readFile(DM);
-        const mvStart = dm.indexOf('if (this._isCut) {');
+        // _doPaste snapshots the flag (wasCut) so a cut clipboard is only
+        // consumed after the move succeeded
+        let mvStart = dm.indexOf('if (wasCut) {');
+        if (mvStart < 0)
+            mvStart = dm.indexOf('if (this._isCut) {');
+        if (mvStart < 0)
+            throw new Error('MOVE branch not found in _doPaste');
         const mvElse = dm.indexOf('} else {', mvStart);
         const mvBranch = dm.slice(mvStart, mvElse);
         if (!mvBranch.includes('LocalFileOps.moveItemsWithProgress'))

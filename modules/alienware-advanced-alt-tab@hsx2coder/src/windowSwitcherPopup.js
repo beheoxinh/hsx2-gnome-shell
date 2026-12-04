@@ -937,7 +937,18 @@ export const WindowSwitcherPopup = {
         if (!this._switcherList)
             return;
 
+        // getMonitorByIndex() returns -1 for a monitor that went away while
+        // the popup was open (unplug, lid close); its undefined width and
+        // height turned the whole popup allocation into NaN.
         let monitor = Util.getMonitorByIndex(this._monitorIndex);
+        if (!monitor || monitor === -1) {
+            monitor = Main.layoutManager.primaryMonitor ?? Main.layoutManager.monitors[0];
+            if (!monitor) {
+                this.set_allocation(box);
+                return;
+            }
+            this._monitorIndex = monitor.index;
+        }
         box.set_size(monitor.width, monitor.height);
 
         this.set_allocation(box);
@@ -1341,7 +1352,14 @@ export const WindowSwitcherPopup = {
         else // Update without switching the switcher mode
             id = this._getSelectedID();
 
-        this.show();
+        if (!this.show()) {
+            // Not rebuilt. A re-entrant call (flag still set by the outer
+            // show()) leaves the work to that call; otherwise there was
+            // nothing to list, and an empty popup would keep the grab.
+            if (!this._updateInProgress && !this._items?.length && !this._destroyed)
+                this.fadeAndDestroy();
+            return;
+        }
         let index = this._getItemIndexByID(id);
         if (index === -1)
             index = 0;
@@ -1506,19 +1524,22 @@ export const WindowSwitcherPopup = {
         }
 
         let secondRun = false;
-        let winApp = Util.getWindowApp(this._items[selectedIndex].window).get_id();
+        // An item whose window is already gone has no app; it must not
+        // abort the whole key handler.
+        const appIdAt = i => Util.getWindowApp(this._items[i]?.window)?.get_id() ?? null;
+        let winApp = appIdAt(selectedIndex);
         let nextApp = null;
         for (let i = selectedIndex; i !== lastIndex + step; i += step) {
-            if (Util.getWindowApp(this._items[i].window).get_id() !== winApp) {
+            if (appIdAt(i) !== winApp) {
                 if (!_shiftPressed()) {
                     this._select(i);
                     return;
                 } else {
                     // find the first window of the group
                     if (!nextApp)
-                        nextApp = Util.getWindowApp(this._items[i].window).get_id();
+                        nextApp = appIdAt(i);
 
-                    if (Util.getWindowApp(this._items[i].window).get_id() !== nextApp || i === lastIndex) {
+                    if (appIdAt(i) !== nextApp || i === lastIndex) {
                         this._select(i + (i === 0 ? 0 : 1));
                         return;
                     }
@@ -2078,7 +2099,9 @@ export const WindowSwitcherPopup = {
     _openAppIconMenu() {
         let selected = this._getSelectedTarget();
 
-        if (!selected || selected._isShowAppsIcon)
+        // system action icons (lock, log out...) have no app menu and no windows
+        if (!selected || selected._isShowAppsIcon || selected._isSysActionIcon ||
+            !selected.cachedWindows)
             return;
 
         let nWindows = selected.cachedWindows.length;
@@ -2090,8 +2113,10 @@ export const WindowSwitcherPopup = {
         ];
 
         let appIcon = this._items[this._selectedIndex];
-        if (appIcon) {
+        if (appIcon?.popupMenu) {
             appIcon.popupMenu();
+            if (!appIcon._menu)
+                return;
             if (nWindows && !appIcon._menu._alreadyCompleted) {
                 appIcon._menu.addMenuItem(new PopupMenu.PopupSeparatorMenuItem());
                 popupItems.forEach(i => {
@@ -2102,7 +2127,8 @@ export const WindowSwitcherPopup = {
                 appIcon._menu._alreadyCompleted = true;
             }
             let menuItems = appIcon._menu._getMenuItems();
-            menuItems[1].active = true;
+            if (menuItems[1])
+                menuItems[1].active = true;
         }
     },
 
@@ -2110,15 +2136,13 @@ export const WindowSwitcherPopup = {
     _openNewWindow() {
         let selected = this._getSelectedTarget();
 
-        if (!selected || selected._isShowAppsIcon)
+        if (!selected || selected._isShowAppsIcon || selected._isSysActionIcon)
             return;
 
-        if (this._showingApps) {
-            selected.open_new_window(-1);
-        } else {
-            selected = Shell.WindowTracker.get_default().get_window_app(selected);
-            selected.open_new_window(-1);
-        }
+        const app = this._showingApps
+            ? selected
+            : Shell.WindowTracker.get_default().get_window_app(selected);
+        app?.open_new_window?.(-1);
     },
 
     _toggleWinAbove() {

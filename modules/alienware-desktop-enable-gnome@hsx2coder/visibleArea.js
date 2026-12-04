@@ -17,6 +17,7 @@
 'use strict';
 const Signals = imports.signals;
 import * as Main from 'resource:///org/gnome/shell/ui/main.js'
+import {ExtensionState} from 'resource:///org/gnome/shell/misc/extensionUtils.js'
 import GLib from 'gi://GLib'
 
 export class VisibleArea {
@@ -131,8 +132,11 @@ export class VisibleArea {
                     // Mutter should already account for them. But to be safe against race conditions
                     // (especially on secondary monitors where struts may not be applied yet), we enforce
                     // the height on every monitor when the topbar extension is enabled.
+                    // state 2 is INACTIVE, not "enabled"; ACTIVATING covers
+                    // the suite's own enable(), which is where this first runs
                     const topbarExt = Main.extensionManager?.lookup?.('alienware-hsx2coder-gnome@hsx2coder.github.com');
-                    const topbarEnabled = topbarExt?.state === 1 || topbarExt?.state === 2 || topbarExt?.enabled === true;
+                    const topbarEnabled = topbarExt?.state === ExtensionState.ACTIVE ||
+                        topbarExt?.state === ExtensionState.ACTIVATING;
                     if (topbarEnabled) {
                         // On primary, panelBox height is reliable.
                         // On secondary, enforce at least the native panel height.

@@ -3457,6 +3457,12 @@ const Fan = class SystemMonitor_Fan extends ElementBase {
 // When no GPU tool answers, the probe chain (nvidia-smi, lsmod, glxinfo) is
 // not run again until this much time has passed.
 const GPU_RETRY_US = 60 * 1000000;
+// A failed direct nvidia-smi call (driver busy, GPU waking up) is retried
+// after this long, instead of re-running the whole probe chain next tick.
+const GPU_NVIDIA_RETRY_US = 10 * 1000000;
+// glxinfo creates a GL context on every run (slow, wakes a dGPU) and only
+// reports vRAM, so the glx backend is read at most this often.
+const GPU_GLX_INTERVAL_US = 30 * 1000000;
 
 const Gpu = class SystemMonitor_Gpu extends ElementBase {
     constructor(extension) {
@@ -3536,8 +3542,13 @@ const Gpu = class SystemMonitor_Gpu extends ElementBase {
         }
         // Nothing answered recently: wait before probing again, rather than
         // running bash + lsmod + glxinfo on every tick of a machine with no GPU tool.
-        if (this._gpuBackend === undefined && GLib.get_monotonic_time() < this._gpuRetryAt)
+        const now = GLib.get_monotonic_time();
+        if (this._gpuBackend === undefined && now < this._gpuRetryAt)
             return;
+        if (this._gpuBackend === 'glx' && now < (this._glxNextAt ?? 0))
+            return; // keep the last vRAM reading
+        if (this._gpuBackend === 'glx')
+            this._glxNextAt = now + GPU_GLX_INTERVAL_US;
         try {
             this._gpuCancellable ??= new Gio.Cancellable();
             let argv;
@@ -3639,6 +3650,7 @@ const Gpu = class SystemMonitor_Gpu extends ElementBase {
                 this._readTemperature(values.join('\n'));
             } else {
                 this._gpuBackend = undefined;
+                this._gpuRetryAt = GLib.get_monotonic_time() + GPU_NVIDIA_RETRY_US;
             }
             return;
         }
@@ -3648,6 +3660,8 @@ const Gpu = class SystemMonitor_Gpu extends ElementBase {
         const tag = lines[lines.length - 1];
         const accepted = mode === 'probe' ? ['nvidia', 'amdgpu', 'glx'] : [mode];
         if (succeeded && accepted.includes(tag)) {
+            if (tag === 'glx' && this._gpuBackend !== 'glx')
+                this._glxNextAt = GLib.get_monotonic_time() + GPU_GLX_INTERVAL_US;
             this._gpuBackend = tag;
         } else {
             // Nothing answered: wait before probing again, instead of running the

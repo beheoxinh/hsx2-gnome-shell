@@ -106,6 +106,16 @@ var DesktopManager = class {
         this._desktopFilesChanged = false;
         this._readingDesktopFiles = false;
         this._desktopDir = DesktopIconsUtil.getDesktopDir();
+        // A new or cleaned-up home can lack the Desktop folder; query_info()
+        // and monitor_directory() below would then throw, the helper would
+        // exit and the shell would respawn it in a loop. Create it, as
+        // xdg-user-dirs-update does.
+        try {
+            this._desktopDir.make_directory_with_parents(null);
+        } catch (e) {
+            if (!e.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.EXISTS))
+                throw e;
+        }
         this.desktopFsId = this._desktopDir.query_info('id::filesystem', Gio.FileQueryInfoFlags.NONE, null).get_attribute_string('id::filesystem');
         this._updateWritableByOthers();
         this._monitorDesktopDir = this._desktopDir.monitor_directory(Gio.FileMonitorFlags.WATCH_MOVES, null);
@@ -1577,10 +1587,30 @@ var DesktopManager = class {
     }
 
     _removeAllFilesFromGrids() {
-        for (let fileItem of this._fileList) {
+        // With keep-stacked on, _fileList holds only what is drawn (stack
+        // markers plus unstacked files); the files folded into a stack live
+        // only in _allFileList and must be freed too, or every redraw of a
+        // stacked desktop leaks them.
+        const items = new Set(this._fileList);
+        if (this._allFileList) {
+            for (const fileItem of this._allFileList)
+                items.add(fileItem);
+            // stays non-null: doStacks() reads null as "not stacked yet"
+            this._allFileList = [];
+        }
+        for (const fileItem of items) {
             fileItem.removeFromGrid(true);
         }
         this._fileList = [];
+    }
+
+    // Stack markers are rebuilt on every restack; the old ones are not in
+    // _allFileList, so they are freed here instead of being dropped.
+    _destroyStackMarkers(fileList) {
+        for (const fileItem of fileList) {
+            if (fileItem.isStackMarker)
+                fileItem.removeFromGrid(true);
+        }
     }
 
     async _updateDesktop() {
@@ -1897,25 +1927,25 @@ var DesktopManager = class {
                 fileItem.dropCoordinates = null;
                 storeMode = Enums.StoredCoordinates.OVERWRITE;
             }
-            // try first in the designated desktop
-            let assigned = false;
+            // The desktop containing the point (distance 0) if it has room,
+            // else the nearest one that does. The old fallback took the
+            // first desktop with room, so an icon dropped on a full monitor
+            // could land on any other monitor instead of the adjacent one.
+            let target = null;
+            let targetDistance = -1;
             for (let desktop of this._desktops) {
-                if (desktop.getDistance(x, y) == 0) {
-                    desktop.addFileItemCloseTo(fileItem, x, y, storeMode);
-                    assigned = true;
-                    break;
+                const distance = desktop.getDistance(x, y);
+                if (distance === -1)
+                    continue;
+                if (target === null || distance < targetDistance) {
+                    target = desktop;
+                    targetDistance = distance;
                 }
             }
-            if (assigned) {
-                continue;
-            }
-            // if there is no space in the designated desktop, try in another
-            for (let desktop of this._desktops) {
-                if (desktop.getDistance(x, y) != -1) {
-                    desktop.addFileItemCloseTo(fileItem, x, y, storeMode);
-                    break;
-                }
-            }
+            if (target === null)
+                print('Not enough space to add icons');
+            else
+                target.addFileItemCloseTo(fileItem, x, y, storeMode);
         }
     }
 
@@ -2495,6 +2525,7 @@ var DesktopManager = class {
     _unstack() {
         if (this.stackInitialCoordinates && this._allFileList) {
             this._fileList.forEach(f => f.removeFromGrid(false));
+            this._destroyStackMarkers(this._fileList);
             this._restoreStackInitialCoordinates();
             this._fileList = this._allFileList;
             this._allFileList = null;
@@ -2566,7 +2597,16 @@ var DesktopManager = class {
         let stackTopMarkerFolderList = [];
         let unstackList = Prefs.getUnstackList();
         if (this._allFileList && restack) {
+            this._destroyStackMarkers(this._fileList);
             this._fileList = this._allFileList;
+        }
+        // Reused items keep last pass's flags; a type that gained or lost a
+        // file must be classified afresh.
+        for (const fileItem of this._fileList) {
+            if (!fileItem.isStackMarker) {
+                fileItem.isStackTop = false;
+                fileItem.stackUnique = false;
+            }
         }
         this._sortByName(this._fileList);
         for (let fileItem of this._fileList) {

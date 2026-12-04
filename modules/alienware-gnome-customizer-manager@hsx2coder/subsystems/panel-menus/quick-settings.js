@@ -244,7 +244,9 @@ export class QuickSettingsCustomizer {
 
             this.#disconnectPropertyCall(propertyName);
 
-            this.#callSignals[propertyName] = indicators.connect(
+            // kept with the object it was connected on, so the disconnect
+            // never goes to a different _indicators box
+            this.#callSignals[propertyName] = {obj: indicators, id: indicators.connect(
                 this.#shellVersion >= 46 ? 'child-added' : 'actor-added',
                 () => {
                     try {
@@ -257,19 +259,19 @@ export class QuickSettingsCustomizer {
                     } catch (e) {
                         this.#logOnce(propertyName, e);
                     }
-                });
+                })};
         } catch (e) {
             this.#logOnce(propertyName, e);
         }
     }
 
     #disconnectPropertyCall(propertyName) {
-        const id = this.#callSignals[propertyName];
+        const call = this.#callSignals[propertyName];
         delete this.#callSignals[propertyName];
-        if (!id)
+        if (!call)
             return;
         try {
-            Main.panel.statusArea.quickSettings?._indicators.disconnect(id);
+            call.obj.disconnect(call.id);
         } catch (_) {}
     }
 

@@ -20,6 +20,7 @@ import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import * as PanelMenu from 'resource:///org/gnome/shell/ui/panelMenu.js';
 import * as BackgroundMenu from 'resource:///org/gnome/shell/ui/backgroundMenu.js';
 import * as Search from 'resource:///org/gnome/shell/ui/search.js';
+import * as SearchController from 'resource:///org/gnome/shell/ui/searchController.js';
 import * as OverviewControls from 'resource:///org/gnome/shell/ui/overviewControls.js';
 import * as WorkspaceThumbnail from 'resource:///org/gnome/shell/ui/workspaceThumbnail.js';
 import * as WorkspacesView from 'resource:///org/gnome/shell/ui/workspacesView.js';
@@ -176,9 +177,10 @@ class PanelHostImpl {
             'PanelMenu': PanelMenu,
             'BackgroundMenu': BackgroundMenu,
             'Search': Search,
-            'SearchController': Search.SearchController
-                ? Search.SearchController.get_default()
-                : null,
+            // The module: PanelApi patches SearchController.prototype.
+            // search.js has no SearchController, so this used to be null
+            // and turning "type to search" off threw a TypeError.
+            'SearchController': SearchController,
             'InterfaceSettings': new Gio.Settings({schema_id: 'org.gnome.desktop.interface'}),
             'OverviewControls': OverviewControls,
             'WorkspaceThumbnail': WorkspaceThumbnail,

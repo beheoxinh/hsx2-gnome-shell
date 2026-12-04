@@ -112,39 +112,61 @@ export class MprisManager {
   // Position polling
 
   startPositionPolling(name) {
-    if (!name || this._pollingPlayers.has(name)) return;
-
+    if (!name) return;
     this._pollingPlayers.add(name);
+    this._ensurePositionTimer();
+  }
 
-    if (!this._positionPollingInterval) {
-      this._positionPollingInterval = GLib.timeout_add(
-        GLib.PRIORITY_LOW,
-        1000,
-        () => {
-          let poll = true;
-          try {
-            poll = !this._shouldPollPosition || this._shouldPollPosition();
-          } catch (e) {
-            poll = true;
-          }
-
-          for (const playerName of this._pollingPlayers) {
-            if (poll) {
-              this._pollPlayerPosition(playerName);
-            } else {
-              // Not refreshed while skipped: drop it so nothing later reads a
-              // stale value as the current position (MprisPlayer falls back
-              // to a fresh query when it has none), and restart the seek
-              // detection baseline once polling resumes.
-              this._playerPositions.delete(playerName);
-              this._positionStamps.delete(playerName);
-            }
-          }
-
-          return GLib.SOURCE_CONTINUE;
-        },
-      );
+  /**
+   * Restart the Position poll after it parked itself (the popup was closed).
+   * Called when the popup opens.
+   */
+  resumePositionPolling() {
+    if (this._positionPollingInterval) return;
+    // Nothing was refreshed while parked: drop the old values so nothing
+    // reads them as the current position (MprisPlayer falls back to a fresh
+    // query when it has none) and restart the seek-detection baseline.
+    for (const name of this._pollingPlayers) {
+      this._playerPositions.delete(name);
+      this._positionStamps.delete(name);
     }
+    this._ensurePositionTimer();
+  }
+
+  _wantsPositionPoll() {
+    try {
+      return !this._shouldPollPosition || this._shouldPollPosition();
+    } catch (_e) {
+      return true;
+    }
+  }
+
+  _ensurePositionTimer() {
+    if (this._positionPollingInterval || this._pollingPlayers.size === 0)
+      return;
+    // With the popup closed the timer stays off instead of waking the shell
+    // every second for a skipped tick; resumePositionPolling() starts it.
+    if (!this._wantsPositionPoll()) return;
+
+    this._positionPollingInterval = GLib.timeout_add(
+      GLib.PRIORITY_LOW,
+      1000,
+      () => {
+        if (!this._wantsPositionPoll()) {
+          for (const playerName of this._pollingPlayers) {
+            this._playerPositions.delete(playerName);
+            this._positionStamps.delete(playerName);
+          }
+          this._positionPollingInterval = null;
+          return GLib.SOURCE_REMOVE;
+        }
+
+        for (const playerName of this._pollingPlayers)
+          this._pollPlayerPosition(playerName);
+
+        return GLib.SOURCE_CONTINUE;
+      },
+    );
   }
 
   stopPositionPolling(name) {
@@ -217,8 +239,56 @@ export class MprisManager {
     this._resumeTimeout = GLib.timeout_add(GLib.PRIORITY_LOW, 500, () => {
       this._operationsPaused = false;
       this._resumeTimeout = null;
+      this._reconcilePlayers();
       return GLib.SOURCE_REMOVE;
     });
+  }
+
+  /**
+   * While paused, NameOwnerChanged is ignored and pending add/remove timers
+   * skip their work, so a player that started or quit in that window was
+   * never added, or stays as a proxy for a vanished name. Compare against
+   * the bus once operations resume.
+   */
+  _reconcilePlayers() {
+    if (!this._bus || this._operationsPaused || !this._player) return;
+
+    this._bus.call(
+      "org.freedesktop.DBus",
+      "/org/freedesktop/DBus",
+      "org.freedesktop.DBus",
+      "ListNames",
+      null,
+      null,
+      Gio.DBusCallFlags.NONE,
+      MprisConstants.DBUS_TIMEOUT,
+      null,
+      (conn, result) => {
+        if (this._operationsPaused || !this._player) return;
+
+        let names;
+        try {
+          [names] = conn.call_finish(result).deep_unpack();
+        } catch (_e) {
+          return;
+        }
+
+        const live = new Set(
+          names.filter((n) => n.startsWith(`${MprisConstants.MPRIS_PREFIX}.`)),
+        );
+
+        for (const name of [...this._proxies.keys()]) {
+          if (!live.has(name)) this._player.schedulePlayerRemoval(name);
+        }
+
+        for (const name of live) {
+          if (this._proxies.has(name) || this._pendingProxies.has(name))
+            continue;
+          if (this._addPlayerTimers.has(name)) continue;
+          if (this._shouldIncludePlayer(name)) this._player.addPlayer(name);
+        }
+      },
+    );
   }
 
   async init(callbacks) {

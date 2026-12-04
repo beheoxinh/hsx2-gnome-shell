@@ -141,7 +141,7 @@ export class IconCache {
                 await this._gcTimeout;
                 anyUnusedInCache = this._gc();
             } catch (e) {
-                if (!e.matches(Gio.IOErrorEnum, Gio.IOErrorEnum.CANCELLED))
+                if (!e?.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.CANCELLED))
                     logError(e, 'IconCache: garbage collector');
             } finally {
                 delete this._gcTimeout;

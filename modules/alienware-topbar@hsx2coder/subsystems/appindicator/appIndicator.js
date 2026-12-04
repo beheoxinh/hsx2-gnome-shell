@@ -46,6 +46,26 @@ const MAX_UPDATE_FREQUENCY = 30; // In ms
 const FALLBACK_ICON_NAME = 'image-loading-symbolic';
 const PIXMAPS_FORMAT = Cogl.PixelFormat.ARGB_8888;
 
+const PEER_GONE_ERRORS = [
+    Gio.DBusError.NAME_HAS_NO_OWNER,
+    Gio.DBusError.SERVICE_UNKNOWN,
+    Gio.DBusError.UNKNOWN_OBJECT,
+    Gio.DBusError.UNKNOWN_INTERFACE,
+    Gio.DBusError.UNKNOWN_METHOD,
+    Gio.DBusError.UNKNOWN_PROPERTY,
+];
+
+/* A tray app that quits, restarts or drops an object while a call is in
+ * flight answers with one of these. It is routine, so callers log it at
+ * debug level instead of an ERROR with a stack trace. */
+function isPeerGoneError(e) {
+    if (PEER_GONE_ERRORS.some(code => e?.matches?.(Gio.DBusError, code)))
+        return true;
+    return e instanceof GLib.Error && Gio.DBusError.is_remote_error(e) &&
+        Gio.DBusError.get_remote_error(e) ===
+            'org.freedesktop.DBus.Properties.Error.PropertyNotFound';
+}
+
 export const SNICategory = Object.freeze({
     APPLICATION: 'ApplicationStatus',
     COMMUNICATIONS: 'Communications',
@@ -196,19 +216,19 @@ class AppIndicatorProxy extends DBusProxy {
                         skipEqualityCheck: p.endsWith('Pixmap'),
                     });
                 } catch (e) {
-                    const isRemoteDbError = (e instanceof Gio.DBusError) ||
-                        (e instanceof Gio.IOErrorEnum && e?.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.DBUS_ERROR)) ||
-                        Gio.DBusError.is_remote_error(e);
+                    if (e?.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.CANCELLED))
+                        return;
                     // Peers legitimately drop properties (a StatusNotifier item
                     // may never export an optional one, or may lose it while
-                    // running); refreshProperty() already treats this as
-                    // "silently ignore it". Don't spam ERROR with a full stack.
-                    const isMissingProperty = (e instanceof GLib.Error) &&
-                        Gio.DBusError.is_remote_error(e) &&
-                        Gio.DBusError.get_remote_error(e) ===
-                            'org.freedesktop.DBus.Properties.Error.PropertyNotFound';
-                    if (!isMissingProperty &&
-                        (!AppIndicatorProxy.OPTIONAL_PROPERTIES.includes(p) || !isRemoteDbError))
+                    // running) and may quit between the signal and our Get.
+                    if (isPeerGoneError(e)) {
+                        Util.Logger.debug(`${this.gName}: ${p} unavailable: ${e.message}`);
+                        return;
+                    }
+                    const isRemoteDbError = e instanceof GLib.Error &&
+                        (e.matches(Gio.IOErrorEnum, Gio.IOErrorEnum.DBUS_ERROR) ||
+                         Gio.DBusError.is_remote_error(e));
+                    if (!AppIndicatorProxy.OPTIONAL_PROPERTIES.includes(p) || !isRemoteDbError)
                         logError(e);
                 }
             }));
@@ -463,9 +483,7 @@ export class AppIndicator extends Signals.EventEmitter {
                 return;
             // An app that quits right after registering is routine, not an
             // error worth a stack trace in the journal.
-            if (e?.matches?.(Gio.DBusError, Gio.DBusError.NAME_HAS_NO_OWNER) ||
-                e?.matches?.(Gio.DBusError, Gio.DBusError.SERVICE_UNKNOWN) ||
-                e?.matches?.(Gio.DBusError, Gio.DBusError.UNKNOWN_OBJECT))
+            if (isPeerGoneError(e))
                 Util.Logger.debug(`${this._uniqueId} vanished during init: ${e.message}`);
             else
                 logError(e, `While initalizing proxy for ${this._uniqueId}`);
@@ -680,12 +698,7 @@ export class AppIndicator extends Signals.EventEmitter {
             // such as snaps that's not accessible, so let's just use our own
             await this._proxy.getProperty('Status', cancellable);
         } catch (e) {
-            if (e?.matches?.(Gio.DBusError, Gio.DBusError.NAME_HAS_NO_OWNER) ||
-                e?.matches?.(Gio.DBusError, Gio.DBusError.SERVICE_UNKNOWN) ||
-                e?.matches?.(Gio.DBusError, Gio.DBusError.UNKNOWN_OBJECT) ||
-                e?.matches?.(Gio.DBusError, Gio.DBusError.UNKNOWN_INTERFACE) ||
-                e?.matches?.(Gio.DBusError, Gio.DBusError.UNKNOWN_METHOD) ||
-                e?.matches?.(Gio.DBusError, Gio.DBusError.UNKNOWN_PROPERTY)) {
+            if (isPeerGoneError(e)) {
                 Util.Logger.warn(`${this.uniqueId}: not on bus anymore, removing it`);
                 this.destroy();
                 return;
@@ -1214,30 +1227,36 @@ class AppIndicatorsIconActor extends St.Icon {
         if (!this._isFileInWritableArea(file))
             return new Gio.FileIcon({file});
 
-        try {
-            let format, width, height;
+        // Tray apps write each new icon to a fresh file and delete the old
+        // one, so a read can hit a file still being written (retry) or one
+        // already gone (a newer NewIcon is on its way: stop).
+        let format, width, height, lastError = null;
+        for (const delay of [0, 100, 300]) {
+            if (delay) {
+                await new PromiseUtils.TimeoutPromise(delay,
+                    GLib.PRIORITY_DEFAULT_IDLE, cancellable);
+            }
             try {
                 [format, width, height] = await GdkPixbuf.Pixbuf.get_file_info_async(
                     file.get_path(), cancellable);
-            } catch (firstErr) {
-                if (firstErr.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.CANCELLED))
-                    throw firstErr;
-                await new PromiseUtils.TimeoutPromise(100, GLib.PRIORITY_DEFAULT_IDLE, cancellable);
-                [format, width, height] = await GdkPixbuf.Pixbuf.get_file_info_async(
-                    file.get_path(), cancellable);
+                if (format)
+                    break;
+            } catch (err) {
+                if (err?.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.CANCELLED))
+                    throw err;
+                lastError = err;
+                if (err?.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.NOT_FOUND))
+                    break;
             }
+        }
+        if (!format) {
+            // _createAndSetIcon() keeps the current icon on INVALID_DATA
+            // instead of blanking the indicator.
+            throw new GLib.Error(Gio.IOErrorEnum, Gio.IOErrorEnum.INVALID_DATA,
+                `Unreadable image '${file.get_path()}': ${lastError?.message ?? 'unknown format'}`);
+        }
 
-            if (!format) {
-                await new PromiseUtils.TimeoutPromise(100, GLib.PRIORITY_DEFAULT_IDLE, cancellable);
-                [format, width, height] = await GdkPixbuf.Pixbuf.get_file_info_async(
-                    file.get_path(), cancellable);
-            }
-
-            if (!format) {
-                Util.Logger.critical(`${this.debugId}, Invalid image format: ${file.get_path()}`);
-                return null;
-            }
-
+        try {
             if (width >= height * 1.5) {
                 /* Hello indicator-multiload! */
                 await this._loadCustomImage(file,
@@ -1248,11 +1267,10 @@ class AppIndicatorsIconActor extends St.Icon {
                 return new StTextureCacheSkippingFileIcon({file});
             }
         } catch (e) {
-            if (!e?.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.CANCELLED)) {
-                Util.Logger.warn(
-                    `${this.debugId}, Impossible to read image info from ` +
-                    `path '${file ? file.get_path() : null}' or name '${name}': ${e}`);
-            }
+            if (e?.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.CANCELLED))
+                throw e;
+            Util.Logger.warn(
+                `${this.debugId}, Impossible to load image '${file.get_path()}': ${e}`);
             return null;
         }
     }
@@ -1522,10 +1540,14 @@ class AppIndicatorsIconActor extends St.Icon {
         }
 
         let found;
-        if (icon.startsWith('/'))
+        if (icon.startsWith('/')) {
             found = GLib.file_test(icon, GLib.FileTest.IS_REGULAR);
-        else
-            found = Util.getDefaultTheme().has_icon?.(icon) ?? true;
+        } else {
+            // _getIconData() drops a .svg/.png suffix before the theme
+            // lookup, and so does the prefs preview: check the same name.
+            const themeName = icon.replace(/\.(svg|png)$/i, '');
+            found = Util.getDefaultTheme().has_icon?.(themeName) ?? true;
+        }
         if (!found) {
             if (this._missingCustomIcon !== icon) {
                 this._missingCustomIcon = icon;
@@ -1547,7 +1569,16 @@ class AppIndicatorsIconActor extends St.Icon {
                 e?.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.PENDING))
                 return null;
 
-            if (iconType === SNIconType.OVERLAY) {
+            // The app replaced or was still writing the image file: keep the
+            // icon on screen, the app's next NewIcon brings the new one.
+            if (e?.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.INVALID_DATA)) {
+                const current = iconType === SNIconType.OVERLAY ? this._emblem : this.gicon;
+                if (current) {
+                    Util.Logger.debug(`${this.debugId}, keeping current icon: ${e.message}`);
+                    return null;
+                }
+                Util.Logger.warn(`${this.debugId}, ${e.message}`);
+            } else if (iconType === SNIconType.OVERLAY) {
                 logError(e, `${this.debugId} unable to update icon emblem`);
             } else {
                 this.fallbackIconName = FALLBACK_ICON_NAME;

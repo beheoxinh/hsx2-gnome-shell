@@ -93,6 +93,8 @@ export const MediaIndicator = GObject.registerClass(
           this._state.safeExecute(() => {
             if (open) {
               this._controls.startPositionUpdate();
+              // the 1 s Position poll parks itself while the popup is closed
+              this._manager?.resumePositionPolling();
               this._eventHandlers.setupWindowMonitoring();
             } else {
               this._controls.stopPositionUpdate();
@@ -241,6 +243,12 @@ export const MediaIndicator = GObject.registerClass(
     async _initManager() {
       if (this._state._isDestroyed) return;
 
+      // The initial scan reports every existing player through the added /
+      // changed callbacks. The handlers skip them while this is set, and
+      // the block after init() applies the result once instead of
+      // re-rendering the UI per player.
+      this._state._isInitializing = true;
+
       try {
         const manager = new MprisManager();
         this._manager = manager;
@@ -283,26 +291,30 @@ export const MediaIndicator = GObject.registerClass(
         }
 
         this._state._managerInitialized = true;
+        // cleared before the UI calls below: updateVisibility() is gated on it
+        this._state._isInitializing = false;
 
         const players = manager.getPlayers();
         if (players.length > 0) {
+          let firstPlaying = null;
           for (const name of players) {
             const info = manager.getPlayerInfo(name);
             if (info && info.status === "Playing") {
-              this._state._currentPlayer = name;
-              break;
+              // onPlayerAdded() starts this for later players; the ones
+              // found by the initial scan were skipped above
+              manager.startPositionPolling(name);
+              firstPlaying ??= name;
             }
           }
 
-          if (!this._state._currentPlayer) {
-            this._state._currentPlayer = players[0];
-          }
+          if (!this._state._currentPlayer || !players.includes(this._state._currentPlayer))
+            this._state._currentPlayer = firstPlaying ?? players[0];
 
+          this._state.refreshMultiPlayingState(manager);
           this._uiUpdater.updateUI();
+          this._uiUpdater.updateTabs();
           this._uiUpdater.updateVisibility();
         }
-
-        this._state._isInitializing = false;
       } catch (e) {
         // A failed manager init leaves the media widget blank; without a log
         // that state is indistinguishable from "no players running".

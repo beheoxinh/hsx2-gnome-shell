@@ -38,7 +38,7 @@ Schema: `org.gnome.shell.extensions.capsnum-touchpad` (6 keys)
 | `hide-when-off` | b | true | Hide indicator when lock is off |
 | `show-notifications` | b | true | Show notification on lock toggle |
 | `show-indicator` | b | true | Show touchpad state indicator in panel |
-| `toggle-shortcut` | as | ['<Super>Insert', 'XF86TouchpadToggle'] | Touchpad toggle keybindings |
+| `toggle-shortcut` | as | ['<Super>Insert'] | Touchpad toggle keybindings |
 
 ---
 
@@ -75,7 +75,7 @@ User toggles via Quick Settings or keyboard shortcut
 - Hide when off: enabled
 - Notifications: enabled
 - Show panel indicator: enabled
-- Toggle shortcuts: Super+Insert, XF86TouchpadToggle
+- Toggle shortcut: Super+Insert (the XF86TouchpadToggle key is handled by gsd-media-keys)
 
 ---
 

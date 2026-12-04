@@ -54,8 +54,11 @@ export class MprisPlayer {
       await this._fetchDesktopEntry(name);
 
       if (this._manager._operationsPaused) {
-        this._queueProxyCleanup(name);
-        this._manager._pendingProxies.delete(name);
+        // No handler is connected yet, so drop the half-added player right
+        // here. The cleanup queue skips its work while paused, which left
+        // the proxy in _proxies with no signals: addPlayer() then refused
+        // the name for good and the player never updated again.
+        this._dropUnwiredPlayer(name);
         return;
       }
 
@@ -111,10 +114,18 @@ export class MprisPlayer {
         this._manager._onPlayerAdded?.(name);
       }
     } catch (e) {
-      this._manager._proxies.delete(name);
-      this._manager._proxySignals.delete(name);
-      this._manager._pendingProxies.delete(name);
+      this._dropUnwiredPlayer(name);
     }
+  }
+
+  _dropUnwiredPlayer(name) {
+    const m = this._manager;
+    m._proxies.delete(name);
+    m._proxySignals.delete(name);
+    m._pendingProxies.delete(name);
+    m._identities.delete(name);
+    m._desktopEntries.delete(name);
+    m._errorCounts.delete(name);
   }
 
   handlePlayerError(name, error, context) {

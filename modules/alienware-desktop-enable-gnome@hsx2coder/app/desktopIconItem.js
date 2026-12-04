@@ -578,7 +578,7 @@ var desktopIconItem = class desktopIconItem extends SignalManager.SignalManager 
                 let customIconFile = Gio.File.new_for_uri(customIcon);
                 if (customIconFile.query_exists(null)) {
                     let loadedImage = await this._loadImageAsIcon(customIconFile);
-                    if (loadedImage || this._destroyed) {
+                    if (loadedImage || loadedImage === null || this._destroyed) {
                         return;
                     }
                 }
@@ -600,7 +600,7 @@ var desktopIconItem = class desktopIconItem extends SignalManager.SignalManager 
             if (thumbnail != null) {
                 let thumbnailFile = Gio.File.new_for_path(thumbnail);
                 iconSet = await this._loadImageAsIcon(thumbnailFile);
-                if (this._destroyed) {
+                if (this._destroyed || iconSet === null) {
                     return;
                 }
             }
@@ -628,15 +628,28 @@ var desktopIconItem = class desktopIconItem extends SignalManager.SignalManager 
         return this._fileInfo.get_icon();
     }
 
+    /**
+     * @returns {Promise<boolean|null>} true when the image was set, false when
+     *   it could not be used, null when a newer load superseded this one (the
+     *   caller must then leave the icon alone: drawing its fallback would
+     *   overwrite what the newer load sets)
+     */
     _loadImageAsIcon(imageFile) {
         if (this._loadThumbnailDataCancellable) {
             this._loadThumbnailDataCancellable.cancel();
         }
-        this._loadThumbnailDataCancellable = new Gio.Cancellable();
+        const cancellable = new Gio.Cancellable();
+        this._loadThumbnailDataCancellable = cancellable;
 
         return new Promise((resolve, reject) => {
-            imageFile.load_bytes_async(this._loadThumbnailDataCancellable, (source, result) => {
-                this._loadThumbnailDataCancellable = null;
+            imageFile.load_bytes_async(cancellable, (source, result) => {
+                // a cancelled older load must not drop the newer cancellable
+                if (this._loadThumbnailDataCancellable === cancellable)
+                    this._loadThumbnailDataCancellable = null;
+                if (cancellable.is_cancelled() || this._destroyed) {
+                    resolve(null);
+                    return;
+                }
                 try {
                     let [thumbnailData, etagOut] = source.load_bytes_finish(result);
                     let thumbnailStream = Gio.MemoryInputStream.new_from_bytes(thumbnailData);

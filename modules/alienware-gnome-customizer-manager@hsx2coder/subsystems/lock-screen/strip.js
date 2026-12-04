@@ -86,7 +86,12 @@ export class StatusSources {
     subscribe(fn) {
         this._listeners.add(fn);
         this._watchWeather();
-        return () => this._listeners.delete(fn);
+        return () => {
+            this._listeners.delete(fn);
+            // nobody shows the weather any more: stop waking up for it
+            if (!this._listeners.size)
+                this._unwatchWeather();
+        };
     }
 
     _emit() {
@@ -104,9 +109,18 @@ export class StatusSources {
         return Main.panel?.statusArea?.dateMenu?._weatherItem?._weatherClient ?? null;
     }
 
+    // Called on subscribe and again from weather(): the date menu's client
+    // may not exist yet when the first strip subscribes, and the old one-shot
+    // watch then never attached (the weather item stayed stale for the
+    // lifetime of the style). A different client replaces the old watch.
     _watchWeather() {
+        if (this._destroyed || !this._listeners.size)
+            return;
         const client = this._weatherClient;
-        if (!client || this._weatherId)
+        if (client === this._weatherClientRef)
+            return;
+        this._unwatchWeather();
+        if (!client)
             return;
         this._weatherClientRef = client;
         this._weatherId = client.connect('changed', () => this._emit());
@@ -139,6 +153,7 @@ export class StatusSources {
     }
 
     weather() {
+        this._watchWeather();
         const client = this._weatherClient;
         if (!client?.available || !client.hasLocation || client.loading)
             return null;

@@ -208,7 +208,7 @@ var FileItem = class extends desktopIconItem.desktopIconItem {
     _destroy() {
         if (this._queryTrashInfoCancellable) {
             this._queryTrashInfoCancellable.cancel();
-            this._queryFileInfoCancellable = null;
+            this._queryTrashInfoCancellable = null;
         }
         if (this._scheduleTrashRefreshId) {
             GLib.source_remove(this._scheduleTrashRefreshId);
@@ -318,7 +318,6 @@ var FileItem = class extends desktopIconItem.desktopIconItem {
 
         let oldLabelText = this._currentFileName;
 
-        this._displayName = this._getVisibleName();
         this._attributeCanExecute = fileInfo.get_attribute_boolean('access::can-execute');
         this._unixmode = fileInfo.get_attribute_uint32('unix::mode');
         this._writableByOthers = (this._unixmode & Enums.S_IWOTH) != 0;
@@ -326,20 +325,25 @@ var FileItem = class extends desktopIconItem.desktopIconItem {
         this._attributeContentType = fileInfo.get_content_type();
         this._isDesktopFile = this._attributeContentType == 'application/x-desktop';
 
+        const fileName = fileInfo.get_display_name();
         if (this._isDesktopFile && this._writableByOthers) {
-            console.log(`desktop-icons: File ${this._displayName} is writable by others - will not allow launching`);
+            console.log(`desktop-icons: File ${fileName} is writable by others - will not allow launching`);
         }
 
         if (this._isDesktopFile) {
             try {
                 this._desktopFile = GioUnix.DesktopAppInfo.new_from_filename(this._file.get_path());
                 if (!this._desktopFile) {
-                    console.log(`Couldn’t parse ${this._displayName} as a desktop file, will treat it as a regular file.`);
+                    console.log(`Couldn’t parse ${fileName} as a desktop file, will treat it as a regular file.`);
                     this._isValidDesktopFile = false;
                 } else {
                     this._isValidDesktopFile = true;
                 }
             } catch (e) {
+                // keep a stale DesktopAppInfo from a previous refresh from
+                // being trusted and launched
+                this._desktopFile = null;
+                this._isValidDesktopFile = false;
                 let title = _("Error while reading Desktop file");
                 let error = `${this.uri}: ${e}`;
                 this._logAndPopupError(title, error, `${title}: ${error}`);
@@ -347,6 +351,10 @@ var FileItem = class extends desktopIconItem.desktopIconItem {
         } else {
             this._isValidDesktopFile = false;
         }
+
+        // _getVisibleName() reads the desktop-file and permission state set
+        // above; computing it first labelled the icon with the previous state
+        this._displayName = this._getVisibleName();
 
         if (this.displayName != oldLabelText) {
             this._setFileName(this.displayName);

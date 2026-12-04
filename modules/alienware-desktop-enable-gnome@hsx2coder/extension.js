@@ -405,6 +405,11 @@ export default class DING extends Extension {
             // Monitors and the usable area may have changed while locked.
             this.updateDesktopGeometry();
             if (handoff.process?.process_running) {
+                // disable() kept no monitor data and updateDesktopGeometry()
+                // only pushes it from an idle; the adopted windows parse their
+                // "Desktop Icons N" title right now and need it to be placed.
+                if (Main.layoutManager.monitors.length)
+                    this.getDesktopGeometry();
                 this._adoptDesktopProcess(handoff.process);
             } else {
                 this.launchDesktop();

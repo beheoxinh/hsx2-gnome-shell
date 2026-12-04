@@ -86,12 +86,12 @@ export class TrayIconsManager extends Signals.EventEmitter {
     }
 
     onTrayIconRemoved(_tray, icon) {
-        try {
-            const [trayIcon] = IndicatorStatusIcon.getTrayIcons().filter(i => i.icon === icon);
-            trayIcon.destroy();
-        } catch (e) {
-            Util.Logger.warning(`No icon container found for ${icon.title} (${icon})`);
+        const trayIcon = IndicatorStatusIcon.getTrayIcons().find(i => i.icon === icon);
+        if (!trayIcon) {
+            Util.Logger.warn(`No icon container found for ${icon.title} (${icon})`);
+            return;
         }
+        trayIcon.destroy();
     }
 
     destroy() {

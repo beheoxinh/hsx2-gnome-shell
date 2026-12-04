@@ -211,17 +211,17 @@ class ManageWindow {
                 this._showInAllDesktops = true;
                 this._hideFromWindowList = true;
                 this._fixed = true;
-                try {
-                    const desktopIndex = parseInt(title.substring(14).trim());
-                    this._desktopIndex = desktopIndex - 1;
-                    const desktopData = this._X11Emulator.getMonitorData(this._desktopIndex);
-                    // The desktop window is sized to the usable area (monitor minus
-                    // panel margins), so it must be placed at the usable area origin.
-                    // Using the bare monitor origin put its top rows under the topbar.
+                const desktopIndex = parseInt(title.substring(14).trim());
+                this._desktopIndex = Number.isInteger(desktopIndex) ? desktopIndex - 1 : null;
+                const desktopData = this._X11Emulator.getMonitorData(this._desktopIndex);
+                // The desktop window is sized to the usable area (monitor minus
+                // panel margins), so it must be placed at the usable area origin.
+                // Using the bare monitor origin put its top rows under the topbar.
+                // No data yet (monitor list not pushed, or the monitor is gone):
+                // leave it unplaced, refreshWindowsPosition() moves it later.
+                if (desktopData) {
                     this._x = desktopData.x + (desktopData.marginLeft || 0);
                     this._y = desktopData.y + (desktopData.marginTop || 0);
-                } catch (e) {
-                    console.log(`Exception ${e.message}.\n${e.stack}`);
                 }
             }
             if (this._waylandClient) {
@@ -292,10 +292,9 @@ export class EmulateX11WindowType {
     }
 
     getMonitorData(idx) {
-        if (idx >= this._monitorData.length) {
+        if (!Number.isInteger(idx) || idx < 0 || idx >= this._monitorData.length)
             return null;
-        }
-        return this._monitorData[idx];
+        return this._monitorData[idx] ?? null;
     }
 
     setWaylandClient(client) {

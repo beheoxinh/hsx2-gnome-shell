@@ -478,7 +478,8 @@ class ClonePanelBox {
     constructor(monitorIndex, monitor, settings) {
         this._monitorIndex = monitorIndex;
         this._monitor = null;
-        this._geometryIdleId = 0;
+        this._chromeAdded = false;
+        this._groupAdded = false;
 
         this.panelBox = new St.BoxLayout({
             name: 'alienwareCloneTopBarBox',
@@ -487,29 +488,38 @@ class ClonePanelBox {
             visible: true,
         });
 
-        this.panel = new CloneTopBar(monitorIndex, settings);
-        this.panelBox.add_child(this.panel);
-
-        // Geometry first: addChrome() stacks the actor on the stage at once,
-        // so it should not start life at the default 0x0 size.
-        this._height = this._nativePanelHeight();
-        this._setMonitorData(monitor);
-        if (this._monitor) {
-            this.panelBox.set_position(this._monitor.x, this._monitor.y);
-            this.panelBox.set_size(this._monitor.width, this._height);
-        }
-
-        PanelHost.addChrome(this.panelBox, {
-            trackFullscreen: true,
-            affectsStruts: true,
-        });
-
-        Main.ctrlAltTabManager.addGroup(this.panel, 'Top Bar',
-            'shell-focus-top-bar-symbolic', {sortGroup: CtrlAltTab.SortGroup.TOP});
-
+        // The caller only learns about this box once the constructor
+        // returns, so a throw past this point would leave the clones, their
+        // source handlers and a struts-affecting chrome actor on the stage
+        // with nothing left to destroy them.
         try {
+            this.panel = new CloneTopBar(monitorIndex, settings);
+            this.panelBox.add_child(this.panel);
+
+            // Geometry first: addChrome() stacks the actor on the stage at
+            // once, so it should not start life at the default 0x0 size.
+            this._height = this._nativePanelHeight();
+            this._setMonitorData(monitor);
+            if (this._monitor) {
+                this.panelBox.set_position(this._monitor.x, this._monitor.y);
+                this.panelBox.set_size(this._monitor.width, this._height);
+            }
+
+            PanelHost.addChrome(this.panelBox, {
+                trackFullscreen: true,
+                affectsStruts: true,
+            });
+            this._chromeAdded = true;
+
+            Main.ctrlAltTabManager.addGroup(this.panel, 'Top Bar',
+                'shell-focus-top-bar-symbolic', {sortGroup: CtrlAltTab.SortGroup.TOP});
+            this._groupAdded = true;
+
             Main.uiGroup.set_child_below_sibling(this.panelBox, Main.layoutManager.panelBox);
-        } catch (_e) { /* already disconnected */ }
+        } catch (e) {
+            this.destroy();
+            throw e;
+        }
     }
 
     _nativePanelHeight() {
@@ -566,17 +576,19 @@ class ClonePanelBox {
     }
 
     destroy() {
-        if (this._geometryIdleId) {
-            GLib.source_remove(this._geometryIdleId);
-            this._geometryIdleId = 0;
+        if (this._groupAdded) {
+            try { Main.ctrlAltTabManager.removeGroup(this.panel); } catch (_e) { /* already gone */ }
+            this._groupAdded = false;
         }
-        try { Main.ctrlAltTabManager.removeGroup(this.panel); } catch (_e) { /* already disconnected */ }
         if (this.panel) {
             try { this.panel.destroy(); } catch (_e) {}
             this.panel = null;
         }
         if (this.panelBox) {
-            PanelHost.removeChrome(this.panelBox);
+            if (this._chromeAdded) {
+                PanelHost.removeChrome(this.panelBox);
+                this._chromeAdded = false;
+            }
             try { this.panelBox.destroy(); } catch (_e) {}
             this.panelBox = null;
             Main.layoutManager._queueUpdateRegions?.();
