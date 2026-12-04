@@ -68,7 +68,7 @@ export async function getBusNames(bus, cancellable) {
     return uniqueNames;
 }
 
-async function getProcessId(connectionName, cancellable = null, bus = Gio.DBus.session) {
+export async function getProcessId(connectionName, cancellable = null, bus = Gio.DBus.session) {
     const res = await bus.call('org.freedesktop.DBus', '/',
         'org.freedesktop.DBus', 'GetConnectionUnixProcessID',
         new GLib.Variant('(s)', [connectionName]),

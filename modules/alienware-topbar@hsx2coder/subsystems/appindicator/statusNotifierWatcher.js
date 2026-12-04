@@ -44,7 +44,7 @@ const DEFAULT_ITEM_OBJECT_PATH = '/StatusNotifierItem';
  * The StatusNotifierWatcher class implements the StatusNotifierWatcher dbus object
  */
 export class StatusNotifierWatcher {
-    constructor(extension, watchDog) {
+    constructor(_extension, watchDog) {
         this._watchDog = watchDog;
         this._dbusImpl = Gio.DBusExportedObject.wrapJSObject(Interfaces.StatusNotifierWatcher, this);
         try {
@@ -67,7 +67,7 @@ export class StatusNotifierWatcher {
             Util.Logger.warn(`Failed to notify registered host ${WATCHER_OBJECT}`);
         }
 
-        this._seekStatusNotifierItems(extension).catch(e => {
+        this._seekStatusNotifierItems().catch(e => {
             if (!e?.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.CANCELLED))
                 logError(e, 'Looking for StatusNotifierItem\'s');
         });
@@ -149,7 +149,7 @@ export class StatusNotifierWatcher {
         await this._registerItem(service, busName, objPath);
     }
 
-    async _seekStatusNotifierItems(extension) {
+    async _seekStatusNotifierItems() {
         // Some indicators (*coff*, dropbox, *coff*) do not re-register again
         // when the plugin is enabled/disabled, thus we need to manually look
         // for the objects in the session bus that implements the
@@ -159,11 +159,15 @@ export class StatusNotifierWatcher {
         // handling the memory of the bus analyzer async code).
         const cancellable = this._cancellable;
         await new PromiseUtils.TimeoutSecondsPromise(2, GLib.PRIORITY_LOW, cancellable);
-        const busAnalyzer = GLib.build_filenamev([
-            extension.path, 'tools', 'busAnalyzer.js',
-        ]);
-        if (!GLib.file_test(busAnalyzer, GLib.FileTest.EXISTS))
+        // Resolved next to this module, not under extension.path: in the
+        // suite that is the topbar module root, which does not ship it.
+        const busAnalyzer = Gio.File.new_for_uri(import.meta.url).get_parent()
+            .resolve_relative_path('tools/busAnalyzer.js').get_path();
+        if (!GLib.file_test(busAnalyzer, GLib.FileTest.EXISTS)) {
+            Util.Logger.warn(`${busAnalyzer} is missing: tray items that do ` +
+                'not register again after a lock or reload stay hidden');
             return;
+        }
 
         const subProcess = Gio.Subprocess.new(['gjs', '-m', busAnalyzer],
             Gio.SubprocessFlags.STDOUT_PIPE | Gio.SubprocessFlags.STDERR_PIPE);

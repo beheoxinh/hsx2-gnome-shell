@@ -19,6 +19,7 @@ import GLib from 'gi://GLib';
 import GObject from 'gi://GObject';
 import GdkPixbuf from 'gi://GdkPixbuf';
 import Gio from 'gi://Gio';
+import Shell from 'gi://Shell';
 import St from 'gi://St';
 import Cogl from 'gi://Cogl';
 
@@ -34,6 +35,7 @@ import * as PromiseUtils from './promiseUtils.js';
 import * as SettingsManager from './settingsManager.js';
 import {DBusProxy} from './dbusProxy.js';
 import {findCustomIconRule} from './customIconMatch.js';
+import {passThrough} from '../../../../lib/guard.js';
 
 Gio._promisify(Gio.File.prototype, 'read_async');
 Gio._promisify(GdkPixbuf.Pixbuf, 'get_file_info_async');
@@ -45,6 +47,11 @@ Gio._promisify(Gio.DBusConnection.prototype, 'call');
 const MAX_UPDATE_FREQUENCY = 30; // In ms
 const FALLBACK_ICON_NAME = 'image-loading-symbolic';
 const PIXMAPS_FORMAT = Cogl.PixelFormat.ARGB_8888;
+
+// Executables shared by many apps: matching a desktop file on their name
+// would pick an unrelated app.
+const GENERIC_EXECUTABLES =
+    /^(python[\d.]*|node(js)?|electron\d*|java|sh|bash|dash|zsh|perl|ruby|gjs|mono|wine.*|bwrap|flatpak-spawn)$/;
 
 const PEER_GONE_ERRORS = [
     Gio.DBusError.NAME_HAS_NO_OWNER,
@@ -522,6 +529,53 @@ export class AppIndicator extends Signals.EventEmitter {
                     `${this.uniqueId}, failed getting command line: ${e.message}`);
             }
         }
+    }
+
+    // The desktop app behind this item, whose icon is shown when the item's
+    // own one cannot be loaded. Looked up once; resolves to null when no
+    // desktop file matches.
+    lookupApp() {
+        this._appLookup ??= this._findApp().catch(e => {
+            if (!e?.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.CANCELLED))
+                Util.Logger.debug(`${this.uniqueId}, no app found: ${e.message}`);
+            return null;
+        });
+        return this._appLookup;
+    }
+
+    async _findApp() {
+        if (this._destroyed)
+            return null;
+        const pid = await DBusUtils.getProcessId(this.busName, this._cancellable);
+        if (this._destroyed)
+            return null;
+        const tracked = pid
+            ? Shell.WindowTracker.get_default().get_app_from_pid(pid) : null;
+        if (tracked)
+            return tracked;
+
+        // A tray-only app has no window to match: try its executable, then
+        // the item's Title and Id, as a desktop file's (Startup)WMClass or
+        // name.
+        const names = [];
+        try {
+            const exe = GLib.path_get_basename(GLib.file_read_link(`/proc/${pid}/exe`));
+            if (!GENERIC_EXECUTABLES.test(exe))
+                names.push(exe);
+        } catch {
+            // the process is gone or not ours to inspect
+        }
+        names.push(this.title, this.id);
+
+        const appSystem = Shell.AppSystem.get_default();
+        for (const name of new Set(names.filter(Boolean))) {
+            const app = appSystem.lookup_startup_wmclass(name) ??
+                appSystem.lookup_desktop_wmclass(name) ??
+                appSystem.lookup_app(`${name}.desktop`);
+            if (app)
+                return app;
+        }
+        return null;
     }
 
     _checkIfReady() {
@@ -1082,12 +1136,33 @@ class AppIndicatorsIconActor extends St.Icon {
             this._updateIconClass();
             this._updateCustomIcons();
             this._invalidateIcon();
+            this._updateAppFallback();
         } catch (e) {
             if (!e?.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.CANCELLED))
                 logError(e);
         } finally {
             delete this._waitingReady;
         }
+    }
+
+    // St draws the fallback whenever there is no icon to show: the app's
+    // own icon once its desktop file is known, rather than the "loading"
+    // dots that otherwise stay for good when the item's icon is gone.
+    async _updateAppFallback() {
+        const app = await this._indicator?.lookupApp();
+        if (this._destroyed)
+            return;
+        this._appFallbackGicon = app?.get_icon() ?? null;
+        // no fallback at all means a custom image is shown: leave it alone
+        if (this.fallbackGicon)
+            this._resetFallback();
+    }
+
+    _resetFallback() {
+        if (this._appFallbackGicon)
+            this.fallbackGicon = this._appFallbackGicon;
+        else
+            this.fallbackIconName = FALLBACK_ICON_NAME;
     }
 
     _updateIconClass() {
@@ -1229,7 +1304,8 @@ class AppIndicatorsIconActor extends St.Icon {
 
         // Tray apps write each new icon to a fresh file and delete the old
         // one, so a read can hit a file still being written (retry) or one
-        // already gone (a newer NewIcon is on its way: stop).
+        // already gone (stop: the app moved on, or another app sharing the
+        // same file name deleted it).
         let format, width, height, lastError = null;
         for (const delay of [0, 100, 300]) {
             if (delay) {
@@ -1245,15 +1321,21 @@ class AppIndicatorsIconActor extends St.Icon {
                 if (err?.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.CANCELLED))
                     throw err;
                 lastError = err;
-                if (err?.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.NOT_FOUND))
-                    break;
+                // GdkPixbuf reports a missing file as an unrecognized image
+                // format, not as NOT_FOUND. passThrough(): the guard would
+                // otherwise swallow it before _createAndSetIcon() sees it.
+                if (err?.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.NOT_FOUND) ||
+                    !file.query_exists(null)) {
+                    throw passThrough(new GLib.Error(Gio.IOErrorEnum, Gio.IOErrorEnum.NOT_FOUND,
+                        `icon file '${file.get_path()}' no longer exists`));
+                }
             }
         }
         if (!format) {
             // _createAndSetIcon() keeps the current icon on INVALID_DATA
             // instead of blanking the indicator.
-            throw new GLib.Error(Gio.IOErrorEnum, Gio.IOErrorEnum.INVALID_DATA,
-                `Unreadable image '${file.get_path()}': ${lastError?.message ?? 'unknown format'}`);
+            throw passThrough(new GLib.Error(Gio.IOErrorEnum, Gio.IOErrorEnum.INVALID_DATA,
+                `Unreadable image '${file.get_path()}': ${lastError?.message ?? 'unknown format'}`));
         }
 
         try {
@@ -1569,9 +1651,21 @@ class AppIndicatorsIconActor extends St.Icon {
                 e?.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.PENDING))
                 return null;
 
-            // The app replaced or was still writing the image file: keep the
-            // icon on screen, the app's next NewIcon brings the new one.
-            if (e?.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.INVALID_DATA)) {
+            // The file the app named is gone. The icon on screen may be that
+            // very file (St reloads it on the next restyle and draws
+            // nothing), so drop it for the fallback, the app's own icon.
+            if (e?.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.NOT_FOUND)) {
+                if (this._missingIconMessage !== e.message) {
+                    this._missingIconMessage = e.message;
+                    Util.Logger.warn(`${this.debugId} (${this._indicator?.title}), ` +
+                        `${e.message}: deleted by the app, or by another app ` +
+                        'writing icons under the same name');
+                }
+                if (iconType !== SNIconType.OVERLAY)
+                    this._resetFallback();
+            // The app was still writing the image file: keep the icon on
+            // screen, the app's next NewIcon brings the new one.
+            } else if (e?.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.INVALID_DATA)) {
                 const current = iconType === SNIconType.OVERLAY ? this._emblem : this.gicon;
                 if (current) {
                     Util.Logger.debug(`${this.debugId}, keeping current icon: ${e.message}`);
@@ -1581,7 +1675,7 @@ class AppIndicatorsIconActor extends St.Icon {
             } else if (iconType === SNIconType.OVERLAY) {
                 logError(e, `${this.debugId} unable to update icon emblem`);
             } else {
-                this.fallbackIconName = FALLBACK_ICON_NAME;
+                this._resetFallback();
                 logError(e, `${this.debugId} unable to update icon`);
             }
         }
