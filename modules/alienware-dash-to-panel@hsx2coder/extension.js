@@ -38,6 +38,8 @@ import * as AppIcons from './appIcons.js'
 import * as Utils from './utils.js'
 import MediaControllerExtension from './media/MediaController.js'
 import { DashApi } from './lib/api.js'
+import { isUnlocking } from '../../lib/shieldFx.js'
+import { Turns } from '../../lib/turns.js'
 
 const UBUNTU_DOCK_UUID = 'ubuntu-dock@ubuntu.com'
 
@@ -69,11 +71,16 @@ export default class DashToPanelExtension extends Extension {
     PERSISTENTSTORAGE ??= {}
     this._enabled = false
     this._enableGeneration = 0
+    this._turns = null
   }
 
   async enable() {
     this._enabled = true
     const generation = ++this._enableGeneration
+    // On unlock the suite builds its modules one step per main loop turn
+    // behind the lock dialog, and waits for this promise: build the panels
+    // the same way (_enableStaged)
+    const staged = isUnlocking()
     DTP_EXTENSION = this
     // load settings manually so schema source is correct
     const GioSSS = Gio.SettingsSchemaSource
@@ -191,6 +198,9 @@ export default class DashToPanelExtension extends Extension {
           completeEnable,
         )
       }
+    } else if (staged) {
+      if (!(await this._enableStaged())) return
+      if (!this._enabled || generation !== this._enableGeneration) return
     } else completeEnable()
 
     // === JP borrowed keys handler ===
@@ -212,8 +222,32 @@ export default class DashToPanelExtension extends Extension {
     )
   }
 
+  /**
+   * completeEnable() for the unlock build: the panels (see
+   * PanelManager.enableStaged), then the media controller, each in turns of
+   * their own in the suite's shared queue, and one more turn for the caller's
+   * JP handler (DashApi.open() took up to 26 ms on the testbed).
+   * @returns {Promise<boolean>} false when disable() ran meanwhile
+   */
+  async _enableStaged() {
+    const turns = (this._turns = new Turns())
+    const manager = (panelManager = new PanelManager.PanelManager())
+
+    if (!(await manager.enableStaged(turns))) return false
+
+    if (this._mcSettings && SETTINGS.get_boolean('show-media-player')) {
+      if (!(await turns.next())) return false
+      this._enableMediaController()
+    }
+
+    return turns.next()
+  }
+
   disable() {
     this._enabled = false
+    // before anything is torn down: no staged step may run after this
+    this._turns?.cancel()
+    this._turns = null
     SETTINGS?.disconnectObject(this)
     if (ubuntuDockDelayId) {
       GLib.Source.remove(ubuntuDockDelayId)

@@ -106,6 +106,71 @@ export const PanelManager = class {
   }
 
   enable(reset) {
+    this._beginEnable().forEach((entry) => this._addPanel(entry))
+    this._panelsCreated(this._getMonitorLayoutSignature())
+
+    if (reset) return
+
+    this._enableGlobals()
+  }
+
+  /**
+   * enable() spread over main loop turns, for the suite's unlock build. Done
+   * in one go it held the main loop for ~100 ms on the headless testbed (the
+   * first panel alone ~70 ms), and the panels' geometry resets ran as one
+   * batch of idles right after. Here each panel, the global hooks, and each
+   * panel's geometry reset get a turn of their own in the suite's shared
+   * queue, in the same order as enable().
+   * @param {Turns} turns the caller's turns, cancelled by its disable()
+   * @returns {Promise<boolean>} false when cancelled before the end
+   */
+  async enableStaged(turns) {
+    if (!(await turns.next())) return false
+
+    const plan = this._beginEnable()
+    // the layout the plan was made for, see _onMonitorsChanged
+    const signature = this._getMonitorLayoutSignature()
+
+    // The app icons connect to it as they are created. enable() creates it
+    // with the globals, which the taskbar's deferred redisplay never ran
+    // before; here frames are drawn between the panels and the globals.
+    this.notificationsMonitor = new NotificationsMonitor()
+
+    // Panel.enable() leaves its geometry reset to the turns below
+    this._stagedResets = true
+    for (const [i, entry] of plan.entries()) {
+      if (i > 0 && !(await turns.next())) return false
+      // Panel.vfunc_allocate() only allocates the elements grouped by
+      // updateElementPositions(), which enable() runs before the first frame
+      // (_panelsCreated). Frames come between these turns: without it a new
+      // panel left all its boxes unallocated ("needs an allocation").
+      this._addPanel(entry).updateElementPositions()
+    }
+    this._stagedResets = false
+
+    if (!(await turns.next())) return false
+    this._panelsCreated(signature)
+    this._enableGlobals()
+
+    // The monitors-changed handlers were only connected just now: a change
+    // while the panels were built a turn apart has to be picked up here.
+    if (
+      this._getMonitorLayoutSignature() !== signature ||
+      this.allPanels.some((p) => !Main.layoutManager.monitors.includes(p.monitor))
+    )
+      this._onMonitorsChanged()
+
+    for (const panel of [...this.allPanels]) {
+      if (!(await turns.next())) return false
+      // a reset meanwhile rebuilt the panels; the new ones reset themselves
+      if (this.allPanels.includes(panel)) panel._resetGeometry()
+    }
+
+    return true
+  }
+
+  // the panels to create, in order; sets up what each _addPanel() needs
+  _beginEnable() {
     let dtpPrimaryIndex = PanelSettings.getPrimaryIndex(
       SETTINGS.get_string('primary-monitor'),
     )
@@ -129,26 +194,44 @@ export const PanelManager = class {
             actor,
           )
 
-    if (this.dtpPrimaryMonitor) {
-      this.primaryPanel = this._createPanel(
-        this.dtpPrimaryMonitor,
-        SETTINGS.get_boolean('stockgs-keep-top-panel'),
-      )
-      this.allPanels.push(this.primaryPanel)
-      this.overview.enable(this.primaryPanel)
+    const plan = []
 
-      this.setFocusedMonitor(this.dtpPrimaryMonitor)
-    }
+    if (this.dtpPrimaryMonitor)
+      plan.push({
+        monitor: this.dtpPrimaryMonitor,
+        isStandalone: SETTINGS.get_boolean('stockgs-keep-top-panel'),
+        primary: true,
+      })
 
     if (SETTINGS.get_boolean('multi-monitors')) {
       Main.layoutManager.monitors
         .filter((m) => m != this.dtpPrimaryMonitor)
         .forEach((m) => {
           if (PanelSettings.isPanelVisible(SETTINGS, m.index))
-            this.allPanels.push(this._createPanel(m, true))
+            plan.push({ monitor: m, isStandalone: true, primary: false })
         })
     }
 
+    return plan
+  }
+
+  _addPanel({ monitor, isStandalone, primary }) {
+    const panel = this._createPanel(monitor, isStandalone)
+
+    this.allPanels.push(panel)
+
+    if (primary) {
+      this.primaryPanel = panel
+      this.overview.enable(panel)
+
+      this.setFocusedMonitor(monitor)
+    }
+
+    return panel
+  }
+
+  // signature: the monitor layout these panels were built for
+  _panelsCreated(signature) {
     global.dashToPanel.panels = this.allPanels
     global.dashToPanel.emit('panels-created')
 
@@ -157,12 +240,16 @@ export const PanelManager = class {
 
     this._updatePanelElementPositions()
 
-    // the monitor layout these panels were built for, see _onMonitorsChanged
-    this._layoutSignature = this._getMonitorLayoutSignature()
+    // see _onMonitorsChanged
+    this._layoutSignature = signature
+  }
 
-    if (reset) return
+  // everything enable() hooks into the shell once, kept across a reset
+  _enableGlobals() {
+    this._globalsEnabled = true
 
-    this.notificationsMonitor = new NotificationsMonitor()
+    // enableStaged() created it before the panels
+    this.notificationsMonitor ??= new NotificationsMonitor()
 
     this._desktopIconsUsableArea =
       new DesktopIconsIntegration.DesktopIconsUsableAreaClass()
@@ -382,6 +469,14 @@ export const PanelManager = class {
       GLib.source_remove(this._resetTimeoutId)
       this._resetTimeoutId = 0
     }
+    this._stagedResets = false
+
+    // enableStaged() cancelled before its first turn: nothing was set up
+    if (!this.allPanels) {
+      this._disabled = true
+      return
+    }
+
     this.primaryPanel && this.overview.disable()
     this.proximityManager.destroy()
 
@@ -445,6 +540,17 @@ export const PanelManager = class {
     }
 
     if (reset) return
+
+    // enableStaged() cancelled before _enableGlobals(): only _beginEnable()'s
+    // override and the notifications monitor are in place
+    if (!this._globalsEnabled) {
+      delete Main.layoutManager.findIndexForActor
+      this.notificationsMonitor?.destroy()
+      this.notificationsMonitor = null
+      this._disabled = true
+      return
+    }
+    this._globalsEnabled = false
 
     // Torn down only on real disable: reset() re-runs enable(true) which
     // returns early before recreating _desktopIconsUsableArea/_marginsTimerId.

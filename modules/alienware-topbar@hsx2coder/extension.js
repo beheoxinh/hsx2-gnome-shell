@@ -14,7 +14,7 @@
  */
 
 import Clutter from 'gi://Clutter';
-import GLib from 'gi://GLib';
+import Gio from 'gi://Gio';
 
 import * as Config from 'resource:///org/gnome/shell/misc/config.js';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
@@ -22,12 +22,14 @@ import {Extension} from 'resource:///org/gnome/shell/extensions/extension.js';
 
 import {DateMenuVisibility} from '../../lib/dateMenuVisibility.js';
 import {isHeadlessSession} from '../../lib/headless.js';
+import {Turns} from '../../lib/turns.js';
 import {PanelHost} from './subsystems/panel/host.js';
 import {PanelExtension} from './subsystems/panel/extension.js';
 import {TopbarCloneSubsystem} from './subsystems/topbar-clone/main.js';
 import ClipboardIndicatorExtension from './subsystems/widgets/clipboard/extension.js';
 import CommandMenuExtension from './subsystems/widgets/command-menu/extension.js';
 import SystemMonitorExtension from './subsystems/system-monitor/extension.js';
+import {prefetch_sensors} from './subsystems/system-monitor/common.js';
 import AppIndicatorExtension from './subsystems/appindicator/extension.js';
 import CapsNumTouchpadExtension from './subsystems/capsnum-touchpad/extension.js';
 
@@ -47,6 +49,7 @@ export default class TopbarExtension extends Extension {
     #commandMenu = null;
     #systemMonitor = null;
     #systemMonitorWait = null;
+    #systemMonitorReady = null;
     #appIndicator = null;
     #capsNumTouchpad = null;
     #hostUnwatch = null;
@@ -77,6 +80,8 @@ export default class TopbarExtension extends Extension {
         this.#settingsIds.push(settings.connect('changed::enable-indicators', () => this.#rebuildWidgets()));
 
         this.#rebuildWidgets();
+        // the suite's unlock build waits for the deferred System Monitor too
+        return this.#systemMonitorReady ?? undefined;
     }
 
     disable() {
@@ -128,6 +133,7 @@ export default class TopbarExtension extends Extension {
             if (!this.#systemMonitor)
                 DateMenuVisibility.setOccupied(false);
         }
+        this.#systemMonitorReady = null;
         try {
             this.#systemMonitor?.disable();
         } catch (e) {
@@ -198,10 +204,7 @@ export default class TopbarExtension extends Extension {
                     logError(e, '[alienware-topbar] systemMonitor enable failed');
                 }
             };
-            if (Main.layoutManager._startingUp)
-                this.#systemMonitorWait = this.#afterStartup(build);
-            else
-                build();
+            this.#systemMonitorWait = this.#deferSystemMonitor(build);
         }
 
         if (settings.get_boolean('enable-indicators')) {
@@ -230,39 +233,72 @@ export default class TopbarExtension extends Extension {
     }
 
     /**
-     * At login, build System Monitor only once the session is up. Its enable()
-     * makes a dozen charts and reads /proc and sysfs (~200 ms in the login log),
-     * and modules are enabled right as the shell starts its opening animation.
+     * Build System Monitor in a main loop turn of its own. Its enable() makes
+     * a dozen charts and reads /proc and sysfs: ~200 ms in the login log,
+     * 40-65 ms per unlock on the testbed, the largest single piece of the
+     * topbar. At login it waits for the session to be up as well, since the
+     * modules are enabled right as the shell starts its opening animation;
+     * on unlock it runs as its own step of the suite's staged build
+     * (#systemMonitorReady keeps the lock dialog up until it is done).
      * The clock's place is held meanwhile, so the clock does not show and then
-     * get swapped out; the applet fades in when it is built.
+     * get swapped out.
+     *
+     * The first build of the session also scans the hwmon chips (~145 ms of
+     * the login cost on the testbed); that scan runs on GIO's threads while
+     * the shell starts up, and the build waits for it. Later builds find it
+     * cached and do not wait.
      * @param {Function} build builds and enables the applet
      * @returns {Function} cancels the wait
      */
-    #afterStartup(build) {
+    #deferSystemMonitor(build) {
         DateMenuVisibility.setOccupied(true);
-        let idleId = 0;
-        const startupId = Main.layoutManager.connect('startup-complete', () => {
-            Main.layoutManager.disconnect(startupId);
-            // let the first frames after the animation through first
-            idleId = GLib.idle_add(GLib.PRIORITY_LOW, () => {
-                idleId = 0;
+        const atLogin = Main.layoutManager._startingUp;
+        let startupId = 0;
+        let cancelled = false;
+        let resolve;
+        this.#systemMonitorReady = new Promise(r => (resolve = r));
+        const scan = new Gio.Cancellable();
+        const scanned = prefetch_sensors(['temp', 'fan'], scan);
+        // a turn of its own in the suite's shared queue, between the other
+        // modules' staged steps
+        const turns = new Turns();
+
+        const run = async () => {
+            await scanned; // never rejects
+            if (cancelled)
+                return;
+            turns.run(() => {
                 this.#systemMonitorWait = null;
                 build();
                 if (!this.#systemMonitor)   // construction failed: hand the clock back
                     DateMenuVisibility.setOccupied(false);
                 const tray = this.#systemMonitor?.__sm?.tray;
-                if (tray) {
+                // on unlock the lock dialog still covers the bar
+                if (tray && atLogin) {
                     tray.opacity = 0;
                     tray.ease({opacity: 255, duration: 250, mode: Clutter.AnimationMode.EASE_OUT_QUAD});
                 }
-                return GLib.SOURCE_REMOVE;
+                resolve();
             });
-        });
-        return () => {
-            if (idleId)
-                GLib.source_remove(idleId);
-            else
+        };
+
+        if (atLogin) {
+            startupId = Main.layoutManager.connect('startup-complete', () => {
                 Main.layoutManager.disconnect(startupId);
+                startupId = 0;
+                run();
+            });
+        } else {
+            run();
+        }
+        return () => {
+            cancelled = true;
+            scan.cancel();
+            turns.cancel();
+            if (startupId)
+                Main.layoutManager.disconnect(startupId);
+            startupId = 0;
+            resolve(); // never leave the unlock build waiting on a cancelled build
         };
     }
 }

@@ -25,6 +25,7 @@ import {
     LockChromeFade, beginSuiteBuild, endSuiteBuild, installShieldFx,
     isLockAnimating, isUnlocking, setSuiteActive, uninstallShieldFx,
 } from './lib/shieldFx.js';
+import {Turns} from './lib/turns.js';
 
 const CLASS_REGISTRY = {
     'alienware-topbar@hsx2coder': TopbarExtension,
@@ -140,6 +141,7 @@ export default class AlienwareSuiteExtension extends Extension {
         this._loaded = new Map();
         this._signalIds = [];
         this._deferredEnableId = 0;
+        this._turns = null;         // steps of a staged unlock build
         this._sessionWaitShieldId = 0;
         this._sessionWaitModeId = 0;
         this._sessionWaitPollId = 0;
@@ -162,17 +164,10 @@ export default class AlienwareSuiteExtension extends Extension {
         const fade = this._lockFade;
         this._lockFade = null;
 
-        if (!fade) {
-            // On unlock this runs while the lock dialog still covers the
-            // screen; with the chrome unmapped each load restyles only that.
-            withChromeUnmapped(() => {
-                try {
-                    this._loadStylesheets();
-                } catch (e) {
-                    logError(e, '[alienware-suite] stylesheets skipped');
-                }
-            });
-        }
+        // An unlock loads them as the first step of the staged build instead:
+        // this enable() runs inside popMode, on top of the shell's own work.
+        if (!fade && !isUnlocking())
+            this._loadStylesheetsUnmapped();
         this._suiteSettings = this.getSettings();
 
         // before any module reads its schema, so a returning user keeps the
@@ -328,30 +323,20 @@ export default class AlienwareSuiteExtension extends Extension {
         // the lock fade switches off everything added on top of it
         if (this._loaded.size === 0)
             this._keyBaseline = {...Main.wm?._allowedKeybindings};
-        const pending = [];
-        withBatchedUiClasses(() => {
-            for (const def of MODULES) {
-                if (!validKeys.has(def.enableKey))
-                    continue;
+        // checked when the module's turn comes, so a toggle flipped during a
+        // staged build is honoured
+        const wanted = def => validKeys.has(def.enableKey) &&
+            !this._loaded.has(def.uuid) &&
+            !!this._suiteSettings?.get_boolean(def.enableKey);
 
-                if (this._loaded.has(def.uuid))
-                    continue;
-
-                if (this._suiteSettings.get_boolean(def.enableKey)) {
-                    const result = this._enableModule(def);
-                    if (result)
-                        pending.push(result);
-                }
-            }
-        });
-        // dash-to-panel finishes its enable() asynchronously
         if (this._building) {
-            // a disable()+enable() before these settle starts a new build;
-            // only this build's promises may end it
-            const token = this._buildToken;
-            Promise.allSettled(pending).then(() => {
-                if (this._buildToken === token)
-                    this._endBuild();
+            this._buildStaged(wanted);
+        } else {
+            withBatchedUiClasses(() => {
+                for (const def of MODULES) {
+                    if (wanted(def))
+                        this._enableModule(def);
+                }
             });
         }
 
@@ -370,12 +355,70 @@ export default class AlienwareSuiteExtension extends Extension {
         }
     }
 
+    /**
+     * The unlock rebuild, one step per main loop turn: the stylesheets, then
+     * one module per step. Done in one go it held the main loop for 700-800 ms
+     * on the headless testbed (230 ms in the longest single stretch), and
+     * every frame and pointer update waited behind it while the lock dialog
+     * sat frozen. Between steps the shell draws the frames that are due and
+     * handles input; the dialog stays up until the last step has settled
+     * (endSuiteBuild, then the settle probe in lib/shieldFx.js).
+     *
+     * The steps go through the suite's shared turn queue (lib/turns.js),
+     * with the staged work of the modules (dash-to-panel's panels and
+     * geometry resets, System Monitor's build): one job per main loop
+     * iteration. Separate PRIORITY_LOW idles ran in one batch with no frame
+     * between them. Steps one or two priorities lower were measured too: they
+     * were pushed back onto dash-to-panel's own bursts, and both the stalls
+     * and the build time got worse.
+     */
+    _buildStaged(wanted) {
+        // a disable()+enable() before this build ends starts a new build;
+        // only this build's steps and promises may continue or end it
+        const token = this._buildToken;
+        const pending = [];
+        const queue = MODULES.map(def => () => {
+            if (!wanted(def))
+                return;
+            withBatchedUiClasses(() => {
+                const result = this._enableModule(def);
+                if (result)
+                    pending.push(result); // dash-to-panel's and the topbar's async tail
+            });
+        });
+        if (!this._loadedStylesheets)
+            queue.unshift(() => this._loadStylesheetsUnmapped());
+
+        const turns = this._turns = new Turns();
+        const step = () => {
+            if (this._buildToken !== token)
+                return;
+            try {
+                queue.shift()();
+            } catch (e) {
+                logError(e, '[alienware-suite] unlock build step');
+            }
+            if (queue.length > 0) {
+                turns.run(step);
+            } else {
+                Promise.allSettled(pending).then(() => {
+                    if (this._buildToken === token)
+                        this._endBuild();
+                });
+            }
+        };
+        // already inside the idle that follows the settled session
+        step();
+    }
+
     disable() {
         this._stopWaitingForSession();
         if (this._deferredEnableId) {
             GLib.source_remove(this._deferredEnableId);
             this._deferredEnableId = 0;
         }
+        this._turns?.cancel();
+        this._turns = null;
         this._endBuild();
         this._togglesWatched = false;
         this._validEnableKeys = null;
@@ -434,6 +477,20 @@ export default class AlienwareSuiteExtension extends Extension {
             }
             this._loadedStylesheets = null;
         }
+    }
+
+    /**
+     * On unlock this runs while the lock dialog still covers the screen; with
+     * the chrome unmapped each load restyles only that.
+     */
+    _loadStylesheetsUnmapped() {
+        withChromeUnmapped(() => {
+            try {
+                this._loadStylesheets();
+            } catch (e) {
+                logError(e, '[alienware-suite] stylesheets skipped');
+            }
+        });
     }
 
     /**

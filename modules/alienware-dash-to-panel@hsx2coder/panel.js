@@ -446,7 +446,9 @@ export const Panel = GObject.registerClass(
       // This saves significant CPU when repainting the screen.
       this.set_offscreen_redirect(Clutter.OffscreenRedirect.ALWAYS)
 
-      if (!Main.layoutManager._startingUp)
+      // a staged build (PanelManager.enableStaged) gives each panel's reset a
+      // main loop turn of its own instead
+      if (!Main.layoutManager._startingUp && !this.panelManager._stagedResets)
         this._waitResetGeomId = GLib.idle_add(GLib.PRIORITY_LOW, () => {
           this._waitResetGeomId = 0
           this._resetGeometry()
