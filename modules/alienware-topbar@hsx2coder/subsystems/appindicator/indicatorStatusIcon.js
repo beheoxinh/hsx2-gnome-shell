@@ -44,7 +44,10 @@ export function addIconToPanel(statusIcon) {
 
     // through the host API, not the raw statusArea dict: dash-to-panel may
     // have rerouted addToStatusArea, and only the host knows what it added
-    if (PanelHost.hasStatusItem(indicatorId)) {
+    // A stale icon under the same id (the app re-registered) goes away; the
+    // icon itself must not, or it would be re-added already disposed.
+    if (PanelHost.hasStatusItem(indicatorId) &&
+        PanelHost.getStatusItem(indicatorId) !== statusIcon) {
         try {
             PanelHost.removeStatusItem(indicatorId);
         } catch (_) {}
@@ -53,8 +56,12 @@ export function addIconToPanel(statusIcon) {
     PanelHost.addStatusItem(indicatorId, statusIcon, 1,
         settings.get_string('tray-pos'));
 
-    Util.connectSmart(settings, 'changed::tray-pos', statusIcon, () =>
-        addIconToPanel(statusIcon));
+    // Once per icon: a moved tray only needs its actor reparented.
+    if (!statusIcon._trayPosConnected) {
+        statusIcon._trayPosConnected = true;
+        Util.connectSmart(settings, 'changed::tray-pos', statusIcon, () =>
+            PanelHost.moveStatusItem(indicatorId, settings.get_string('tray-pos'), 1));
+    }
 }
 
 export function getTrayIcons() {

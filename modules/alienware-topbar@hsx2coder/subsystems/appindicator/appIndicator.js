@@ -457,12 +457,24 @@ export class AppIndicator extends Signals.EventEmitter {
             this._checkIfReady();
             await this._checkNeededProperties();
         } catch (e) {
-            if (!e?.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.CANCELLED)) {
-                logError(e, `While initalizing proxy for ${this._uniqueId}`);
-                this.destroy();
+            // Cancelled means we are being destroyed: the proxy is gone, so
+            // the introspection below would only throw on a null proxy.
+            if (e?.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.CANCELLED))
                 return;
-            }
+            // An app that quits right after registering is routine, not an
+            // error worth a stack trace in the journal.
+            if (e?.matches?.(Gio.DBusError, Gio.DBusError.NAME_HAS_NO_OWNER) ||
+                e?.matches?.(Gio.DBusError, Gio.DBusError.SERVICE_UNKNOWN) ||
+                e?.matches?.(Gio.DBusError, Gio.DBusError.UNKNOWN_OBJECT))
+                Util.Logger.debug(`${this._uniqueId} vanished during init: ${e.message}`);
+            else
+                logError(e, `While initalizing proxy for ${this._uniqueId}`);
+            this.destroy();
+            return;
         }
+
+        if (cancellable.is_cancelled() || !this._proxy)
+            return;
 
         // We try to lookup the activate method to see if the app supports it
         try {

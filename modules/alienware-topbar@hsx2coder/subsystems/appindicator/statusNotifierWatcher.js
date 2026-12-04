@@ -94,6 +94,10 @@ export class StatusNotifierWatcher {
             return;
         }
 
+        // A registration can arrive while the watcher is being destroyed.
+        if (!this._items)
+            return;
+
         Util.Logger.debug(`Registering StatusNotifierItem ${id}`);
 
         try {
@@ -233,7 +237,13 @@ export class StatusNotifierWatcher {
                 busName = await DBusUtils.getUniqueBusName(invocation.get_connection(),
                     service, this._cancellable);
             } catch (e) {
-                logError(e);
+                // The app quit (or restarted) between RegisterStatusNotifierItem
+                // and our GetNameOwner: expected, the caller gets the error.
+                if (e.matches?.(Gio.DBusError, Gio.DBusError.NAME_HAS_NO_OWNER) ||
+                    e.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.CANCELLED))
+                    Util.Logger.debug(`Registering ${service}: ${e.message}`);
+                else
+                    logError(e);
             }
             objPath = DEFAULT_ITEM_OBJECT_PATH;
         }
@@ -312,7 +322,14 @@ export class StatusNotifierWatcher {
             Util.Logger.warn(`Failed to emit uinregistered signal: ${e}`);
         }
 
+        // unown_name() sends ReleaseName synchronously when the name is held,
+        // so it must run before unexport(): the other way round the bus kept
+        // routing the well-known name to an object that was already gone.
+        // (A second, manual ReleaseName made GIO warn "Unexpected reply 2".)
         Gio.DBus.session.unown_name(this._ownName);
+        // The name is ours no more; without this a quick re-enable waited
+        // for the watchdog's 'vanished' before recreating the watcher.
+        this._watchDog.nameAcquired = false;
 
         try {
             this._dbusImpl.unexport();

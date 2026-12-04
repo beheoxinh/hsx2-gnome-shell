@@ -248,20 +248,31 @@ export const WindowSwitcherPopup = {
 
         // new window has been created but maybe not yet realized
         const winActor = win.get_compositor_private();
-        if (!winActor.realized) {
-            if (this._realize?.id)
-                this._realize.winActor.disconnect(this._realize.id);
-
+        this._dropRealizeWatch();
+        if (winActor && !winActor.realized) {
+            // connectObject drops the handler by itself if the actor is
+            // destroyed before it realizes (a splash or a window closed at
+            // once); a plain disconnect later hit a disposed actor.
             this._realize = { winActor };
-
-            this._realize.id = winActor.connect('realize', () => {
-                this._updateSwitcher();
-                this._realize.winActor.disconnect(this._realize.id);
-                this._realize = null;
-            });
+            winActor.connectObject('realize', () => {
+                this._dropRealizeWatch();
+                if (!this._destroyed)
+                    this._delayedUpdate(100);
+            }, this._realize);
         } else {
-            this._updateSwitcher();
+            // apps often open several windows at once: one rebuild for the
+            // burst instead of one per window
+            this._delayedUpdate(100);
         }
+    },
+
+    _dropRealizeWatch() {
+        if (!this._realize)
+            return;
+        try {
+            this._realize.winActor.disconnectObject(this._realize);
+        } catch (_) {}
+        this._realize = null;
     },
 
     show(backward, binding, mask) {
@@ -783,7 +794,7 @@ export const WindowSwitcherPopup = {
         this._popModal();
 
         // Remove connections
-        this._realize?.winActor.disconnect(this._realize.id);
+        this._dropRealizeWatch();
         if (this._newWindowConId)
             global.display.disconnect(this._newWindowConId);
 

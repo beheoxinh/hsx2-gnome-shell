@@ -40,6 +40,19 @@ const APPLY_DELAY_MS = 800;
 const NETWORK_DELAY_S = 5;
 const RUNNING = new Set(['active', 'activating', 'reloading']);
 
+// What a controller stopped by the screen lock hands to the one start()ed
+// after unlock. Only filled while locked; any other stop() clears it.
+const lockCarry = {lastApplied: null, networkChanged: false, monitor: null, monitorId: 0};
+
+function dropLockCarry() {
+    if (lockCarry.monitorId)
+        lockCarry.monitor?.disconnect(lockCarry.monitorId);
+    lockCarry.monitor = null;
+    lockCarry.monitorId = 0;
+    lockCarry.lastApplied = null;
+    lockCarry.networkChanged = false;
+}
+
 const ProxyIndicator = GObject.registerClass(
 class AlienwareProxyIndicator extends SystemIndicator {
     constructor() {
@@ -115,6 +128,9 @@ export class ProxyController {
     #monitor = null;
     #lastApplied = null;    // JSON of the payload the running service got from us
     #alive = false;
+    #restarting = false;    // systemd is restarting a crashed sing-box
+    #restartNotified = false;
+    #resumeUnchanged = false;
 
     /** @param {Gio.Settings} settings gnome-customizer-manager settings */
     constructor(settings) {
@@ -123,6 +139,13 @@ export class ProxyController {
 
     start() {
         this.#alive = true;
+        // Coming back from a screen lock: the controller is rebuilt, but if
+        // the network did not change while locked the service already runs
+        // what we last applied, and the re-apply (pkcheck + pkexec + helper
+        // after 5 s) on every unlock is wasted.
+        this.#lastApplied = lockCarry.lastApplied;
+        this.#resumeUnchanged = lockCarry.lastApplied !== null && !lockCarry.networkChanged;
+        dropLockCarry();
         this.#settings.connectObject(
             'changed::quick-settings-proxy', () => this.#onFeatureChanged(),
             'changed::proxy-show-indicator', () => this.#updateUi(),
@@ -136,6 +159,17 @@ export class ProxyController {
 
     stop() {
         this.#alive = false;
+        dropLockCarry();
+        if (Main.sessionMode.isLocked && RUNNING.has(this.#state) && this.#lastApplied &&
+            !this.#restarting) {
+            // one cheap signal while locked, so start() knows whether the
+            // network moved and a re-apply is really needed
+            lockCarry.lastApplied = this.#lastApplied;
+            lockCarry.monitor = Gio.NetworkMonitor.get_default();
+            lockCarry.monitorId = lockCarry.monitor.connect('network-changed', () => {
+                lockCarry.networkChanged = true;
+            });
+        }
         this.#settings.disconnectObject(this);
         this.#monitor?.disconnectObject(this);
         this.#monitor = null;
@@ -234,20 +268,34 @@ export class ProxyController {
 
     #readUnit(initial = false) {
         const state = this.#unit?.get_cached_property('ActiveState')?.unpack() ?? 'inactive';
-        if (state === this.#state && !initial)
+        // 'activating' covers both a first start and systemd waiting to
+        // restart a sing-box that crashed (SubState auto-restart)
+        const sub = this.#unit?.get_cached_property('SubState')?.unpack() ?? '';
+        const restarting = state === 'activating' && sub === 'auto-restart';
+        if (state === this.#state && restarting === this.#restarting && !initial)
             return;
         const was = this.#state;
+        const wasRestarting = this.#restarting;
         this.#state = state;
+        this.#restarting = restarting;
         if (!RUNNING.has(state))
             this.#lastApplied = null;
         // already running when the shell starts (boot, login, unlock): the
-        // config may have been written on another network
-        if (initial && RUNNING.has(state))
+        // config may have been written on another network. Skipped after an
+        // unlock when nothing changed while the screen was locked.
+        if (initial && RUNNING.has(state) && !this.#resumeUnchanged)
             this.#scheduleRefresh();
         if (state === 'failed' && was !== 'failed' && !initial && this.#busy !== 'stop') {
             Main.notifyError('Proxy stopped',
                 'sing-box exited with an error. Details: journalctl -u alienware-proxy');
+        } else if (restarting && !wasRestarting && !initial && !this.#restartNotified) {
+            // once per crash loop: each retry flips SubState back and forth
+            this.#restartNotified = true;
+            Main.notifyError('Proxy reconnecting',
+                'sing-box exited with an error and is being restarted. Details: journalctl -u alienware-proxy');
         }
+        if (state === 'active' || !RUNNING.has(state))
+            this.#restartNotified = false;
         this.#updateUi();
     }
 
@@ -270,6 +318,8 @@ export class ProxyController {
             subtitle = 'Turning off…';
         else if (this.#busy === 'apply')
             subtitle = 'Applying…';
+        else if (this.#restarting)
+            subtitle = 'Error · retrying…';
         else if (this.#state === 'activating')
             subtitle = 'Connecting…';
         else if (this.#state === 'failed')
@@ -357,6 +407,10 @@ export class ProxyController {
         if (!active)
             return null;
         const password = active.username ? await lookupPassword(active.id) : '';
+        // an unreadable keyring is not "no password": sending '' would log
+        // the running proxy out and cut the network
+        if (password === null)
+            throw new Error('Cannot read the proxy password from the keyring');
         return buildPayload(this.#settings, active, password);
     }
 
@@ -372,22 +426,49 @@ export class ProxyController {
             return;
         }
 
-        let payload = null;
-        if (command !== 'stop') {
-            payload = await this.#payload();
-            if (!payload && quiet)
-                return;
-            if (!payload) {
-                Main.notify('Proxy', 'Add a proxy server first.');
-                this.openPrefs('proxy');
-                return;
-            }
-            if (command === 'apply' && !quiet && JSON.stringify(payload) === this.#lastApplied)
-                return;
-        }
-
+        // Claimed before the first await: the keyring lookup below yields to
+        // the main loop, and a second click or a settings change arriving
+        // then saw #busy unset and started a second helper run.
         this.#busy = quiet ? 'refresh' : command;
-        this.#updateUi();
+        let payload = null;
+        try {
+            if (command !== 'stop') {
+                try {
+                    payload = await this.#payload();
+                } catch (e) {
+                    if (this.#alive && !quiet)
+                        Main.notifyError('Proxy', e.message);
+                    logError(e, `[proxy] ${command}`);
+                    return;
+                }
+                if (!payload && quiet)
+                    return;
+                if (!payload) {
+                    Main.notify('Proxy', 'Add a proxy server first.');
+                    this.openPrefs('proxy');
+                    return;
+                }
+                if (command === 'apply' && !quiet && JSON.stringify(payload) === this.#lastApplied)
+                    return;
+            }
+            if (!this.#alive)
+                return;
+            this.#updateUi();
+            await this.#runHelper(command, payload);
+        } finally {
+            this.#busy = null;
+            if (this.#alive) {
+                this.#updateUi();
+                if (this.#applyPending) {
+                    this.#applyPending = false;
+                    if (RUNNING.has(this.#state))
+                        this.#run('apply').catch(() => {});
+                }
+            }
+        }
+    }
+
+    async #runHelper(command, payload) {
         try {
             if (command === 'start') {
                 this.#busy = 'check';
@@ -407,6 +488,7 @@ export class ProxyController {
             await runHelper(command, payload);
             this.#lastApplied = payload ? JSON.stringify(payload) : null;
         } catch (e) {
+            const quiet = this.#busy === 'refresh';
             if (!e.cancelled && this.#alive && !quiet) {
                 const what = {start: 'Cannot turn the proxy on', stop: 'Cannot turn the proxy off',
                     apply: 'Cannot apply proxy settings'}[command];
@@ -414,16 +496,6 @@ export class ProxyController {
             }
             if (!e.cancelled)
                 logError(e, `[proxy] helper ${command}`);
-        } finally {
-            this.#busy = null;
-            if (this.#alive) {
-                this.#updateUi();
-                if (this.#applyPending) {
-                    this.#applyPending = false;
-                    if (RUNNING.has(this.#state))
-                        this.#run('apply').catch(() => {});
-                }
-            }
         }
     }
 }

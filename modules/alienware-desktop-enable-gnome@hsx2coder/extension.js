@@ -48,6 +48,88 @@ let _oldProcessesKilled = false;
 const RESPAWN_HEALTHY_US = 30 * 1000000;
 const RESPAWN_MAX_DELAY_MS = 60 * 1000;
 
+/* A lock runs disable() and then enable() on this module with the desktop
+ * still on screen. Stopping the helper there meant a new gjs+Gtk process and
+ * a full redraw on every unlock, so a locked disable() parks the running
+ * helper and its D-Bus control endpoint here, and the next enable() adopts
+ * them. This must live at module scope: the suite drops the instance that
+ * parked them on unlock. At most one parked set exists. If the screen unlocks
+ * and no enable() takes it, it is released after a grace period, so the helper
+ * cannot outlive the module. */
+let _lockHandoff = null;
+const LOCK_HANDOFF_GRACE_S = 15;
+
+function _isScreenLocked() {
+    return Main.sessionMode?.isLocked === true;
+}
+
+/* SIGTERM, then SIGKILL after 2 s. A helper stuck in a Gtk/IO call ignores
+ * SIGTERM; without the kill it lives on beside its replacement and both draw
+ * the desktop. The timer only holds the subprocess, so it is not tied to any
+ * instance: it must still fire across a lock/unlock. */
+function _terminateDesktopProcess(proc) {
+    proc.cancel_timer();
+    proc.cancellable?.cancel();
+    const subprocess = proc.subprocess;
+    if (!subprocess)
+        return;
+    subprocess.send_signal(15);
+    GLib.timeout_add_seconds(GLib.PRIORITY_LOW, 2, () => {
+        try {
+            if (subprocess.get_identifier())
+                subprocess.force_exit();
+        } catch (e) {}
+        return GLib.SOURCE_REMOVE;
+    });
+}
+
+function _releaseControlBus(bus) {
+    if (bus.connection && bus.groupId)
+        bus.connection.unexport_action_group(bus.groupId);
+    if (bus.nameId)
+        Gio.bus_unown_name(bus.nameId);
+}
+
+function _takeLockHandoff() {
+    const handoff = _lockHandoff;
+    _lockHandoff = null;
+    if (handoff) {
+        if (handoff.lockSignalId)
+            Main.screenShield?.disconnect(handoff.lockSignalId);
+        if (handoff.graceTimerId)
+            GLib.source_remove(handoff.graceTimerId);
+    }
+    return handoff;
+}
+
+function _destroyLockHandoff() {
+    const handoff = _takeLockHandoff();
+    if (!handoff)
+        return;
+    if (handoff.process)
+        _terminateDesktopProcess(handoff.process);
+    if (handoff.bus)
+        _releaseControlBus(handoff.bus);
+}
+
+function _parkForLock(process, bus) {
+    _destroyLockHandoff();
+    const handoff = {process, bus, lockSignalId: 0, graceTimerId: 0};
+    _lockHandoff = handoff;
+    if (!Main.screenShield)
+        return;
+    handoff.lockSignalId = Main.screenShield.connect('locked-changed', () => {
+        if (Main.screenShield.locked || handoff.graceTimerId)
+            return;
+        handoff.graceTimerId = GLib.timeout_add_seconds(GLib.PRIORITY_LOW, LOCK_HANDOFF_GRACE_S, () => {
+            handoff.graceTimerId = 0;
+            if (_lockHandoff === handoff)
+                _destroyLockHandoff();
+            return GLib.SOURCE_REMOVE;
+        });
+    });
+}
+
 export default class DING extends Extension {
     constructor(metadata) {
         super(metadata);
@@ -118,56 +200,32 @@ export default class DING extends Extension {
     disable() {
         this.DesktopIconsUsableArea = null;
         this.data.isEnabled = false;
-        this.killCurrentProcess();
+        const proc = this._detachDesktopProcess();
+        const bus = this._detachControlBus();
+        // Locked: the helper and its D-Bus name outlive this instance and are
+        // adopted by the next enable(). Unlocked: a real disable, nothing survives.
+        if (bus?.connection && _isScreenLocked()) {
+            _parkForLock(proc, bus);
+        } else {
+            if (proc)
+                _terminateDesktopProcess(proc);
+            if (bus)
+                _releaseControlBus(bus);
+            _destroyLockHandoff();
+        }
         this.data.GnomeShellOverride.disable();
         this.data.x11Manager.disable();
         this.data.visibleArea.disable();
         this.data.appsMenuEntry?.disable();
 
-        if (this.data.doCopyId) {
-            this.data.doCopy.disconnect(this.data.doCopyId);
-            this.data.doCopyId = 0;
-            this.data.doCopy = undefined;
-        }
-
         if (this.data.switchWorkspaceId) {
             global.window_manager.disconnect(this.data.switchWorkspaceId);
             this.data.switchWorkspaceId = 0;
-        }
-        if (this.data.doCutId) {
-            this.data.doCut.disconnect(this.data.doCutId);
-            this.data.doCutId = 0;
-            this.data.doCut = undefined;
-        }
-
-        if (this.data.disableTimerId) {
-            this.data.disableTimer.disconnect(this.data.disableTimerId);
-            this.data.disableTimerId = 0;
-            this.data.disableTimer = undefined;
         }
         if (this._geomIdleId) {
             GLib.source_remove(this._geomIdleId);
             this._geomIdleId = 0;
         }
-
-        this.data.desktopGeometry = undefined;
-
-        // disconnect signals only if connected
-        if (this.data.dbusConnectionGroupId) {
-            this.data.dbusConnection.unexport_action_group(this.data.dbusConnectionGroupId);
-            this.data.dbusConnectionGroupId = 0;
-            this.data.dbusConnection = undefined;
-        }
-
-        if (this.data.dbusConnectionId) {
-            Gio.bus_unown_name(this.data.dbusConnectionId);
-            this.data.dbusConnectionId = 0;
-        }
-        if (this.data.refreshGeometryId) {
-            this.data.refreshGeometry.disconnect(this.data.refreshGeometryId);
-            this.data.refreshGeometryId = 0;
-        }
-        this.data.actionGroup = undefined;
 
         if (this.data.scaleFactorId) {
             St.ThemeContext.get_for_stage(global.stage).disconnect(this.data.scaleFactorId);
@@ -338,59 +396,135 @@ export default class DING extends Extension {
         * passing the URIs as parameters, and delegate that to the DING Gnome Shell extension. This is easily done
         * with a GLib.SimpleAction.
         */
+        const handoff = _takeLockHandoff();
+        if (handoff?.bus) {
+            // Same D-Bus name and exported actions as before the lock; only the
+            // handlers belong to this instance now.
+            this.data.dbusConnectionId = handoff.bus.nameId;
+            this._attachControlBus(handoff.bus);
+            // Monitors and the usable area may have changed while locked.
+            this.updateDesktopGeometry();
+            if (handoff.process?.process_running) {
+                this._adoptDesktopProcess(handoff.process);
+            } else {
+                this.launchDesktop();
+            }
+            return;
+        }
+
         this.data.dbusConnectionId = Gio.bus_own_name(Gio.BusType.SESSION, 'com.rastersoft.dingextension', Gio.BusNameOwnerFlags.NONE, null, (connection, name) => {
-            this.data.dbusConnection = connection;
-
-            this.data.doCopy = new Gio.SimpleAction({
-                name: 'doCopy',
-                parameter_type: new GLib.VariantType('as'),
-            });
-            this.data.doCut = new Gio.SimpleAction({
-                name: 'doCut',
-                parameter_type: new GLib.VariantType('as'),
-            });
-            this.data.disableTimer = new Gio.SimpleAction({
-                name: 'disableTimer',
-            });
-            this.data.refreshGeometry = new Gio.SimpleAction({
-                name: 'refreshGeometry',
-            });
-            this.data.desktopGeometry = Gio.SimpleAction.new_stateful('desktopGeometry', new GLib.VariantType('av'), this.getDesktopGeometry());
-            this.data.desktopGeometry.set_enabled(true);
-            this.data.doCopyId = this.data.doCopy.connect('activate', (action, parameters) => this.manageCutCopy(action, parameters));
-            this.data.doCutId = this.data.doCut.connect('activate', (action, parameters) => this.manageCutCopy(action, parameters));
-            this.data.disableTimerId = this.data.disableTimer.connect('activate', () => {
-                if (this.data.currentProcess && this.data.currentProcess.subprocess) {
-                    this.data.currentProcess.cancel_timer();
-                }
-            });
-            this.data.refreshGeometryId = this.data.refreshGeometry.connect('activate', () => {
-                try {
-                    // Force refresh margins from usable area and update desktop geometry
-                    this.data.visibleArea._refreshMargins();
-                    this.updateDesktopGeometry();
-                    // Also trigger dash-to-panel sync if available
-                    const dtpModule = Main.extensionManager?.lookup?.('alienware-hsx2coder-gnome@hsx2coder.github.com')?.stateObj?._loaded?.get('alienware-dash-to-panel@hsx2coder');
-                    if (dtpModule?.panelManager?._setDesktopIconsMargins) {
-                        dtpModule.panelManager._setDesktopIconsMargins();
-                    }
-                } catch (e) {
-                    logError(e, 'DING refreshGeometry');
-                }
-            });
-            this.data.actionGroup = new Gio.SimpleActionGroup();
-            this.data.actionGroup.add_action(this.data.doCopy);
-            this.data.actionGroup.add_action(this.data.doCut);
-            this.data.actionGroup.add_action(this.data.disableTimer);
-            this.data.actionGroup.add_action(this.data.refreshGeometry);
-            this.data.actionGroup.add_action(this.data.desktopGeometry);
-
-            this.data.dbusConnectionGroupId = this.data.dbusConnection.export_action_group(
-                '/com/rastersoft/dingextension/control',
-                this.data.actionGroup
-            );
+            this._attachControlBus(this._createControlBus(connection));
             this.launchDesktop();
         }, null);
+    }
+
+    /* The D-Bus control endpoint: the actions the desktop helper activates
+     * (copy, cut, geometry refresh). Created once per name ownership and
+     * exported; handlers are attached per instance, see _attachControlBus. */
+    _createControlBus(connection) {
+        const doCopy = new Gio.SimpleAction({
+            name: 'doCopy',
+            parameter_type: new GLib.VariantType('as'),
+        });
+        const doCut = new Gio.SimpleAction({
+            name: 'doCut',
+            parameter_type: new GLib.VariantType('as'),
+        });
+        const disableTimer = new Gio.SimpleAction({
+            name: 'disableTimer',
+        });
+        const refreshGeometry = new Gio.SimpleAction({
+            name: 'refreshGeometry',
+        });
+        const desktopGeometry = Gio.SimpleAction.new_stateful('desktopGeometry', new GLib.VariantType('av'), this.getDesktopGeometry());
+        desktopGeometry.set_enabled(true);
+        const actionGroup = new Gio.SimpleActionGroup();
+        for (const action of [doCopy, doCut, disableTimer, refreshGeometry, desktopGeometry])
+            actionGroup.add_action(action);
+        const groupId = connection.export_action_group('/com/rastersoft/dingextension/control', actionGroup);
+        return {connection, groupId, actionGroup, doCopy, doCut, disableTimer, refreshGeometry, desktopGeometry};
+    }
+
+    /* Handlers hold `this` of the instance that attached them, so they are
+     * attached per instance and removed in _detachControlBus(); the actions
+     * themselves can outlive the instance. */
+    _attachControlBus(bus) {
+        const d = this.data;
+        d.dbusConnection = bus.connection;
+        d.dbusConnectionGroupId = bus.groupId;
+        d.actionGroup = bus.actionGroup;
+        d.doCopy = bus.doCopy;
+        d.doCut = bus.doCut;
+        d.disableTimer = bus.disableTimer;
+        d.refreshGeometry = bus.refreshGeometry;
+        d.desktopGeometry = bus.desktopGeometry;
+        d.doCopyId = bus.doCopy.connect('activate', (action, parameters) => this.manageCutCopy(action, parameters));
+        d.doCutId = bus.doCut.connect('activate', (action, parameters) => this.manageCutCopy(action, parameters));
+        d.disableTimerId = bus.disableTimer.connect('activate', () => {
+            if (this.data.currentProcess && this.data.currentProcess.subprocess) {
+                this.data.currentProcess.cancel_timer();
+            }
+        });
+        d.refreshGeometryId = bus.refreshGeometry.connect('activate', () => {
+            try {
+                // Force refresh margins from usable area and update desktop geometry
+                this.data.visibleArea._refreshMargins();
+                this.updateDesktopGeometry();
+                // Also trigger dash-to-panel sync if available
+                const dtpModule = Main.extensionManager?.lookup?.('alienware-hsx2coder-gnome@hsx2coder.github.com')?.stateObj?._loaded?.get('alienware-dash-to-panel@hsx2coder');
+                if (dtpModule?.panelManager?._setDesktopIconsMargins) {
+                    dtpModule.panelManager._setDesktopIconsMargins();
+                }
+            } catch (e) {
+                logError(e, 'DING refreshGeometry');
+            }
+        });
+    }
+
+    /* Returns the bus this instance owns (name, connection, actions) without
+     * unexporting it, or null if there is none. A bus whose name is still
+     * pending has no connection; the caller releases it. */
+    _detachControlBus() {
+        const d = this.data;
+        if (!d.dbusConnectionId)
+            return null;
+        if (d.doCopyId) {
+            d.doCopy.disconnect(d.doCopyId);
+            d.doCopyId = 0;
+        }
+        if (d.doCutId) {
+            d.doCut.disconnect(d.doCutId);
+            d.doCutId = 0;
+        }
+        if (d.disableTimerId) {
+            d.disableTimer.disconnect(d.disableTimerId);
+            d.disableTimerId = 0;
+        }
+        if (d.refreshGeometryId) {
+            d.refreshGeometry.disconnect(d.refreshGeometryId);
+            d.refreshGeometryId = 0;
+        }
+        const bus = {
+            nameId: d.dbusConnectionId,
+            connection: d.dbusConnection ?? null,
+            groupId: d.dbusConnectionGroupId,
+            actionGroup: d.actionGroup,
+            doCopy: d.doCopy,
+            doCut: d.doCut,
+            disableTimer: d.disableTimer,
+            refreshGeometry: d.refreshGeometry,
+            desktopGeometry: d.desktopGeometry,
+        };
+        d.dbusConnectionId = 0;
+        d.dbusConnection = undefined;
+        d.dbusConnectionGroupId = 0;
+        d.actionGroup = undefined;
+        d.doCopy = undefined;
+        d.doCut = undefined;
+        d.disableTimer = undefined;
+        d.refreshGeometry = undefined;
+        d.desktopGeometry = undefined;
+        return bus;
     }
 
     /*
@@ -439,35 +573,36 @@ export default class DING extends Extension {
     }
 
     /**
-     * Kills the current desktop program
+     * Stops this instance's respawn timer and exit watcher and detaches the
+     * helper from it. Returns the helper so the caller can terminate it or park
+     * it for a lock. The exit watcher checks the detach, so it never respawns a
+     * helper that now belongs to someone else.
      */
-    killCurrentProcess() {
+    _detachDesktopProcess() {
         if (this.data.launchDesktopId) {
             GLib.source_remove(this.data.launchDesktopId);
             this.data.launchDesktopId = 0;
         }
-
-        // kill the desktop program. It will be reloaded automatically.
-        if (this.data.currentProcess && this.data.currentProcess.subprocess) {
-            this.data.currentProcess.cancel_timer();
-            // null once the process has already exited
-            this.data.currentProcess.cancellable?.cancel();
-            const subprocess = this.data.currentProcess.subprocess;
-            subprocess.send_signal(15);
-            // A helper stuck in a Gtk/IO call ignores SIGTERM; without this it
-            // lives on beside its replacement and both draw the desktop. The
-            // timer only holds the subprocess, so it is deliberately not tied
-            // to disable(): it must still fire across a lock/unlock.
-            GLib.timeout_add_seconds(GLib.PRIORITY_LOW, 2, () => {
-                try {
-                    if (subprocess.get_identifier())
-                        subprocess.force_exit();
-                } catch (e) {}
-                return GLib.SOURCE_REMOVE;
-            });
-        }
+        // Retires this instance's exit watcher. Without this every lock adds one
+        // more closure on the same long-lived subprocess, each holding an old instance.
+        this.data.watchCancellable?.cancel();
+        this.data.watchCancellable = null;
+        const proc = this.data.currentProcess;
         this.data.currentProcess = null;
         this.data.x11Manager.setWaylandClient(null);
+        return proc;
+    }
+
+    /**
+     * Takes over a helper that survived a lock. disable() dropped every window
+     * hook, and the helper's windows are already mapped, so no 'map' will fire
+     * for them: adoptDesktopWindows() re-hooks them.
+     */
+    _adoptDesktopProcess(proc) {
+        this.data.currentProcess = proc;
+        this.data.x11Manager.setWaylandClient(proc);
+        this.data.x11Manager.adoptDesktopWindows();
+        this._watchDesktopProcess(proc);
     }
 
     /**
@@ -694,21 +829,36 @@ export default class DING extends Extension {
             return;
         }
         this.data.x11Manager.setWaylandClient(this.data.currentProcess);
-        this.data.launchTime = GLib.get_monotonic_time();
+        // Kept on the helper, not the instance: an adopted helper keeps its
+        // original start time, so its health is judged from its real start.
+        this.data.currentProcess.launchTime = GLib.get_monotonic_time();
+        this._watchDesktopProcess(this.data.currentProcess);
 
-        /*
-        * If the desktop process dies, wait 100ms and relaunch it, unless the exit status is different than
-        * zero, in which case it will wait one second. This is done this way to avoid relaunching the desktop
-        * too fast if it has a bug that makes it fail continuously, avoiding filling the journal too fast.
-        */
-        this.data.currentProcess.subprocess.wait_async(null, (obj, res) => {
-            const delta = GLib.get_monotonic_time() - this.data.launchTime;
+        } catch (e) {
+            logError(e, 'DING');
+        }
+    }
+
+    /*
+    * If the desktop process dies, wait 100ms and relaunch it, unless the exit status is different than
+    * zero, in which case it will wait one second. This is done this way to avoid relaunching the desktop
+    * too fast if it has a bug that makes it fail continuously, avoiding filling the journal too fast.
+    *
+    * Each watch has its own cancellable, retired by _detachDesktopProcess(), so a
+    * helper that is handed over does not keep the old instance alive.
+    */
+    _watchDesktopProcess(proc) {
+        const cancellable = new Gio.Cancellable();
+        this.data.watchCancellable = cancellable;
+        proc.subprocess.wait_async(cancellable, (obj, res) => {
+            const delta = GLib.get_monotonic_time() - proc.launchTime;
             try {
                 obj.wait_finish(res);
             } catch (e) {
-                logError(e, 'DING wait');
+                if (!e.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.CANCELLED))
+                    logError(e, 'DING wait');
             }
-            if (!this.data.currentProcess || obj !== this.data.currentProcess.subprocess) {
+            if (this.data.currentProcess !== proc) {
                 return;
             }
             // A clean exit after the first second is an orderly shutdown of
@@ -717,9 +867,6 @@ export default class DING extends Extension {
             const healthy = delta >= RESPAWN_HEALTHY_US || (cleanExit && delta >= 1000000);
             this.doRelaunch(this._nextRespawnDelay(healthy));
         });
-            } catch (e) {
-            logError(e, 'DING');
-        }
     }
 }
 /**

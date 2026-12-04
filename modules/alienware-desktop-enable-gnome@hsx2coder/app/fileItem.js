@@ -475,6 +475,16 @@ var FileItem = class extends desktopIconItem.desktopIconItem {
         }
 
         if (!this.trustedDesktopFile) {
+            if (this._desktopManager.writableByOthers) {
+                /* The file itself may be fine: the folder it sits in is writable by
+                 * others, which blocks every launch. The "Untrusted" advice below would
+                 * send the user to the file instead of the folder. */
+                const desktopPath = GLib.markup_escape_text(DesktopIconsUtil.getDesktopDir().get_path(), -1);
+                const title = _('Invalid Permissions on Desktop Folder');
+                const error = _('The Desktop folder is writable by others, so no desktop file can be launched.\n\n<b>Run: chmod 755 %s</b>').replace('%s', desktopPath);
+                this._showerrorpopup(title, error);
+                return;
+            }
             let title = 'Untrusted Desktop File';
             let error = _('This .desktop file is not trusted, it can not be launched. To enable launching, right-click, then:\n\n<b>Enable "Allow Launching"</b>');
             this._showerrorpopup(title, error);
@@ -785,6 +795,7 @@ var FileItem = class extends desktopIconItem.desktopIconItem {
                 this._dropCoordinates = null;
                 info.set_attribute_string('metadata::nautilus-drop-position', '');
             }
+            this._desktopManager.noteOwnMetadataWrite();
             this.file.set_attributes_from_info(info, Gio.FileQueryInfoFlags.NONE, null);
         } catch (e) {
             print(`Failed to store the desktop coordinates for ${this.uri}: ${e}`);
@@ -879,6 +890,7 @@ var FileItem = class extends desktopIconItem.desktopIconItem {
                 this._savedCoordinates = null;
                 info.set_attribute_string('metadata::nautilus-icon-position', '');
             }
+            this._desktopManager.noteOwnMetadataWrite();
             this.file.set_attributes_from_info(info, Gio.FileQueryInfoFlags.NONE, null);
         } catch (e) {
             print(`Failed to store the desktop coordinates for ${this.uri}: ${e}`);

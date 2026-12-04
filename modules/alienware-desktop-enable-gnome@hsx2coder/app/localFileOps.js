@@ -25,6 +25,10 @@ const Gettext = imports.gettext.domain('ding');
 const _ = Gettext.gettext;
 
 const DEFAULT_COPY_FLAGS = Gio.FileCopyFlags.OVERWRITE | Gio.FileCopyFlags.ALLOW_METADATA_COPY;
+// Files nested in a folder that is being replaced are copied without OVERWRITE.
+// The Replace confirmation names the folder, not the files inside it: an
+// existing nested file keeps its current version and is reported instead.
+const NESTED_COPY_FLAGS = Gio.FileCopyFlags.ALLOW_METADATA_COPY;
 
 async function calculateTotalSize(uriList, cancellable) {
     let totalBytes = 0;
@@ -265,11 +269,19 @@ async function moveItemsWithProgress(uriList, destDirUri, progressItem) {
              * this one item only, keeping the "Moving" headline.
              * copyItemsWithProgress repaints "Copying…" — restore "Moving"
              * right after so the card never lies mid-op. */
-            const oneOk = await copyItemsWithProgress([uriList[i]], destDirUri, progressItem);
+            const kept = [];
+            const oneOk = await copyItemsWithProgress([uriList[i]], destDirUri, progressItem, kept);
             progressItem.setLabel(
                 _('Moving %d item(s)…').replace('%d', String(uriList.length)));
             if (!oneOk)
                 return false;
+            // A file inside the folder was kept at the destination, so the
+            // source is the only other copy of it: it must stay.
+            if (kept.length) {
+                progressItem.setError(_('Kept %d existing file(s) of %s; the source was left in place')
+                    .replace('%d', String(kept.length)).replace('%s', sourceFile.get_basename()));
+                return false;
+            }
             try {
                 await _deleteSourceTree(sourceFile, cancellable);
             } catch (delErr) {
@@ -291,7 +303,9 @@ async function _deleteSourceTree(sourceFile, cancellable) {
     await _deleteTreeRecursive(sourceFile, cancellable);
 }
 
-async function copyItemsWithProgress(uriList, destDirUri, progressItem) {
+/* `kept` receives the labels of nested files that were not replaced, so a
+ * caller that deletes the source afterwards can tell the copy is incomplete. */
+async function copyItemsWithProgress(uriList, destDirUri, progressItem, kept = []) {
     const destDir = Gio.File.new_for_uri(destDirUri);
     const cancellable = progressItem.cancellable;
 
@@ -352,7 +366,7 @@ async function copyItemsWithProgress(uriList, destDirUri, progressItem) {
             let itemBytes;
             if (info.get_file_type() === Gio.FileType.DIRECTORY) {
                 itemBytes = await _copyDirRecursive(sourceFile, destFile, progressItem, cancellable,
-                    completedBytes, totalBytes);
+                    completedBytes, totalBytes, kept);
             } else {
                 await _copyFileWithProgress(sourceFile, destFile, progressItem, cancellable,
                     completedBytes, totalBytes);
@@ -378,17 +392,20 @@ async function copyItemsWithProgress(uriList, destDirUri, progressItem) {
         }
     }
 
+    if (kept.length)
+        progressItem.setSecondaryLabel(
+            _('%d existing file(s) kept, not replaced').replace('%d', String(kept.length)));
     return true;
 }
 
 async function _copyFileWithProgress(source, dest, progressItem, cancellable,
-    baseCompletedBytes, totalBytes) {
+    baseCompletedBytes, totalBytes, flags = DEFAULT_COPY_FLAGS) {
     /* NOFOLLOW_SYMLINKS: a symlink is recreated as a link. Following it would copy the target's
      * content (or fail for a directory target), and a loop back into the tree would never end. */
     /* A cancelled copy must reject with CANCELLED. Swallowing it reported success, so a move
      * would then delete the source of a truncated copy. */
     await new Promise((resolve, reject) => {
-        source.copy_async(dest, DEFAULT_COPY_FLAGS | Gio.FileCopyFlags.NOFOLLOW_SYMLINKS,
+        source.copy_async(dest, flags | Gio.FileCopyFlags.NOFOLLOW_SYMLINKS,
             GLib.PRIORITY_DEFAULT,
             cancellable,
             (currentNumBytes, totalNumBytes) => {
@@ -408,7 +425,7 @@ async function _copyFileWithProgress(source, dest, progressItem, cancellable,
 }
 
 async function _copyDirRecursive(sourceDir, destDir, progressItem, cancellable,
-    baseCompletedBytes, totalBytes) {
+    baseCompletedBytes, totalBytes, kept = []) {
     if (cancellable.is_cancelled())
         throw new GLib.Error(Gio.IOErrorEnum, Gio.IOErrorEnum.CANCELLED, 'Operation cancelled');
 
@@ -436,10 +453,17 @@ async function _copyDirRecursive(sourceDir, destDir, progressItem, cancellable,
         let childBytes;
         if (info.get_file_type() === Gio.FileType.DIRECTORY) {
             childBytes = await _copyDirRecursive(childSource, childDest, progressItem, cancellable,
-                baseCompletedBytes, totalBytes);
+                baseCompletedBytes, totalBytes, kept);
         } else {
-            await _copyFileWithProgress(childSource, childDest, progressItem, cancellable,
-                baseCompletedBytes, totalBytes);
+            try {
+                await _copyFileWithProgress(childSource, childDest, progressItem, cancellable,
+                    baseCompletedBytes, totalBytes, NESTED_COPY_FLAGS);
+            } catch (e) {
+                if (!e?.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.EXISTS))
+                    throw e;
+                kept.push(label);
+                continue;
+            }
             childBytes = await _getFileSize(childSource, cancellable);
         }
 

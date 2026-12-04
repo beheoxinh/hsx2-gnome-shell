@@ -455,6 +455,19 @@ var DesktopManager = class {
         }
     }
 
+    /* Writing a coordinate attribute makes the monitor emit ATTRIBUTE_CHANGED for
+     * the file, and that event used to trigger a full desktop rescan (and redraw)
+     * per write: one drag produced one rescan of its own echo. Remember when we
+     * wrote, so the echo can be ignored. The window is short on purpose so that a
+     * real external change made right after is still picked up by the next event. */
+    noteOwnMetadataWrite() {
+        this._ownMetadataWriteUntil = GLib.get_monotonic_time() + 500000;
+    }
+
+    _isOwnMetadataWrite() {
+        return GLib.get_monotonic_time() < (this._ownMetadataWriteUntil ?? 0);
+    }
+
     clearFileCoordinates(fileList, dropCoordinates) {
         for (let element of fileList) {
             let file = Gio.File.new_for_uri(element);
@@ -470,6 +483,7 @@ var DesktopManager = class {
                 info.set_attribute_string('metadata::nautilus-drop-position', `${dropCoordinates[0]},${dropCoordinates[1]}`);
             }
             try {
+                this.noteOwnMetadataWrite();
                 file.set_attributes_from_info(info, Gio.FileQueryInfoFlags.NONE, null);
             } catch (e) {}
         }
@@ -777,6 +791,19 @@ var DesktopManager = class {
             this._clipboardFiles = files;
         }
         this._pasteMenuItem.set_sensitive(valid);
+    }
+
+    _consumeCutClipboard() {
+        /* A cut is one-shot: its sources have just been moved, so a second paste
+         * must not retry them. _prepareMenu() re-reads the system clipboard, so
+         * clearing only the cached fields would be undone on the next menu open.
+         * Replacing the selection with empty text makes _parseClipboardText()
+         * reject it, which disables Paste until something is copied again. */
+        this._isCut = false;
+        this._clipboardFiles = null;
+        this._pasteMenuItem.set_sensitive(false);
+        const clipboard = Gtk.Clipboard.get(Gdk.Atom.intern('CLIPBOARD', false));
+        clipboard.set_text('', -1);
     }
 
     _syncUndoRedo() {
@@ -1381,7 +1408,8 @@ var DesktopManager = class {
                 opLabel.replace('%d', String(count)));
 
             let success;
-            if (this._isCut) {
+            const wasCut = this._isCut;
+            if (wasCut) {
                 success = await LocalFileOps.moveItemsWithProgress(
                     this._clipboardFiles, desktopDir, progressItem);
             } else {
@@ -1390,6 +1418,8 @@ var DesktopManager = class {
             }
 
             if (success) {
+                if (wasCut)
+                    this._consumeCutClipboard();
                 progressItem.setCompleted();
                 GLib.timeout_add(GLib.PRIORITY_DEFAULT, 500, () => {
                     this._updateDesktop().catch(e =>
@@ -1565,6 +1595,19 @@ var DesktopManager = class {
         }
 
         this._readingDesktopFiles = true;
+        try {
+            await this._readDesktopFiles();
+        } catch (e) {
+            // A throw (e.g. a synchronous enumerate failure) must not leave the
+            // flag set: every later update would then only mark the desktop as
+            // changed and never read it again.
+            this._readingDesktopFiles = false;
+            this._forceDraw = false;
+            throw e;
+        }
+    }
+
+    async _readDesktopFiles() {
         this._forceDraw = false;
         this._lastDesktopUpdateRequest = GLib.get_monotonic_time();
         let fileList = [];
@@ -1633,23 +1676,27 @@ var DesktopManager = class {
         if (this._desktopEnumerateCancellable) {
             this._desktopEnumerateCancellable.cancel();
         }
-        this._desktopEnumerateCancellable = new Gio.Cancellable();
+        const enumerateCancellable = new Gio.Cancellable();
+        this._desktopEnumerateCancellable = enumerateCancellable;
         return new Promise((resolve, reject) => {
             this._desktopDir.enumerate_children_async(
                 Enums.DEFAULT_ATTRIBUTES,
                 Gio.FileQueryInfoFlags.NONE,
                 GLib.PRIORITY_DEFAULT,
-                this._desktopEnumerateCancellable,
+                enumerateCancellable,
                 (source, result) => {
-                    this._desktopEnumerateCancellable = null;
+                    // A newer read may already own the field: only clear our own.
+                    if (this._desktopEnumerateCancellable === enumerateCancellable)
+                        this._desktopEnumerateCancellable = null;
+                    let fileEnum = null;
+                    let fileList = [];
                     try {
-                        let fileEnum = source.enumerate_children_finish(result);
+                        fileEnum = source.enumerate_children_finish(result);
                         if (this._desktopFilesChanged && !this._forceDraw) {
                             fileEnum.close(null);
                             resolve(null);
                             return;
                         }
-                        let fileList = [];
                         for (let [newFolder, extras] of DesktopIconsUtil.getExtraFolders()) {
                             try {
                                 fileList.push(new FileItem.FileItem(this,
@@ -1723,6 +1770,13 @@ var DesktopManager = class {
                         resolve(fileList);
                         return;
                     } catch (e) {
+                        // Items built before the failure own widgets and monitors
+                        // that no one else will free; the enumerator holds the
+                        // directory open. Release both, then report a failed read.
+                        this._discardFileItems(fileList);
+                        try {
+                            fileEnum?.close(null);
+                        } catch (_closeError) {}
                         resolve(null);
                     }
                 }
@@ -1903,6 +1957,7 @@ var DesktopManager = class {
             try {
                 let info = new Gio.FileInfo();
                 info.set_attribute_string('metadata::nautilus-icon-position', '');
+                this.noteOwnMetadataWrite();
                 file.set_attributes_from_info(info, Gio.FileQueryInfoFlags.NONE, null);
             } catch (e) {} // can happen if a file is created and deleted very fast
             break;
@@ -1916,6 +1971,9 @@ var DesktopManager = class {
                 }
                 return;
             }
+            // Our own coordinate write echoing back: the icon list already has it.
+            if (this._isOwnMetadataWrite())
+                return;
             break;
         }
         this._updateDesktop().catch(e => {
@@ -1981,7 +2039,7 @@ var DesktopManager = class {
         this._confirmDeleteDirectly(toDelete).then(ok => {
             if (ok)
                 this._removeLocalWithCard(toDelete, 'delete');
-        });
+        }).catch(e => print(`Exception during permanent delete: ${e.message}\n${e.stack}`));
     }
 
     doEmptyTrash(askConfirmation = true) {
@@ -1995,7 +2053,7 @@ var DesktopManager = class {
         this._confirmEmptyTrash().then(ok => {
             if (ok)
                 proceed();
-        });
+        }).catch(e => print(`Exception during empty trash: ${e.message}\n${e.stack}`));
     }
 
     checkIfSpecialFilesAreSelected() {
@@ -2231,9 +2289,27 @@ var DesktopManager = class {
         let newName = this.getDesktopUniqueFileName(baseName);
 
         if (newName) {
-            let dir = DesktopIconsUtil.getDesktopDir().get_child(newName);
+            // The icon list learns about a new folder only when the monitor fires,
+            // so a second quick "New Folder" gets the same name from
+            // getDesktopUniqueFileName(). make_directory() is the real claim on the
+            // name: on EXISTS, move on to the next suffix instead of failing.
+            const fileParts = DesktopIconsUtil.getFileExtensionOffset(baseName);
+            const desktopDir = DesktopIconsUtil.getDesktopDir();
+            let dir = null;
+            let suffix = 0;
             try {
-                dir.make_directory(null);
+                for (;;) {
+                    dir = desktopDir.get_child(newName);
+                    try {
+                        dir.make_directory(null);
+                        break;
+                    } catch (e) {
+                        if (!e.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.EXISTS) || suffix >= 100)
+                            throw e;
+                        suffix += 1;
+                        newName = `${fileParts.basename} ${suffix}${fileParts.extension}`;
+                    }
+                }
                 const info = new Gio.FileInfo();
                 info.set_attribute_string('metadata::nautilus-drop-position', `${position.join(',')}`);
                 info.set_attribute_string('metadata::nautilus-icon-position', '');
@@ -2243,9 +2319,6 @@ var DesktopManager = class {
                 const header = _('Folder Creation Failed');
                 const text = _('Error while trying to create a Folder');
                 this.dbusManager.doNotify(header, text);
-                if (position || suggestedName) {
-                    return null;
-                }
                 return null;
             }
             if (opts.rename) {

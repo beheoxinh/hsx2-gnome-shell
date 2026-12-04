@@ -207,6 +207,10 @@ export function buildProxyGroup(settings, {openDialog = false} = {}) {
     };
 
     connButton.connect('clicked', async () => {
+        // a second click while the keyring lookup is pending would start a
+        // second helper run
+        if (connBusy)
+            return;
         const on = service === 'active' || service === 'activating' || service === 'reloading';
         const command = on ? 'stop' : 'start';
         let payload = null;
@@ -217,7 +221,13 @@ export function buildProxyGroup(settings, {openDialog = false} = {}) {
                 openProxyDialog(group, settings, refresh);
                 return;
             }
+            connBusy = 'check';
             const password = active.username ? await lookupPassword(active.id) : '';
+            if (password === null) {
+                connBusy = null;
+                toast(group, 'Cannot read the proxy password from the keyring');
+                return;
+            }
             payload = buildPayload(settings, active, password);
         }
         connBusy = command === 'start' ? 'check' : command;
@@ -354,6 +364,8 @@ function buildServersPage(dialog, settings) {
         testRow.subtitle = `Testing ${describeProfile(active)}…`;
         try {
             const password = active.username ? await lookupPassword(active.id) : '';
+            if (password === null)
+                throw new Error('cannot read the password from the keyring');
             const {ip, ms} = await testProfile(active, password);
             testRow.subtitle = `Works · ${ms} ms · exit IP ${ip}`;
         } catch (e) {
@@ -501,7 +513,9 @@ function openProfileEditor(dialog, settings, profile) {
     let loadedPassword = '';
     if (editing && draft.username) {
         lookupPassword(draft.id).then(pw => {
-            if (!passwordTouched) {
+            // null: keyring unreadable; leave the field (and the stored
+            // password) alone rather than show it as empty
+            if (pw !== null && !passwordTouched) {
                 loadedPassword = pw;
                 pass.text = pw;
                 passwordTouched = false;

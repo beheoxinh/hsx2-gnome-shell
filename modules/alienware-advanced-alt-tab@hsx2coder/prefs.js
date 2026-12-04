@@ -105,21 +105,29 @@ export default class AATWS extends ExtensionPreferences {
         this.opt = Me.opt;
         _ = Me._;
 
-        OptionsFactory.AdwPrefs.getFilledWindow(window, this._getPageList());
         window.set_search_enabled(true);
         window.set_default_size(1000, 750);
 
+        // Build the pages once. Filling the window first and then letting
+        // the split view replace its content left a second, orphaned set of
+        // widgets whose GSettings bindings kept writing after close.
+        let built = false;
         try {
             SplitPreferencesView.renderFromPages(dummyWin => {
                 OptionsFactory.AdwPrefs.getFilledWindow(dummyWin, this._getPageList());
+                built = true;
             }, window, _('Window Switcher Control'));
         } catch (e) {
             logError(e, '[AATWS] Failed to apply SplitPreferencesView, using default pages');
         }
+        if (!built)
+            OptionsFactory.AdwPrefs.getFilledWindow(window, this._getPageList());
 
+        const opt = Me.opt;
         window.connect('close-request', () => {
-            this.opt.destroy();
-            this.opt = null;
+            opt.destroy();
+            if (this.opt === opt)
+                this.opt = null;
         });
     }
 

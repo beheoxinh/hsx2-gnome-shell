@@ -349,7 +349,18 @@ class LockScreenStyle {
         qs.menu?.close();
         qs.setSensitive(false);
         dialog._hsx2QuickSettings = true;
-        dialog.connect('destroy', () => qs.setSensitive(true));
+        // The dialog can outlive this quickSettings (panel rebuilt while
+        // locked); touching a destroyed actor only logs "already disposed".
+        let qsGone = false;
+        const qsDestroyId = qs.connect('destroy', () => {
+            qsGone = true;
+        });
+        dialog.connect('destroy', () => {
+            if (qsGone)
+                return;
+            qs.disconnect(qsDestroyId);
+            qs.setSensitive(true);
+        });
     }
 
     // One holder per monitor. The picture twice, each blurred once and then left

@@ -410,6 +410,21 @@ export class EmulateX11WindowType {
         });
     }
 
+    /* disable() drops every ManageWindow, and a window that is already mapped
+       gets no new 'map' after the next enable(). A helper adopted after a lock
+       still has its windows on screen, so they are hooked here instead. */
+    adoptDesktopWindows() {
+        if (this._isX11 || !this._waylandClient) {
+            return;
+        }
+        for (let actor of global.get_window_actors()) {
+            const window = actor.get_meta_window();
+            if (window && !window.customJS_ding && this._waylandClient.query_window_belongs_to(window)) {
+                this.addWindow(window);
+            }
+        }
+    }
+
     refreshWindowsPosition() {
         this._windowList.forEach(window => {
             if (!window.customJS_ding) return;

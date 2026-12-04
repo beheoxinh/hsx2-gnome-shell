@@ -151,6 +151,14 @@ export const ProgressSlider = GObject.registerClass(
       if (this._isDestroyed) return;
       this._isPlaying = isPlaying;
 
+      // A player that restarts under the same bus name (crash, relaunch)
+      // never goes through setPlayerName(); a playback state update is
+      // the proof it is back, so stop treating its position as lost.
+      if (isPlaying && this._playerPositionLost) {
+        this._playerPositionLost = false;
+        this._loggedPositionWarn = false;
+      }
+
       if (metadata) {
         this._trackLength = metadata["mpris:length"] || 0;
         this._trackId = metadata["mpris:trackid"] || null;

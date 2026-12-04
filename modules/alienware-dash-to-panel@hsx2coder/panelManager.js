@@ -803,9 +803,24 @@ export const PanelManager = class {
     if (this._disabled || isShellClosing() || !Main.layoutManager.primaryMonitor)
       return
 
-    // SETTINGS is nulled by the extension's disable(); capture it now.
-    const settings = SETTINGS
-    await PanelSettings.setMonitorsInfo(settings).catch((e) => console.log(e))
+    // Both the monitor manager and the layout manager emit
+    // monitors-changed for one change: coalesce them into one
+    // DisplayConfig query, re-run once if another arrived meanwhile.
+    if (this._monitorsInfoPending) {
+      this._monitorsInfoRerun = true
+      return
+    }
+    this._monitorsInfoPending = true
+    try {
+      do {
+        this._monitorsInfoRerun = false
+        // SETTINGS is nulled by the extension's disable(); capture it now.
+        const settings = SETTINGS
+        await PanelSettings.setMonitorsInfo(settings).catch((e) => console.log(e))
+      } while (this._monitorsInfoRerun && !this._disabled)
+    } finally {
+      this._monitorsInfoPending = false
+    }
 
     // Monitors commonly change around lock (DPMS, dock unplug, RDP resize):
     // a reply that lands after disable() must not re-arm a reset on a

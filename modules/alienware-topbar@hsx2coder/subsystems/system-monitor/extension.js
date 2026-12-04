@@ -225,14 +225,166 @@ function sm_cairo_set_source_color(cr, bg_color) {
         cr.setSourceColor(bg_color);
 }
 
-function try_read_int_file(filename, callback) {
-    if (filename && GLib.file_test(filename, GLib.FileTest.EXISTS)) {
-        let file = Gio.file_new_for_path(filename);
-        file.load_contents_async(null, (source, result) => {
-            let as_r = source.load_contents_finish(result);
-            callback(parseInt(parse_bytearray(as_r[1])));
-        });
+// Starts an async sysfs integer read. The callback gets only finite numbers:
+// a failed or non-numeric read (device gone, EINVAL) leaves the caller's value
+// alone, and load_contents_finish() throws, so it must sit inside the try.
+// `done` runs on every path after a read starts, so a caller can clear its
+// in-flight flag. Returns false, with no read, when the file does not exist.
+function try_read_int_file(filename, callback, done = null) {
+    if (!filename || !GLib.file_test(filename, GLib.FileTest.EXISTS))
+        return false;
+    let file = Gio.file_new_for_path(filename);
+    file.load_contents_async(null, (source, result) => {
+        try {
+            const [, contents] = source.load_contents_finish(result);
+            const value = parseInt(parse_bytearray(contents));
+            if (Number.isFinite(value))
+                callback(value);
+        } catch (e) {
+            // unreadable: keep the previous value
+        } finally {
+            done?.();
+        }
+    });
+    return true;
+}
+
+// One read per slot at a time. A sysfs read that takes longer than the refresh
+// interval must not stack a second read behind it, and a finished read must
+// clear its flag even when the file vanished meanwhile.
+function try_read_int_file_once(busy, slot, filename, callback) {
+    if (busy[slot])
         return true;
+    busy[slot] = true;
+    const started = try_read_int_file(filename, callback, () => {
+        busy[slot] = false;
+    });
+    if (!started)
+        busy[slot] = false;
+    return started;
+}
+
+// Assigning .text re-shapes the Pango layout and queues a relayout even when
+// the string is unchanged. These readouts are written on every tick, so only
+// assign when the value differs.
+function setText(actor, text) {
+    if (actor && actor.text !== text)
+        actor.text = text;
+}
+
+// The CPU count cannot change while the shell runs. Ask libgtop once, not on
+// every tick of every CPU and frequency reader.
+let cachedCpuCount = 0;
+function cpuCount() {
+    if (!cachedCpuCount) {
+        try {
+            cachedCpuCount = GTop.glibtop_get_sysinfo().ncpu || 1;
+        } catch (e) {
+            cachedCpuCount = 1;
+        }
+    }
+    return cachedCpuCount;
+}
+
+// One sweep of every core's cpufreq file, shared by the CPU graphs and the
+// Freq item. Each reader used to sweep on its own: with per-core graphs that
+// was 24 readers reading 24 files on every tick. A sweep reads one file at a
+// time and never overlaps itself; readers within one window reuse its result.
+const CpuFreqSampler = class SystemMonitor_CpuFreqSampler {
+    constructor(ncpu) {
+        this.ncpu = ncpu;
+        this.averageKHz = 0;
+        this.maxKHz = 0;
+        this.hasSample = false;
+        this._inFlight = false;
+        this._lastStart = 0;
+        this._cancellable = new Gio.Cancellable();
+    }
+    kick(maxAgeUs = 500000) {
+        if (this._inFlight || this._cancellable === null)
+            return;
+        const now = GLib.get_monotonic_time();
+        if (now - this._lastStart < maxAgeUs)
+            return;
+        this._lastStart = now;
+        this._inFlight = true;
+        this._sweep(this._cancellable);
+    }
+    _sweep(cancellable) {
+        let total = 0, max = 0, i = 0;
+        const readNext = () => {
+            if (i >= this.ncpu) {
+                this._inFlight = false;
+                this.averageKHz = total / this.ncpu;
+                this.maxKHz = max;
+                this.hasSample = true;
+                return;
+            }
+            const file = Gio.File.new_for_path(`/sys/devices/system/cpu/cpu${i}/cpufreq/scaling_cur_freq`);
+            file.load_contents_async(cancellable, (source, result) => {
+                try {
+                    const [, contents] = source.load_contents_finish(result);
+                    const freq = parseInt(parse_bytearray(contents));
+                    if (!isNaN(freq)) {
+                        total += freq;
+                        max = Math.max(max, freq);
+                    }
+                } catch (e) {
+                    // A core without cpufreq (offline, no driver) counts as 0 kHz
+                    // but must not end the sweep.
+                    if (e.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.CANCELLED)) {
+                        this._inFlight = false;
+                        return;
+                    }
+                }
+                i++;
+                readNext();
+            });
+        };
+        readNext();
+    }
+    destroy() {
+        this._cancellable?.cancel();
+        this._cancellable = null;
+    }
+};
+
+// One NetworkManager client for the life of the process. Net used to create a
+// client on every enable(): a D-Bus round trip and a set of subscriptions per
+// unlock. Waiters queue up while the first request is pending.
+let nmClient = null;
+let nmClientWaiters = null;
+function withNmClient(callback) {
+    if (nmClient) {
+        callback(nmClient);
+        return;
+    }
+    if (nmClientWaiters) {
+        nmClientWaiters.push(callback);
+        return;
+    }
+    nmClientWaiters = [callback];
+    try {
+        // NM.Client.new() blocks the shell main loop on a D-Bus round trip to
+        // NetworkManager -- seconds on unlock if NM is busy re-scanning.
+        NM.Client.new_async(null, (_src, res) => {
+            const waiters = nmClientWaiters;
+            nmClientWaiters = null;
+            let client;
+            try {
+                client = NM.Client.new_finish(res);
+            } catch (e) {
+                // a later enable() asks again
+                console.error('system-monitor: NM client unavailable: ' + e);
+                return;
+            }
+            nmClient = client;
+            for (const waiter of waiters)
+                waiter(client);
+        });
+    } catch (e) {
+        nmClientWaiters = null;
+        throw e;
     }
 }
 
@@ -366,7 +518,10 @@ const Chart = class SystemMonitor_Chart {
         }
         let accdata = [];
         for (let l = 0; l < data_a.length; l++) {
-            accdata[l] = (l === 0) ? data_a[0] : accdata[l - 1] + ((data_a[l] > 0) ? data_a[l] : 0);
+            // A missing reading (no sensor, failed read) plots as 0. A string or
+            // NaN here would turn the stacked sum into string concatenation.
+            const v = Number.isFinite(data_a[l]) ? data_a[l] : 0;
+            accdata[l] = (l === 0) ? v : accdata[l - 1] + ((v > 0) ? v : 0);
             this.data[l].push(accdata[l]);
             if (this.data[l].length > this.width) {
                 this.data[l].shift();
@@ -1880,19 +2035,20 @@ const Cpu = class SystemMonitor_Cpu extends ElementBase {
 
         this.cpuid = cpuid;
         this.gtop = new GTop.glibtop_cpu();
-        this.last = [0, 0, 0, 0, 0];
-        this.current = [0, 0, 0, 0, 0];
-        try {
-            this.total_cores = GTop.glibtop_get_sysinfo().ncpu;
-            if (cpuid === -1) {
-                this.max *= this.total_cores;
-            }
-        } catch (e) {
-            this.total_cores = this.get_cores();
-            console.error(e)
+        // Counters: user, sys, nice, idle, iowait, irq + softirq. 'other' is the
+        // last one; the old residual was always 0 because usage[] already held
+        // every field, including idle, so the sum always reached 100.
+        this.last = [0, 0, 0, 0, 0, 0];
+        this.current = [0, 0, 0, 0, 0, 0];
+        this.total_cores = cpuCount();
+        if (cpuid === -1) {
+            this.max *= this.total_cores;
         }
         this.last_total = 0;
-        this.usage = [0, 0, 0, 1, 0];
+        this.usage = [0, 0, 0, 1, 0, 0];
+        // Start from a snapshot. With a zero baseline the first sample was the
+        // average since boot, and it stayed in the graph for minutes.
+        this._primeCounters();
         this.item_name = _('CPU');
         if (cpuid !== -1) {
             this.item_name += ' ' + (cpuid + 1);
@@ -1902,8 +2058,8 @@ const Cpu = class SystemMonitor_Cpu extends ElementBase {
         let max_file = Gio.file_new_for_path('/sys/devices/system/cpu/cpu0/cpufreq/scaling_max_freq');
         max_file.load_contents_async(null, (source, result) => {
             try {
-                let as_r = source.load_contents_finish(result);
-                let max_freq = parseInt(parse_bytearray(as_r[1]));
+                const [, contents] = source.load_contents_finish(result);
+                let max_freq = parseInt(parse_bytearray(contents));
                 if (!isNaN(max_freq)) {
                     this.max_freq_ghz = (max_freq / 1000 / 1000).toFixed(2);
                 }
@@ -1914,90 +2070,64 @@ const Cpu = class SystemMonitor_Cpu extends ElementBase {
         this.tip_format();
         this.update();
     }
-    refresh() {
+    // Fills this.current with this element's raw counters (all cores, or one
+    // core) and returns the matching total.
+    _readCounters() {
         GTop.glibtop_get_cpu(this.gtop);
-        // display global cpu usage on 1 graph
         if (this.cpuid === -1) {
             this.current[0] = this.gtop.user;
             this.current[1] = this.gtop.sys;
             this.current[2] = this.gtop.nice;
             this.current[3] = this.gtop.idle;
             this.current[4] = this.gtop.iowait;
-            let delta = (this.gtop.total - this.last_total) / (100 * this.total_cores);
+            this.current[5] = this.gtop.irq + this.gtop.softirq;
+            return this.gtop.total;
+        }
+        this.current[0] = this.gtop.xcpu_user[this.cpuid];
+        this.current[1] = this.gtop.xcpu_sys[this.cpuid];
+        this.current[2] = this.gtop.xcpu_nice[this.cpuid];
+        this.current[3] = this.gtop.xcpu_idle[this.cpuid];
+        this.current[4] = this.gtop.xcpu_iowait[this.cpuid];
+        this.current[5] = this.gtop.xcpu_irq[this.cpuid] + this.gtop.xcpu_softirq[this.cpuid];
+        return this.gtop.xcpu_total[this.cpuid];
+    }
+    _primeCounters() {
+        this.last_total = this._readCounters();
+        this.last = this.current.slice();
+    }
+    refresh() {
+        const total = this._readCounters();
+        // The all-cores total spans every core, so it is scaled by the core count
+        const delta = (total - this.last_total) / (this.cpuid === -1 ? 100 * this.total_cores : 100);
 
-            if (delta > 0) {
-                for (let i = 0; i < 5; i++) {
-                    this.usage[i] = Math.round((this.current[i] - this.last[i]) / delta);
-                    this.last[i] = this.current[i];
-                }
-                this.last_total = this.gtop.total;
-            } else if (delta < 0) {
-                this.last = [0, 0, 0, 0, 0];
-                this.current = [0, 0, 0, 0, 0];
-                this.last_total = 0;
-                this.usage = [0, 0, 0, 1, 0];
+        if (delta > 0) {
+            for (let i = 0; i < 6; i++) {
+                this.usage[i] = Math.round((this.current[i] - this.last[i]) / delta);
+                this.last[i] = this.current[i];
             }
-        } else {
-            // display per cpu data
-            this.current[0] = this.gtop.xcpu_user[this.cpuid];
-            this.current[1] = this.gtop.xcpu_sys[this.cpuid];
-            this.current[2] = this.gtop.xcpu_nice[this.cpuid];
-            this.current[3] = this.gtop.xcpu_idle[this.cpuid];
-            this.current[4] = this.gtop.xcpu_iowait[this.cpuid];
-            let delta = (this.gtop.xcpu_total[this.cpuid] - this.last_total) / 100;
-
-            if (delta > 0) {
-                for (let i = 0; i < 5; i++) {
-                    this.usage[i] = Math.round((this.current[i] - this.last[i]) / delta);
-                    this.last[i] = this.current[i];
-                }
-                this.last_total = this.gtop.xcpu_total[this.cpuid];
-            } else if (delta < 0) {
-                this.last = [0, 0, 0, 0, 0];
-                this.current = [0, 0, 0, 0, 0];
-                this.last_total = 0;
-                this.usage = [0, 0, 0, 1, 0];
-            }
+            this.last_total = total;
+        } else if (delta < 0) {
+            // Counters went backwards (reset): rebaseline and keep the last
+            // reading. Zeroing the baseline here made the next sample a
+            // since-boot average again.
+            this.last = this.current.slice();
+            this.last_total = total;
         }
 
-        // The average frequency is only shown in the open menu, and reading it
-        // is one async sysfs read per core (24 on this class of machine) every
-        // refresh. Read it while the menu is open, plus once for a first value.
+        // The average frequency is only shown in the open menu, so it is read
+        // then, plus once for a first value.
         if (this.extension?._menuIsOpen || this.current_freq_ghz === '--')
             this.refresh_freq();
     }
     refresh_freq() {
-        // one chain at a time: a slow sysfs read must not let chains stack
-        if (this._freqInFlight || this._disposed)
+        // The sampler sweeps the cores once per window for all readers; this
+        // element only copies the result.
+        const sampler = this.extension?._freqSampler;
+        if (!sampler)
             return;
-        this._freqInFlight = true;
-        let total_frequency = 0;
-        let num_cpus = this.total_cores;
-        let i = 0;
-        let file = Gio.file_new_for_path(`/sys/devices/system/cpu/cpu${i}/cpufreq/scaling_cur_freq`);
-        let that = this;
-
-        file.load_contents_async(null, function cb(source, result) {
-            try {
-                let as_r = source.load_contents_finish(result);
-                let current_freq = parseInt(parse_bytearray(as_r[1]));
-                if (!isNaN(current_freq)) {
-                    total_frequency += current_freq;
-                }
-            } catch (e) {}
-
-            if (that._disposed) {
-                that._freqInFlight = false;
-                return;
-            }
-            if (++i >= num_cpus) {
-                that._freqInFlight = false;
-                that.current_freq_ghz = (total_frequency / num_cpus / 1000 / 1000).toFixed(2);
-            } else {
-                file = Gio.file_new_for_path(`/sys/devices/system/cpu/cpu${i}/cpufreq/scaling_cur_freq`);
-                file.load_contents_async(null, cb.bind(that));
-            }
-        });
+        sampler.kick();
+        if (sampler.hasSample)
+            this.current_freq_ghz = (sampler.averageKHz / 1000 / 1000).toFixed(2);
     }
     _apply() {
         let percent = 0;
@@ -2008,36 +2138,19 @@ const Cpu = class SystemMonitor_Cpu extends ElementBase {
             percent = Math.round((100 - this.usage[3]));
         }
 
-        this.text_items[0].text = this.menu_items[0].text = percent.toString();
+        setText(this.text_items[0], percent.toString());
+        setText(this.menu_items[0], percent.toString());
 
         if (this.menu_items[3]) {
-            this.menu_items[3].text = this.current_freq_ghz + '/' + this.max_freq_ghz;
+            setText(this.menu_items[3], this.current_freq_ghz + '/' + this.max_freq_ghz);
         }
 
-        let other = 100;
-        for (let i = 0; i < this.usage.length; i++) {
-            other -= this.usage[i];
-        }
-        // Not to be confusing
-        other = Math.max(0, other);
+        // Order matches color_name: user, system, nice, iowait, other
         this.vals = [this.usage[0], this.usage[1],
-        this.usage[2], this.usage[4], other];
+        this.usage[2], this.usage[4], Math.max(0, this.usage[5])];
         for (let i = 0; i < 5; i++) {
             this.tip_vals[i] = Math.round(this.vals[i]);
         }
-    }
-
-    get_cores() {
-        // Getting xcpu_total makes gjs 1.29.18 segfault
-        // let cores = 0;
-        // GTop.glibtop_get_cpu(this.gtop);
-        // let gtop_total = this.gtop.xcpu_total
-        // for (let i = 0; i < gtop_total.length;i++) {
-        //     if (gtop_total[i] > 0)
-        //         cores++;
-        // }
-        // return cores;
-        return 1;
     }
     create_text_items() {
         const items = [
@@ -2093,14 +2206,7 @@ function createCpus(extension) {
     let numcores = 1;
 
     if (extension._Schema.get_boolean('cpu-individual-cores')) {
-        // get number of cores
-        let gtop = new GTop.glibtop_cpu();
-        try {
-            numcores = GTop.glibtop_get_sysinfo().ncpu;
-        } catch (e) {
-            console.error(e);
-            numcores = 1;
-        }
+        numcores = cpuCount();
     }
 
     // there are several cores to display,
@@ -2152,44 +2258,52 @@ const Disk = class SystemMonitor_Disk extends ElementBase {
         return physical;
     }
     refresh() {
-        let accum = [0, 0];
+        // One read at a time: a slow /proc read must not stack behind itself.
+        if (this._readBusy)
+            return;
+        this._readBusy = true;
 
         let file = Gio.file_new_for_path('/proc/diskstats');
         file.load_contents_async(null, (source, result) => {
-            let as_r;
             try {
-                as_r = source.load_contents_finish(result);
+                this._parseDiskstats(source, result);
             } catch (e) {
-                return;
+                // unreadable /proc entry: keep the previous rates
+            } finally {
+                this._readBusy = false;
             }
-            let lines = parse_bytearray(as_r[1]).toString().split('\n');
-
-            for (let i = 0; i < lines.length; i++) {
-                let line = lines[i];
-                let entry = line.trim().split(/[\s]+/);
-                if (typeof (entry[1]) === 'undefined') {
-                    break;
-                }
-                if (!this._isPhysicalDisk(entry[2]))
-                    continue;
-                // fields 6 and 10: sectors read / written
-                accum[0] += parseInt(entry[5]);
-                accum[1] += parseInt(entry[9]);
-            }
-
-            let time = GLib.get_monotonic_time() / 1000;
-            let delta = (time - this.last_time) / 1000;
-            if (delta > 0) {
-                for (let i = 0; i < 2; i++) {
-                    // diskstats sectors are always 512 bytes: MiB = sectors / 2048
-                    this.usage[i] = this.last_time
-                        ? Math.max(0, (accum[i] - this.last[i]) / delta / 2048)
-                        : 0;
-                    this.last[i] = accum[i];
-                }
-            }
-            this.last_time = time;
         });
+    }
+    _parseDiskstats(source, result) {
+        let accum = [0, 0];
+        const [, contents] = source.load_contents_finish(result);
+        let lines = parse_bytearray(contents).toString().split('\n');
+
+        for (let i = 0; i < lines.length; i++) {
+            let line = lines[i];
+            let entry = line.trim().split(/[\s]+/);
+            if (typeof (entry[1]) === 'undefined') {
+                break;
+            }
+            if (!this._isPhysicalDisk(entry[2]))
+                continue;
+            // fields 6 and 10: sectors read / written
+            accum[0] += parseInt(entry[5]);
+            accum[1] += parseInt(entry[9]);
+        }
+
+        let time = GLib.get_monotonic_time() / 1000;
+        let delta = (time - this.last_time) / 1000;
+        if (delta > 0) {
+            for (let i = 0; i < 2; i++) {
+                // diskstats sectors are always 512 bytes: MiB = sectors / 2048
+                this.usage[i] = this.last_time
+                    ? Math.max(0, (accum[i] - this.last[i]) / delta / 2048)
+                    : 0;
+                this.last[i] = accum[i];
+            }
+        }
+        this.last_time = time;
     }
     _apply() {
         this.vals = this.usage.slice();
@@ -2201,8 +2315,12 @@ const Disk = class SystemMonitor_Disk extends ElementBase {
             }
         }
         this.tip_vals = [this.usage[0], this.usage[1]];
-        this.menu_items[0].text = this.text_items[1].text = this.tip_vals[0].toLocaleString(this.extension._Locale);
-        this.menu_items[3].text = this.text_items[4].text = this.tip_vals[1].toLocaleString(this.extension._Locale);
+        const read = this.tip_vals[0].toLocaleString(this.extension._Locale);
+        const write = this.tip_vals[1].toLocaleString(this.extension._Locale);
+        setText(this.menu_items[0], read);
+        setText(this.text_items[1], read);
+        setText(this.menu_items[3], write);
+        setText(this.text_items[4], write);
     }
     create_text_items() {
         const Style = this.extension._Style;
@@ -2293,56 +2411,28 @@ const Freq = class SystemMonitor_Freq extends ElementBase {
         this.update();
     }
     refresh() {
-        // one chain at a time, as in Cpu.refresh_freq
-        if (this._freqInFlight || this._disposed)
+        // The shared sampler does the sysfs reads; Cpu and Freq see one sweep.
+        const sampler = this.extension._freqSampler;
+        if (!sampler)
             return;
-        this._freqInFlight = true;
-        let total_frequency = 0;
-        let max_frequency = 0;
-        let num_cpus = GTop.glibtop_get_sysinfo().ncpu;
-        let i = 0;
-        let file = Gio.file_new_for_path(`/sys/devices/system/cpu/cpu${i}/cpufreq/scaling_cur_freq`);
-        let that = this;
-        let display_mode = this.extension._Schema.get_enum('freq-display-mode');
-
-        file.load_contents_async(null, function cb(source, result) {
-            // A core without cpufreq (offline, no driver) used to throw here
-            // and end the chain for good, freezing the readout.
-            try {
-                let as_r = source.load_contents_finish(result);
-                let current_freq = parseInt(parse_bytearray(as_r[1]));
-                if (!isNaN(current_freq)) {
-                    total_frequency += current_freq;
-                    max_frequency = Math.max(max_frequency, current_freq);
-                }
-            } catch (e) {}
-
-            if (that._disposed) {
-                that._freqInFlight = false;
-                return;
-            }
-            if (++i >= num_cpus) {
-                that._freqInFlight = false;
-                if (display_mode === 0) { // 'max' mode
-                    that.freq = Math.round(max_frequency / 1000);
-                } else { // 'average' mode
-                    that.freq = Math.round(total_frequency / num_cpus / 1000);
-                }
-            } else {
-                file = Gio.file_new_for_path(`/sys/devices/system/cpu/cpu${i}/cpufreq/scaling_cur_freq`);
-                file.load_contents_async(null, cb.bind(that));
-            }
-        });
+        sampler.kick();
+        if (!sampler.hasSample)
+            return;
+        // 'max' mode (0) vs 'average' mode
+        const display_mode = this.extension._Schema.get_enum('freq-display-mode');
+        const khz = display_mode === 0 ? sampler.maxKHz : sampler.averageKHz;
+        this.freq = Math.round(khz / 1000);
     }
     _apply() {
         let value = this.freq.toString();
-        this.text_items[0].text = value + ' ';
-        this.vals[0] = value;
+        setText(this.text_items[0], value + ' ');
+        // a number, not the string: the chart drops non-numeric readings
+        this.vals = [this.freq];
         this.tip_vals[0] = value;
         if (this.extension._Style.get('') !== '-compact') {
-            this.menu_items[0].text = value;
+            setText(this.menu_items[0], value);
         } else {
-            this.menu_items[0].text = this._pad(value, 4);
+            setText(this.menu_items[0], this._pad(value, 4));
         }
     }
     // pad a string with leading spaces
@@ -2446,21 +2536,24 @@ const Mem = class SystemMonitor_Mem extends ElementBase {
     }
     _apply() {
         if (this.total === 0) {
-            this.vals = this.tip_vals = [0, 0, 0];
+            // Two arrays, not one: `vals = tip_vals = [...]` made the chart read
+            // the rounded tooltip percentages.
+            this.vals = [0, 0, 0];
+            this.tip_vals = [0, 0, 0];
         } else {
             for (let i = 0; i < 3; i++) {
                 this.vals[i] = this.mem[i] / this.total;
                 this.tip_vals[i] = Math.round(this.vals[i] * 100);
             }
         }
-        this.text_items[0].text = this.tip_vals[0].toString();
-        this.menu_items[0].text = this.tip_vals[0].toLocaleString(this.extension._Locale);
+        setText(this.text_items[0], this.tip_vals[0].toString());
+        setText(this.menu_items[0], this.tip_vals[0].toLocaleString(this.extension._Locale));
         if (this.extension._Style.get('') !== '-compact') {
-            this.menu_items[3].text = this._pad(this.mem[0]) +
-                ' / ' + this._pad(this.total);
+            setText(this.menu_items[3], this._pad(this.mem[0]) +
+                ' / ' + this._pad(this.total));
         } else {
-            this.menu_items[3].text = this._pad(this.mem[0]) +
-                '/' + this._pad(this.total);
+            setText(this.menu_items[3], this._pad(this.mem[0]) +
+                '/' + this._pad(this.total));
         }
     }
     create_text_items() {
@@ -2527,19 +2620,10 @@ const Net = class SystemMonitor_Net extends ElementBase {
         this.NMsigID = [];
         this._nmDevices = [];
         this._nmCancellable = new Gio.Cancellable();
-        // NM.Client.new() blocks the shell main loop on a D-Bus round trip to
-        // NetworkManager -- seconds on unlock if NM is busy re-scanning.
-        // Load it async; the /proc fallback below covers the gap.
+        // NM is async (withNmClient); the /proc fallback below covers the gap.
         try {
-            NM.Client.new_async(this._nmCancellable, (_src, res) => {
-                let client;
-                try {
-                    client = NM.Client.new_finish(res);
-                } catch (e) {
-                    if (!e.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.CANCELLED))
-                        console.error('system-monitor: NM client unavailable: ' + e);
-                    return;
-                }
+            withNmClient((client) => {
+                // destroyed before NetworkManager answered
                 if (this._nmCancellable === null)
                     return;
                 this.client = client;
@@ -2576,7 +2660,8 @@ const Net = class SystemMonitor_Net extends ElementBase {
                 if (Shell.get_file_contents_utf8_sync('/sys/class/net/' + ifc + '/operstate')
                     .replace(/\s/g, '') === 'up' &&
                     ifc.indexOf('br') < 0 &&
-                    ifc.indexOf('lo') < 0) {
+                    // exact match: indexOf('lo') also dropped wlo1 and similar
+                    ifc !== 'lo') {
                     this.ifs.push(ifc);
                 }
             }
@@ -2588,6 +2673,9 @@ const Net = class SystemMonitor_Net extends ElementBase {
         this.tip_format([_('KiB/s'), '/s', _('KiB/s'), '/s', '/s']);
         this.update_units();
         this.extension._Schema.connect('changed::' + this.elt + '-speed-in-bits', this.update_units.bind(this));
+        // The first refresh only records the counters. With last_time = 0 the
+        // first rate was the average since boot.
+        this._rebaseline = true;
         this.update();
     }
     _watchNmDevice(dev) {
@@ -2685,7 +2773,9 @@ const Net = class SystemMonitor_Net extends ElementBase {
         let delta = time - this.last_time;
         if (delta > 0) {
             for (let i = 0; i < 5; i++) {
-                this.usage[i] = Math.round((accum[i] - this.last[i]) / delta);
+                // A counter that moved backwards (driver reload, interface
+                // recreated) gives a negative rate for one tick: clamp it.
+                this.usage[i] = Math.round(Math.max(0, accum[i] - this.last[i]) / delta);
                 this.last[i] = accum[i];
                 this.vals[i] = this.usage[i];
             }
@@ -2704,67 +2794,88 @@ const Net = class SystemMonitor_Net extends ElementBase {
 
     _apply() {
         const Style = this.extension._Style;
-        this.tip_vals = this.usage;
+        // A copy: the unit conversion below rewrites tip_vals, and must not
+        // rewrite the raw rates in usage[], which the next tick builds on.
+        this.tip_vals = this.usage.slice();
+        // Each target gets its own string: the digit-mode label takes the
+        // compact unit from the style manager, the menu and tooltip take the
+        // long name. setText skips the writes when the text has not changed.
         if (this.speed_in_bits) {
             this.tip_vals[0] = Math.round(this.tip_vals[0] * 8.192);
             this.tip_vals[2] = Math.round(this.tip_vals[2] * 8.192);
             if (this.tip_vals[0] < 1000) {
-                this.text_items[2].text = Style.netunits_kbits();
-                this.menu_items[1].text = this.tip_unit_labels[0].text = _('kbit/s');
+                setText(this.text_items[2], Style.netunits_kbits());
+                setText(this.menu_items[1], _('kbit/s'));
+                setText(this.tip_unit_labels[0], _('kbit/s'));
             } else if (this.tip_vals[0] < 1000000) {
-                this.text_items[2].text = Style.netunits_mbits();
-                this.menu_items[1].text = this.tip_unit_labels[0].text = _('Mbit/s');
+                setText(this.text_items[2], Style.netunits_mbits());
+                setText(this.menu_items[1], _('Mbit/s'));
+                setText(this.tip_unit_labels[0], _('Mbit/s'));
                 this.tip_vals[0] = (this.tip_vals[0] / 1000).toPrecision(3);
             } else {
-                this.text_items[2].text = Style.netunits_gbits();
-                this.menu_items[1].text = this.tip_unit_labels[0].text = _('Gbit/s');
+                setText(this.text_items[2], Style.netunits_gbits());
+                setText(this.menu_items[1], _('Gbit/s'));
+                setText(this.tip_unit_labels[0], _('Gbit/s'));
                 this.tip_vals[0] = (this.tip_vals[0] / 1000000).toPrecision(3);
             }
             if (this.tip_vals[2] < 1000) {
-                this.text_items[5].text = Style.netunits_kbits();
-                this.menu_items[4].text = this.tip_unit_labels[2].text = _('kbit/s');
+                setText(this.text_items[5], Style.netunits_kbits());
+                setText(this.menu_items[4], _('kbit/s'));
+                setText(this.tip_unit_labels[2], _('kbit/s'));
             } else if (this.tip_vals[2] < 1000000) {
-                this.text_items[5].text = Style.netunits_mbits();
-                this.menu_items[4].text = this.tip_unit_labels[2].text = _('Mbit/s');
+                setText(this.text_items[5], Style.netunits_mbits());
+                setText(this.menu_items[4], _('Mbit/s'));
+                setText(this.tip_unit_labels[2], _('Mbit/s'));
                 this.tip_vals[2] = (this.tip_vals[2] / 1000).toPrecision(3);
             } else {
-                this.text_items[5].text = Style.netunits_gbits();
-                this.menu_items[4].text = this.tip_unit_labels[2].text = _('Gbit/s');
+                setText(this.text_items[5], Style.netunits_gbits());
+                setText(this.menu_items[4], _('Gbit/s'));
+                setText(this.tip_unit_labels[2], _('Gbit/s'));
                 this.tip_vals[2] = (this.tip_vals[2] / 1000000).toPrecision(3);
             }
         } else {
             if (this.tip_vals[0] < 1024) {
-                this.text_items[2].text = Style.netunits_kbytes();
-                this.menu_items[1].text = this.tip_unit_labels[0].text = _('KiB/s');
+                setText(this.text_items[2], Style.netunits_kbytes());
+                setText(this.menu_items[1], _('KiB/s'));
+                setText(this.tip_unit_labels[0], _('KiB/s'));
             } else if (this.tip_vals[0] < 1048576) {
-                this.text_items[2].text = Style.netunits_mbytes();
-                this.menu_items[1].text = this.tip_unit_labels[0].text = _('MiB/s');
+                setText(this.text_items[2], Style.netunits_mbytes());
+                setText(this.menu_items[1], _('MiB/s'));
+                setText(this.tip_unit_labels[0], _('MiB/s'));
                 this.tip_vals[0] = (this.tip_vals[0] / 1024).toPrecision(3);
             } else {
-                this.text_items[2].text = Style.netunits_gbytes();
-                this.menu_items[1].text = this.tip_unit_labels[0].text = _('GiB/s');
+                setText(this.text_items[2], Style.netunits_gbytes());
+                setText(this.menu_items[1], _('GiB/s'));
+                setText(this.tip_unit_labels[0], _('GiB/s'));
                 this.tip_vals[0] = (this.tip_vals[0] / 1048576).toPrecision(3);
             }
             if (this.tip_vals[2] < 1024) {
-                this.text_items[5].text = Style.netunits_kbytes();
-                this.menu_items[4].text = this.tip_unit_labels[2].text = _('KiB/s');
+                setText(this.text_items[5], Style.netunits_kbytes());
+                setText(this.menu_items[4], _('KiB/s'));
+                setText(this.tip_unit_labels[2], _('KiB/s'));
             } else if (this.tip_vals[2] < 1048576) {
-                this.text_items[5].text = Style.netunits_mbytes();
-                this.menu_items[4].text = this.tip_unit_labels[2].text = _('MiB/s');
+                setText(this.text_items[5], Style.netunits_mbytes());
+                setText(this.menu_items[4], _('MiB/s'));
+                setText(this.tip_unit_labels[2], _('MiB/s'));
                 this.tip_vals[2] = (this.tip_vals[2] / 1024).toPrecision(3);
             } else {
-                this.text_items[5].text = Style.netunits_gbytes();
-                this.menu_items[4].text = this.tip_unit_labels[2].text = _('GiB/s');
+                setText(this.text_items[5], Style.netunits_gbytes());
+                setText(this.menu_items[4], _('GiB/s'));
+                setText(this.tip_unit_labels[2], _('GiB/s'));
                 this.tip_vals[2] = (this.tip_vals[2] / 1048576).toPrecision(3);
             }
         }
 
         if (Style.get('') !== '-compact') {
-            this.menu_items[0].text = this.text_items[1].text = this.tip_vals[0].toString();
-            this.menu_items[3].text = this.text_items[4].text = this.tip_vals[2].toString();
+            setText(this.menu_items[0], this.tip_vals[0].toString());
+            setText(this.text_items[1], this.tip_vals[0].toString());
+            setText(this.menu_items[3], this.tip_vals[2].toString());
+            setText(this.text_items[4], this.tip_vals[2].toString());
         } else {
-            this.menu_items[0].text = this.text_items[1].text = this._pad(this.tip_vals[0].toString(), 4);
-            this.menu_items[3].text = this.text_items[4].text = this._pad(this.tip_vals[2].toString(), 4);
+            setText(this.menu_items[0], this._pad(this.tip_vals[0].toString(), 4));
+            setText(this.text_items[1], this._pad(this.tip_vals[0].toString(), 4));
+            setText(this.menu_items[3], this._pad(this.tip_vals[2].toString(), 4));
+            setText(this.text_items[4], this._pad(this.tip_vals[2].toString(), 4));
         }
     }
     create_text_items() {
@@ -2924,19 +3035,20 @@ const Swap = class SystemMonitor_Swap extends ElementBase {
     }
     _apply() {
         if (this.total === 0) {
-            this.vals = this.tip_vals = [0];
+            this.vals = [0];
+            this.tip_vals = [0];
         } else {
             this.vals[0] = this.swap / this.total;
             this.tip_vals[0] = Math.round(this.vals[0] * 100);
         }
-        this.text_items[0].text = this.tip_vals[0].toString();
-        this.menu_items[0].text = this.tip_vals[0].toString();
+        setText(this.text_items[0], this.tip_vals[0].toString());
+        setText(this.menu_items[0], this.tip_vals[0].toString());
         if (this.extension._Style.get('') !== '-compact') {
-            this.menu_items[3].text = this._pad(this.swap) +
-                ' / ' + this._pad(this.total);
+            setText(this.menu_items[3], this._pad(this.swap) +
+                ' / ' + this._pad(this.total));
         } else {
-            this.menu_items[3].text = this._pad(this.swap) +
-                '/' + this._pad(this.total);
+            setText(this.menu_items[3], this._pad(this.swap) +
+                '/' + this._pad(this.total));
         }
     }
 
@@ -3012,6 +3124,8 @@ const Thermal = class SystemMonitor_Thermal extends ElementBase {
 
         this.menu_sensors = [];
         this.menu_temps = ['--', '--', '--', '--'];
+        // in-flight flags for the async sysfs reads, keyed by slot
+        this._busy = {};
 
         const Schema = extension._Schema;
         Schema.connect('changed::' + this.elt + '-sensor-label', this.refresh.bind(this));
@@ -3037,24 +3151,22 @@ const Thermal = class SystemMonitor_Thermal extends ElementBase {
             sfile = this.sensors[label];
         }
         if (sfile === undefined) {
-            const validLabels = Object.keys(this.sensors);
-            // Hardware labels change between kernels (e.g. an old
-            // "alienware_wmi - CPU" sensor disappears after a driver
-            // update). Pick the first real sensor instead of warning on
-            // every refresh and showing "--" forever.
-            if (validLabels.length > 0) {
-                const fallback = validLabels[0];
-                if (this.display_error) {
-                    sm_log(`Invalid thermal sensor label: "${label}" ` +
-                        `(valid choices: ${validLabels.join(', ')}); ` +
-                        `switching to "${fallback}"`, 'warning');
-                    this.display_error = false;
-                }
-                Schema.set_string(this.elt + '-sensor-label', fallback);
+            // Never write the setting from the poll path. Hardware labels do
+            // change between kernels, but a silent switch overwrote the user's
+            // choice for good, and a sensor that loads later would never be
+            // picked back up. Show "--" and say so once per label.
+            this.temperature = '-- ';
+            if (this._missingLabel !== label) {
+                this._missingLabel = label;
+                const validLabels = Object.keys(this.sensors).join(', ');
+                sm_log(`Thermal sensor "${label}" not found; showing "--" ` +
+                    `(valid choices: ${validLabels}). Pick one in preferences.`, 'warn');
             }
             return;
         }
-        if (!try_read_int_file(sfile, value => this.temperature = Math.round(value / 1000)) && this.display_error) {
+        this._missingLabel = null;
+        if (!try_read_int_file_once(this._busy, 'temp', sfile, value => this.temperature = Math.round(value / 1000)) &&
+            this.display_error) {
             sm_log(`Error reading thermal sensor file: ${sfile}`, 'error');
             this.display_error = false;
         }
@@ -3079,37 +3191,39 @@ const Thermal = class SystemMonitor_Thermal extends ElementBase {
     read_menu_temps() {
         for (let i = 0; i < 4; i++) {
             const sfile = this.menu_sensors[i];
-            if (sfile) {
-                const idx = i;
-                try_read_int_file(sfile, value => {
-                    this.menu_temps[idx] = Math.round(value / 1000);
-                });
-            } else {
+            if (!sfile) {
                 this.menu_temps[i] = '--';
+                continue;
             }
+            const idx = i;
+            try_read_int_file_once(this._busy, 'menu' + idx, sfile, value => {
+                this.menu_temps[idx] = Math.round(value / 1000);
+            });
         }
     }
     _apply() {
-        this.text_items[0].text = this.temperature_text();
+        const text = this.temperature_text();
+        setText(this.text_items[0], text);
         this.temp_over_threshold = this.temperature > this.extension._Schema.get_int('thermal-threshold');
-        this.vals = [this.temperature];
-        this.tip_vals[0] = this.temperature_text();
-        this.text_items[1].text = this.temperature_symbol();
-        this.tip_unit_labels[0].text = _(this.temperature_symbol());
-
+        // a missing reading plots as 0; the string '-- ' would break the chart's sum
+        this.vals = [Number.isFinite(this.temperature) ? this.temperature : 0];
+        this.tip_vals[0] = text;
         const sym = this.temperature_symbol();
+        setText(this.text_items[1], sym);
+        setText(this.tip_unit_labels[0], _(sym));
+
         const Schema = this.extension._Schema;
         for (let i = 0; i < 4; i++) {
             const t = this.menu_temps[i];
             const val = typeof t === 'number' ? this.temperature_text(t) : '--';
             const fullLabel = Schema.get_string(this.elt + '-menu-sensor-label-' + (i + 1));
             const sn = this._short_name(fullLabel);
-            
+
             if (this.menu_item_labels && this.menu_item_labels[i]) {
-                this.menu_item_labels[i].text = sn ? sn + ': ' + val : '--';
+                setText(this.menu_item_labels[i], sn ? sn + ': ' + val : '--');
             }
             if (this.menu_item_symbols && this.menu_item_symbols[i]) {
-                this.menu_item_symbols[i].text = typeof t === 'number' ? sym : '';
+                setText(this.menu_item_symbols[i], typeof t === 'number' ? sym : '');
             }
         }
     }
@@ -3201,6 +3315,7 @@ const Fan = class SystemMonitor_Fan extends ElementBase {
         this.tip_format(_('rpm'));
 
         this.menu_rpms = [0, 0];
+        this._busy = {};
 
         const Schema = extension._Schema;
         Schema.connect('changed::' + this.elt + '-sensor-label', this.refresh.bind(this));
@@ -3222,17 +3337,26 @@ const Fan = class SystemMonitor_Fan extends ElementBase {
             this.sensors = check_sensors('fan', { fresh: true });
             sfile = this.sensors[label];
         }
-        if (sfile === undefined && this.display_error) {
-            const validLabels = Object.keys(this.sensors).join(', ');
-            sm_log(`Invalid fan sensor label: "${label}" (valid choices: ${validLabels})`, 'error');
-            this.display_error = false;
+        if (sfile === undefined) {
+            // Same rule as Thermal: never rewrite the setting from the poll
+            // path. Show "--" and report once per label.
+            this.rpm = '--';
+            if (this._missingLabel !== label) {
+                this._missingLabel = label;
+                const validLabels = Object.keys(this.sensors).join(', ');
+                sm_log(`Fan sensor "${label}" not found; showing "--" (valid choices: ${validLabels})`, 'warn');
+            }
             return;
         }
-        if (!try_read_int_file(sfile, value => this.rpm = value) && this.display_error) {
+        this._missingLabel = null;
+        if (!try_read_int_file_once(this._busy, 'rpm', sfile, value => this.rpm = value) && this.display_error) {
             sm_log(`Error reading fan sensor file: ${sfile}`, 'error');
             this.display_error = false;
         }
-        if (sfile) {
+        // The limits belong to the sensor file, so read them once per file
+        // rather than on every tick.
+        if (sfile !== this._limitsFile) {
+            this._limitsFile = sfile;
             try_read_int_file(sfile.replace(/_input$/, '_min'), value => this.min = value);
             try_read_int_file(sfile.replace(/_input$/, '_max'), value => this.max = value);
         }
@@ -3243,7 +3367,7 @@ const Fan = class SystemMonitor_Fan extends ElementBase {
             const mf = ml ? this.sensors[ml] : undefined;
             if (mf) {
                 const idx = i - 1;
-                try_read_int_file(mf, value => {
+                try_read_int_file_once(this._busy, 'menu' + idx, mf, value => {
                     this.menu_rpms[idx] = value;
                 });
             } else {
@@ -3252,9 +3376,12 @@ const Fan = class SystemMonitor_Fan extends ElementBase {
         }
     }
     _apply() {
-        this.text_items[0].text = this.rpm.toString();
-        this.vals = [this.rpm];
-        this.tip_vals[0] = this.rpm;
+        const known = Number.isFinite(this.rpm);
+        const text = known ? this.rpm.toString() : '--';
+        setText(this.text_items[0], text);
+        // a missing reading plots as 0, never as the string '--'
+        this.vals = [known ? this.rpm : 0];
+        this.tip_vals[0] = text;
 
         const Schema = this.extension._Schema;
         for (let i = 0; i < 2; i++) {
@@ -3262,12 +3389,12 @@ const Fan = class SystemMonitor_Fan extends ElementBase {
             const val = rpm >= 0 ? rpm.toString() : '--';
             const fullLabel = Schema.get_string(this.elt + '-menu-sensor-label-' + (i + 1));
             const sn = fullLabel ? this._short_name(fullLabel) : '';
-            
+
             if (this.menu_item_labels && this.menu_item_labels[i]) {
-                this.menu_item_labels[i].text = sn ? sn + ': ' + val : '--';
+                setText(this.menu_item_labels[i], sn ? sn + ': ' + val : '--');
             }
             if (this.menu_item_symbols && this.menu_item_symbols[i]) {
-                this.menu_item_symbols[i].text = rpm >= 0 ? _('rpm') : '';
+                setText(this.menu_item_symbols[i], rpm >= 0 ? _('rpm') : '');
             }
         }
     }
@@ -3327,6 +3454,10 @@ const Fan = class SystemMonitor_Fan extends ElementBase {
     }
 }
 
+// When no GPU tool answers, the probe chain (nvidia-smi, lsmod, glxinfo) is
+// not run again until this much time has passed.
+const GPU_RETRY_US = 60 * 1000000;
+
 const Gpu = class SystemMonitor_Gpu extends ElementBase {
     constructor(extension) {
         super(extension, {
@@ -3339,6 +3470,10 @@ const Gpu = class SystemMonitor_Gpu extends ElementBase {
         this.item_name = _('GPU');
         this.mem = 0;
         this.total = 0;
+        // 'nvidia' | 'amdgpu' | 'glx', set by the first script run that answers.
+        // undefined means probe again on the next refresh.
+        this._gpuBackend = undefined;
+        this._gpuRetryAt = 0;
         this.tip_format();
         // The first refresh spawns gpu_usage.sh; run it after the panel is
         // built instead of inside the unlock-time enable() burst.
@@ -3399,13 +3534,32 @@ const Gpu = class SystemMonitor_Gpu extends ElementBase {
             }
             return;
         }
+        // Nothing answered recently: wait before probing again, rather than
+        // running bash + lsmod + glxinfo on every tick of a machine with no GPU tool.
+        if (this._gpuBackend === undefined && GLib.get_monotonic_time() < this._gpuRetryAt)
+            return;
         try {
             this._gpuCancellable ??= new Gio.Cancellable();
-            let path = this.extension.dir ? this.extension.dir.get_child('subsystems').get_child('system-monitor').get_path() : (this.extension.path + '/subsystems/system-monitor');
-            let script = ['/usr/bin/env', 'bash', path + '/gpu_usage.sh'];
+            let argv;
+            if (this._gpuBackend === 'nvidia') {
+                // Known backend: call nvidia-smi directly, no bash and no probing.
+                argv = ['nvidia-smi', '-i', '0',
+                    '--query-gpu=memory.total,memory.used,utilization.gpu',
+                    '--format=csv,noheader,nounits'];
+                this._gpuRunMode = 'nvidia';
+            } else {
+                let path = this.extension.dir ? this.extension.dir.get_child('subsystems').get_child('system-monitor').get_path() : (this.extension.path + '/subsystems/system-monitor');
+                argv = ['/usr/bin/env', 'bash', path + '/gpu_usage.sh'];
+                // With a backend known, the script runs only that one: no
+                // lsmod, no glxinfo, no nvidia-smi probe on each tick.
+                this._gpuRunMode = this._gpuBackend ?? 'probe';
+                if (this._gpuBackend)
+                    argv.push(this._gpuBackend);
+            }
 
-            // Create subprocess and capture STDOUT
-            let proc = Gio.Subprocess.new(script, Gio.SubprocessFlags.STDOUT_PIPE);
+            // Stderr is silenced: a failing nvidia-smi writes on every tick
+            let proc = Gio.Subprocess.new(argv,
+                Gio.SubprocessFlags.STDOUT_PIPE | Gio.SubprocessFlags.STDERR_SILENCE);
             this._gpuInFlight = true;
             this._gpuProc = proc;
             this._gpuStartedAt = GLib.get_monotonic_time();
@@ -3413,6 +3567,9 @@ const Gpu = class SystemMonitor_Gpu extends ElementBase {
             proc.communicate_utf8_async(null, this._gpuCancellable, this._handleOutput.bind(this));
         } catch (err) {
             this._gpuInFlight = false;
+            // a missing binary would fail on every tick: probe again later instead
+            this._gpuBackend = undefined;
+            this._gpuRetryAt = GLib.get_monotonic_time() + GPU_RETRY_US;
             console.error(err.message);
         }
     }
@@ -3451,23 +3608,54 @@ const Gpu = class SystemMonitor_Gpu extends ElementBase {
     _handleOutput(proc, result) {
         this._gpuInFlight = false;
         this._gpuProc = null;
-        let ok, output;
+        const mode = this._gpuRunMode;
+        let output;
         try {
-            [ok, output] = proc.communicate_utf8_finish(result);
+            [, output] = proc.communicate_utf8_finish(result);
         } catch (e) {
-            if (e.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.CANCELLED))
+            if (e.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.CANCELLED)) {
                 proc.force_exit();
-            else if (!this._gpuDestroyed)
+                return;
+            }
+            if (!this._gpuDestroyed) {
                 console.error('gpu_usage.sh invocation failed: ' + e.message);
+                this._gpuBackend = undefined;
+                this._gpuRetryAt = GLib.get_monotonic_time() + GPU_RETRY_US;
+            }
             return;
         }
         if (this._gpuDestroyed)
             return;
-        if (ok) {
-            this._readTemperature(output);
-        } else {
-            console.error('gpu_usage.sh invocation failed');
+        output = output ?? '';
+        // The exit status is the real success signal; the communicate call only
+        // reports that the pipes were read.
+        const succeeded = proc.get_successful();
+
+        if (mode === 'nvidia') {
+            // Direct nvidia-smi prints "total, used, utilization". On failure
+            // go back to the script, which probes every backend again.
+            const values = output.trim().split(/\s*,\s*/);
+            if (succeeded && values.length === 3) {
+                this._readTemperature(values.join('\n'));
+            } else {
+                this._gpuBackend = undefined;
+            }
+            return;
         }
+
+        // The script's last line names the backend that answered.
+        const lines = output.trim().split('\n');
+        const tag = lines[lines.length - 1];
+        const accepted = mode === 'probe' ? ['nvidia', 'amdgpu', 'glx'] : [mode];
+        if (succeeded && accepted.includes(tag)) {
+            this._gpuBackend = tag;
+        } else {
+            // Nothing answered: wait before probing again, instead of running the
+            // whole chain on every tick.
+            this._gpuBackend = undefined;
+            this._gpuRetryAt = GLib.get_monotonic_time() + GPU_RETRY_US;
+        }
+        this._readTemperature(output);
     }
     _sanitizeUsageValue(val) {
         val = parseInt(val);
@@ -3518,7 +3706,7 @@ const Gpu = class SystemMonitor_Gpu extends ElementBase {
     _apply() {
         const Style = this.extension._Style;
         const Locale = this.extension._Locale;
-        this.tip_unit_labels[1].text = "/ " + this.total + " " + this.menu_items[4].text;
+        setText(this.tip_unit_labels[1], "/ " + this.total + " " + this.menu_items[4].text);
         if (this.total === 0) {
             this.vals = [0, 0];
             this.tip_vals = [0, 0];
@@ -3529,16 +3717,13 @@ const Gpu = class SystemMonitor_Gpu extends ElementBase {
             this.vals = [this.percentage, this.mem / this.total * 100 - this.percentage];
             this.tip_vals = [Math.round(this.vals[0]), this.mem];
         }
-        this.text_items[0].text = this.tip_vals[0].toString();
-        this.menu_items[0].text = this.tip_vals[0].toLocaleString(Locale);
+        setText(this.text_items[0], this.tip_vals[0].toString());
+        setText(this.menu_items[0], this.tip_vals[0].toLocaleString(Locale));
 
-        if (Style.get('') !== '-compact') {
-            this.menu_items[3].text = this._pad(this.mem).toLocaleString(Locale) +
-                '  /  ' + this._pad(this.total).toLocaleString(Locale);
-        } else {
-            this.menu_items[3].text = this._pad(this.mem).toLocaleString(Locale) +
-                '/' + this._pad(this.total).toLocaleString(Locale);
-        }
+        const memText = Style.get('') !== '-compact'
+            ? this._pad(this.mem).toLocaleString(Locale) + '  /  ' + this._pad(this.total).toLocaleString(Locale)
+            : this._pad(this.mem).toLocaleString(Locale) + '/' + this._pad(this.total).toLocaleString(Locale);
+        setText(this.menu_items[3], memText);
     }
     create_text_items() {
         const Style = this.extension._Style;
@@ -3714,6 +3899,9 @@ export default class SystemMonitorExtension extends Extension {
 
         this._menuIsOpen = false;
         this.menuTimeout = null;
+        // Created before the CPU and Freq items, which read through it on their
+        // first update, and destroyed in disable().
+        this._freqSampler = new CpuFreqSampler(cpuCount());
 
         if (this._MountsMonitor) {
             this._MountsMonitor.connect();
@@ -3796,15 +3984,31 @@ export default class SystemMonitorExtension extends Extension {
         change_usage(this);
         this._Schema.connect('changed::disk-usage-style', change_usage);
 
+        // Keys that change the layout rebuild the whole applet (~200 ms each).
+        // Changing several at once, as a preferences edit does, used to queue
+        // several rebuilds. One idle callback now does a single rebuild;
+        // disable() removes it, so a lock in between cancels the rebuild.
         const restartApplet = () => {
-            if (!this.__sm) return;
-            this.disable();
-            this.enable();
+            if (!this.__sm || this._restartSourceId)
+                return;
+            this._restartSourceId = GLib.idle_add(GLib.PRIORITY_DEFAULT_IDLE, () => {
+                // clear first: disable() would otherwise remove the running source
+                this._restartSourceId = 0;
+                if (!this.__sm)
+                    return GLib.SOURCE_REMOVE;
+                this.disable();
+                this.enable();
+                return GLib.SOURCE_REMOVE;
+            });
         };
 
+        // Not listed: battery-position (the battery item is not built, so the
+        // key has no effect). cpu-individual-cores changes the number of CPU
+        // items, which only a rebuild can do.
         const restartKeys = [
             'compact-display',
             'cpu-position',
+            'cpu-individual-cores',
             'freq-position',
             'memory-position',
             'swap-position',
@@ -3813,7 +4017,6 @@ export default class SystemMonitorExtension extends Extension {
             'gpu-position',
             'thermal-position',
             'fan-position',
-            'battery-position',
         ];
         for (const k of restartKeys) {
             this._Schema.connect(`changed::${k}`, restartApplet);
@@ -3831,6 +4034,11 @@ export default class SystemMonitorExtension extends Extension {
                     this.__sm.pie.start_refresh();
                     this.__sm.bar.start_refresh();
 
+                    // a re-open before the close handler ran must not leak the old source
+                    if (this.menuTimeout) {
+                        GLib.Source.remove(this.menuTimeout);
+                        this.menuTimeout = null;
+                    }
                     this.menuTimeout = GLib.timeout_add_seconds(
                         GLib.PRIORITY_DEFAULT,
                         5,
@@ -3877,6 +4085,12 @@ export default class SystemMonitorExtension extends Extension {
                 this.menuTimeout = null;
             }
 
+            // a restart queued by a settings change must not run after this
+            if (this._restartSourceId) {
+                GLib.Source.remove(this._restartSourceId);
+                this._restartSourceId = 0;
+            }
+
             if (this._Schema && this._schemaSignalIds) {
                 for (const id of this._schemaSignalIds) {
                     try {
@@ -3912,6 +4126,9 @@ export default class SystemMonitorExtension extends Extension {
                     } catch (_) {}
                 }
             }
+            // after the elements: their last reads may still be in flight
+            this._freqSampler?.destroy();
+            this._freqSampler = null;
             PanelHost.removeStatusItem('system-monitor');
             this.__sm = null;
         } finally {

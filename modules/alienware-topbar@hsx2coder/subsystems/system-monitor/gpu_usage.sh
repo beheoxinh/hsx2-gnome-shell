@@ -25,41 +25,76 @@ checkcommand()
 	command -v "$1" > /dev/null 2>&1
 }
 
-# This will print three lines. The first one is the the total vRAM available,
-# the second one is the used vRAM and the third on is the GPU usage in %.
+# Output contract: three value lines (vRAM total in MB, vRAM used in MB, GPU
+# usage in %), then one backend tag line (nvidia, amdgpu or glx). The extension
+# keeps the tag and passes it back as the first argument on later ticks, so
+# only the known backend runs. Re-probing lsmod and glxinfo every refresh
+# spawned processes and kept the dGPU awake.
+#
+# With no argument the backends are tried in order. A backend prints nothing
+# unless all of its values were read, so a failed probe never leaves a partial
+# result behind.
+
 # One nvidia-smi call instead of two (--list-gpus probe + query): every call
 # initialises NVML and wakes the dGPU out of runtime D3.
-if checkcommand nvidia-smi && \
-   nv_out=$(nvidia-smi -i 0 --query-gpu=memory.total,memory.used,utilization.gpu --format=csv,noheader,nounits 2>/dev/null) && \
-   [ -n "$nv_out" ]; then
+emit_nvidia()
+{
+	checkcommand nvidia-smi || return 1
+	nv_out=$(nvidia-smi -i 0 --query-gpu=memory.total,memory.used,utilization.gpu --format=csv,noheader,nounits 2>/dev/null) || return 1
+	[ -n "$nv_out" ] || return 1
 	printf '%s\n' "$nv_out" | while IFS=', ' read -r a b c; do echo "$a"; echo "$b"; echo "$c"; done
+	echo nvidia
+}
 
-elif lsmod | grep amdgpu > /dev/null; then
+emit_amdgpu()
+{
+	# /proc/modules avoids forking lsmod on every probe.
+	grep -q '^amdgpu ' /proc/modules 2>/dev/null || return 1
+
 	# Set `card0` or `card1` here. For some reason `card1` might be used instead.
- 	# This could have something to do with Ryzen integrated GPUs.
- 	# There could be a drop down selector in the UI.
- 	if [ -e /sys/class/drm/card0 ]; then
-  		card=card0
-    	else
-     		card=card1
-       	fi
-	total=$(cat /sys/class/drm/$card/device/mem_info_vram_total)
-	echo $(($total / 1024 / 1024))
+	# This could have something to do with Ryzen integrated GPUs.
+	# There could be a drop down selector in the UI.
+	if [ -e /sys/class/drm/card0 ]; then
+		card=card0
+	else
+		card=card1
+	fi
+	dev=/sys/class/drm/$card/device
 
-	used=$(cat /sys/class/drm/$card/device/mem_info_vram_used)
-	echo $(($used / 1024 / 1024))
+	total=$(cat "$dev/mem_info_vram_total" 2>/dev/null) || return 1
+	used=$(cat "$dev/mem_info_vram_used" 2>/dev/null) || return 1
+	busy=$(cat "$dev/gpu_busy_percent" 2>/dev/null) || return 1
 
-	cat /sys/class/drm/$card/device/gpu_busy_percent
+	echo $((total / 1024 / 1024))
+	echo $((used / 1024 / 1024))
+	echo "$busy"
+	echo amdgpu
+}
 
-elif checkcommand glxinfo; then
-	TOTALVRAM=$(glxinfo | grep -A2 -i GL_NVX_gpu_memory_info | grep -E -i 'dedicated')
+emit_glx()
+{
+	checkcommand glxinfo || return 1
+	# glxinfo is slow, so run it once and parse the saved output.
+	glx_out=$(glxinfo 2>/dev/null) || return 1
+
+	TOTALVRAM=$(printf '%s\n' "$glx_out" | grep -A2 -i GL_NVX_gpu_memory_info | grep -E -i 'dedicated')
 	TOTALVRAM=${TOTALVRAM##*:[[:blank:]]}
 	TOTALVRAM=${TOTALVRAM%%[[:blank:]]MB*}
-	AVAILVRAM=$(glxinfo | grep -A4 -i GL_NVX_gpu_memory_info | grep -E -i 'available dedicated')
+	AVAILVRAM=$(printf '%s\n' "$glx_out" | grep -A4 -i GL_NVX_gpu_memory_info | grep -E -i 'available dedicated')
 	AVAILVRAM=${AVAILVRAM##*:[[:blank:]]}
 	AVAILVRAM=${AVAILVRAM%%[[:blank:]]MB*}
-	let FREEVRAM=TOTALVRAM-AVAILVRAM
-	echo "$TOTALVRAM"
-	echo "$FREEVRAM"
+	[ -n "$TOTALVRAM" ] || return 1
 
-fi
+	# GLX exposes no usage counter, so report 0 rather than leave the slot empty.
+	echo "$TOTALVRAM"
+	echo $((TOTALVRAM - AVAILVRAM))
+	echo 0
+	echo glx
+}
+
+case "$1" in
+	nvidia) emit_nvidia ;;
+	amdgpu) emit_amdgpu ;;
+	glx)    emit_glx ;;
+	*)      emit_nvidia || emit_amdgpu || emit_glx ;;
+esac

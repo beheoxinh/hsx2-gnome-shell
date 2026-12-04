@@ -229,6 +229,12 @@ class PanelHostImpl {
             logError(new Error('no panel'), `[alienware-topbar] cannot add ${role}`);
             return null;
         }
+        // Adding the indicator that already holds the role: just place it.
+        if (Main.panel.statusArea?.[role] === indicator) {
+            this.#owned.set(role, indicator);
+            this.moveStatusItem(role, boxName, position);
+            return indicator;
+        }
         if (Main.panel.statusArea?.[role]) {
             try {
                 const old = Main.panel.statusArea[role];
@@ -323,6 +329,26 @@ class PanelHostImpl {
             if (_isSafeActor(actor))
                 actor.destroy();
         } catch (_) {}
+        return true;
+    }
+
+    /**
+     * Move an indicator PanelHost added to another box without destroying
+     * it. Re-adding would destroy the live actor first (it is the one held
+     * under the role) and then insert the disposed one.
+     */
+    moveStatusItem(role, box = 'right', position = 0) {
+        const indicator = this.getStatusItem(role);
+        const target = this.getBox(box);
+        const container = indicator?.container;
+        if (!target || !_isSafeActor(container))
+            return false;
+        const parent = container.get_parent();
+        if (parent === target)
+            return true;
+        parent?.remove_child(container);
+        target.insert_child_at_index(container,
+            Math.min(position, target.get_n_children()));
         return true;
     }
 

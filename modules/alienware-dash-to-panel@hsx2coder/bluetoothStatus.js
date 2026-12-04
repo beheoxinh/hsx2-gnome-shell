@@ -611,6 +611,8 @@ export const BluetoothStatus = GObject.registerClass(
         GLib.PRIORITY_DEFAULT, intervalSec, () => {
           if ((Main.layoutManager.monitors?.length ?? 0) === 0 || Main.sessionMode?.isLocked)
             return GLib.SOURCE_CONTINUE
+          // Collapsed or hidden panel: nobody sees the label rotate.
+          if (!this.is_mapped()) return GLib.SOURCE_CONTINUE
           this._advanceRoller()
           return GLib.SOURCE_CONTINUE
         },

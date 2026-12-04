@@ -85,9 +85,12 @@ export const Options = class Options {
                 GLib.PRIORITY_DEFAULT,
                 100,
                 () => {
+                    // Cleared before apply(): apply() can emit 'changed'
+                    // synchronously, which arms a new timer that must not
+                    // be overwritten with 0 (destroy() could not remove it).
+                    this._writeTimeoutId = 0;
                     this._gSettings.apply();
                     this._updateCachedSettings();
-                    this._writeTimeoutId = 0;
                     return GLib.SOURCE_REMOVE;
                 }
             );
@@ -265,6 +268,9 @@ export const Options = class Options {
     }
 
     set(option, value) {
+        // Widgets bound in prefs can outlive destroy() by a main-loop turn.
+        if (!this._gSettings)
+            return;
         const [format, key] = this.options[option];
         switch (format) {
         case 'string':
@@ -281,7 +287,7 @@ export const Options = class Options {
 
     getDefault(option) {
         const [, key] = this.options[option];
-        return this._gSettings.get_default_value(key).deep_unpack();
+        return this._gSettings?.get_default_value(key).deep_unpack() ?? '';
     }
 
     connect(name, callback) {

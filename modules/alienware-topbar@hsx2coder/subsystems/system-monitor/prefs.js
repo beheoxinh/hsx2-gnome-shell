@@ -13,8 +13,10 @@ import { ExtensionPreferences, gettext as _ } from "resource:///org/gnome/Shell/
 import { check_sensors } from './common.js';
 import { attachCommandTools } from '../../../../lib/ui/appPicker.js';
 
-// Order of the widgets when no position has been saved yet.
-const WIDGET_TYPES = ['cpu', 'freq', 'memory', 'swap', 'net', 'disk', 'gpu', 'thermal', 'fan', 'battery'];
+// Order of the widgets when no position has been saved yet. 'battery' is not
+// listed: the battery widget is not built (its constructor is disabled in
+// extension.js), so a row here would only offer settings that do nothing.
+const WIDGET_TYPES = ['cpu', 'freq', 'memory', 'swap', 'net', 'disk', 'gpu', 'thermal', 'fan'];
 
 String.prototype.capitalize = function () {
     return this.replace(/(^|\s)([a-z])/g, function (m, p1, p2) {
@@ -275,13 +277,6 @@ const SMWidgetRow = GObject.registerClass({
                     menuTitle: _('Menu Fan %d'),
                 });
                 break;
-            case 'battery': {
-                this._addColorsItem(['battery-batt0-color']);
-                const time = new Adw.SwitchRow({ title: _('Show Time Remaining') });
-                s.bind('battery-time', time, 'active', Gio.SettingsBindFlags.DEFAULT);
-                this.add_row(time);
-                break;
-            }
             default:
                 break;
         }

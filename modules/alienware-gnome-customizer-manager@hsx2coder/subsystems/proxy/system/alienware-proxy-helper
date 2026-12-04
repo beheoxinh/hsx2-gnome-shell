@@ -277,10 +277,17 @@ def parse(raw):
         raise InputError('dns must be an object')
     cfg['dns'] = choice(dns.get('preset'), 'dns.preset', [*DNS_PRESETS, 'custom'], 'cloudflare')
     if cfg['dns'] == 'custom':
-        url = urllib.parse.urlsplit(text(dns.get('url'), 'dns.url', 512, allow_empty=False))
+        # urlsplit() and .port raise ValueError on a bad bracketed host or a
+        # non-numeric / out-of-range port: report it as bad input (exit 2),
+        # not as a helper crash with a traceback
+        try:
+            url = urllib.parse.urlsplit(text(dns.get('url'), 'dns.url', 512, allow_empty=False))
+            url_port = url.port
+        except ValueError:
+            raise InputError('dns.url is not a valid URL')
         if url.scheme != 'https' or not url.hostname:
             raise InputError('dns.url must be an https:// URL')
-        cfg['dns_url'] = (host(url.hostname, 'dns.url host'), url.port or 443,
+        cfg['dns_url'] = (host(url.hostname, 'dns.url host'), url_port or 443,
                           url.path or '/dns-query')
 
     cfg['domains'], cfg['cidrs'] = parse_bypass(req.get('bypass'))

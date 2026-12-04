@@ -24,7 +24,12 @@ function call(fn, finish, ...args) {
     });
 }
 
-/** @returns {Promise<string>} '' when no password is stored */
+/**
+ * @returns {Promise<string|null>} '' when no password is stored, null when
+ *   the keyring could not be read (locked, service gone). Callers must not
+ *   treat null as "no password": applying an empty password would log the
+ *   proxy out and cut the network.
+ */
 export async function lookupPassword(profileId, cancellable = null) {
     try {
         return await call(Secret.password_lookup, Secret.password_lookup_finish,
@@ -32,7 +37,7 @@ export async function lookupPassword(profileId, cancellable = null) {
     } catch (e) {
         if (!e.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.CANCELLED))
             logError(e, '[proxy] keyring lookup failed');
-        return '';
+        return null;
     }
 }
 

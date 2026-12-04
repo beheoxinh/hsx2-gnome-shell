@@ -458,6 +458,16 @@ export const TaskbarAppIcon = GObject.registerClass(
       this._timeoutsHandler.destroy()
       this._signalsHandler.destroy()
 
+      // The right-click menu lives in Main.uiGroup and is not destroyed
+      // with its source icon: every taskbar rebuild (each lock/unlock)
+      // left the menu, its closures and this icon alive. Handlers are
+      // already gone above, so closing it cannot call back into us; the
+      // menu manager drops it on 'destroy'.
+      if (this._menu) {
+        this._menu.destroy()
+        this._menu = null
+      }
+
       this._previewMenu.close(true)
     }
 

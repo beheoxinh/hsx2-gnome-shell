@@ -123,6 +123,13 @@ export default class GnomeCustomizerManagerExtension extends Extension {
             logError(e, '[GCM] notification subsystem start failed');
         }
 
+        // classes kept through the lock that this enable did not re-add
+        try {
+            this.#api.UIStyleClassFlushDeferred();
+        } catch (e) {
+            logError(e, '[GCM] deferred style class flush failed');
+        }
+
         log('[gnome-customizer-manager] API engine active');
     }
 

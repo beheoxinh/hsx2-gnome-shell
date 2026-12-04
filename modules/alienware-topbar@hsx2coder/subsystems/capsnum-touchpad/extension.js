@@ -161,6 +161,7 @@ const CapsNumIndicator = GObject.registerClass(
 
         _onSettingsChanged() {
             this._setupWidgets();
+            this._lastSyncKey = null;
             this._syncState();
         }
 
@@ -170,6 +171,14 @@ const CapsNumIndicator = GObject.registerClass(
             const showCaps = this._settings.get_boolean('show-caps-lock');
             const showNum = this._settings.get_boolean('show-num-lock');
             const hideWhenOff = this._settings.get_boolean('hide-when-off');
+
+            // The keymap emits state-changed for every modifier (each Shift
+            // or Ctrl press); restyling and easing both icons each time is
+            // wasted work when Caps/Num did not actually change.
+            const key = `${capsState}|${numState}|${showCaps}|${showNum}|${hideWhenOff}`;
+            if (key === this._lastSyncKey)
+                return;
+            this._lastSyncKey = key;
 
             const updateWidget = (widget, state, show, onIcon, offIcon) => {
                 if (show) {
@@ -380,7 +389,9 @@ export default class CapsNumTouchpadExtension extends Extension {
             this._settings.get_boolean('show-indicator') ? this._enableTouchpadIcon() : this._disableTouchpadIcon();
         });
 
-        this._onTouchpadStateChange();
+        // Sync the widgets only: enable() runs on every unlock, and a
+        // "Touchpad ON" toast each time the screen unlocks is noise.
+        this._onTouchpadStateChange(false);
     }
 
     disable() {
@@ -442,8 +453,10 @@ export default class CapsNumTouchpadExtension extends Extension {
         this._setTouchpadState(state === TouchpadState.Enabled ? TouchpadState.Disabled : TouchpadState.Enabled);
     }
 
-    _onTouchpadStateChange() {
+    _onTouchpadStateChange(notify = true) {
         const state = this._getTouchpadState();
+        const changed = state !== this._lastTouchpadState;
+        this._lastTouchpadState = state;
 
         if (this._touchpadIcon)
             this._touchpadIcon.updateState(state);
@@ -451,7 +464,7 @@ export default class CapsNumTouchpadExtension extends Extension {
         if (this._touchpadToggle)
             this._touchpadToggle.updateState(state);
 
-        if (this._settings.get_boolean('show-notifications')) {
+        if (notify && changed && this._settings.get_boolean('show-notifications')) {
             if (!this._notification)
                 this._notification = new NotificationWidget();
             const isOn = state === TouchpadState.Enabled;

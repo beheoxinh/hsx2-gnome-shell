@@ -30,6 +30,10 @@ const SHELL_STATUS = {
     OVERVIEW: 1,
 };
 
+// uiGroup classes whose removal was put off because the screen was locked.
+// Module scope: the API object is rebuilt on unlock, this set must survive it.
+const lockDeferredRemovals = new Set();
+
 /**
  * API to avoid calling GNOME Shell directly
  * and make all parts compatible with different GNOME Shell versions
@@ -1438,10 +1442,32 @@ export class API
     {
 
         try {
+        // kept on through the lock (see UIStyleClassRemove): already there,
+        // and St makes adding an existing class a no-op
+        lockDeferredRemovals.delete(classname);
         this._main.layoutManager.uiGroup.add_style_class_name(classname);
             } catch (e) {
             logError(e, 'GCM-API');
         }
+    }
+
+    /**
+     * Drop the classes whose removal was put off while locked and that the
+     * re-enable did not add back. Call once the module finished enabling.
+     *
+     * @returns {void}
+     */
+    UIStyleClassFlushDeferred()
+    {
+        const uiGroup = this._main.layoutManager.uiGroup;
+        for (const classname of lockDeferredRemovals) {
+            try {
+                uiGroup.remove_style_class_name(classname);
+            } catch (e) {
+                logError(e, 'GCM-API');
+            }
+        }
+        lockDeferredRemovals.clear();
     }
 
     /**
@@ -1455,6 +1481,16 @@ export class API
     {
 
         try {
+        // A class change on uiGroup restyles every actor in the shell. The
+        // lock disables this module and unlock enables it again, so each
+        // class used to be removed and re-added once per cycle, two full
+        // restyles while the shield fades. While locked, keep the class and
+        // let UIStyleClassFlushDeferred() drop it if unlock does not re-add it.
+        if (this._main.sessionMode?.isLocked &&
+            this._main.layoutManager.uiGroup.has_style_class_name(classname)) {
+            lockDeferredRemovals.add(classname);
+            return;
+        }
         this._main.layoutManager.uiGroup.remove_style_class_name(classname);
             } catch (e) {
             logError(e, 'GCM-API');

@@ -386,7 +386,16 @@ function _refreshMimeCache(hadMime) {
     if (!hadMime && !GLib.file_test(userPathFor('mimeinfo.cache'), GLib.FileTest.EXISTS))
         return;
     try {
-        Gio.Subprocess.new([tool, '-q', userDir()], Gio.SubprocessFlags.STDERR_SILENCE);
+        const proc = Gio.Subprocess.new([tool, '-q', userDir()], Gio.SubprocessFlags.STDERR_SILENCE);
+        // Nothing else waits on this child; without a wait it stays a zombie
+        // until the shell exits. wait_check also reports a failed refresh.
+        proc.wait_check_async(null, (p, res) => {
+            try {
+                p.wait_check_finish(res);
+            } catch (e) {
+                print(`desktop-icons: update-desktop-database failed: ${e.message}`);
+            }
+        });
     } catch {}
 }
 
