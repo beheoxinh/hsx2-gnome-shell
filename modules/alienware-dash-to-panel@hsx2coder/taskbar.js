@@ -207,6 +207,7 @@ export const TaskbarActor = GObject.registerClass(
         scrollview[orientation[0] + 'adjustment'].get_values()
       upper = Math.floor(upper)
       scrollview._dtpFadeSize = upper > pageSize ? this._delegate.iconSize : 0
+      this._delegate._maybeUpdateScrollviewFade()
 
       if (
         this._currentBackgroundColor !==
@@ -639,15 +640,18 @@ export const Taskbar = class extends EventEmitter {
   }
 
   _maybeUpdateScrollviewFade(adjustment) {
-    if (this._scrollView._dtpFadeSize) {
-      adjustment =
-        adjustment ||
-        this._scrollView[this.dtpPanel.getOrientation()[0] + 'adjustment']
-      let [value, , upper, , , pageSize] = adjustment.get_values()
+    adjustment =
+      adjustment ||
+      this._scrollView[this.dtpPanel.getOrientation()[0] + 'adjustment']
+    let [value, , upper, , , pageSize] = adjustment.get_values()
+    let hasFade = this._scrollView._dtpFadeSize > 0
 
-      this._fadeLeft.visible = value > 0
-      this._fadeRight.visible = value + pageSize < upper
-    }
+    // Opacity, not visibility: this also runs from TaskbarActor.vfunc_allocate,
+    // and showing/hiding a child there queues a relayout in the middle of the
+    // allocation pass (one extra relayout + "Can't update stage views ...
+    // needs an allocation"). Opacity only queues a redraw.
+    this._fadeLeft.opacity = hasFade && value > 0 ? 255 : 0
+    this._fadeRight.opacity = hasFade && value + pageSize < upper ? 255 : 0
   }
 
   _onScrollEvent(actor, event) {
@@ -691,8 +695,9 @@ export const Taskbar = class extends EventEmitter {
 
   _onScrollSizeChange(adjustment) {
     // Update minimization animation target position on scrollview change.
+    // The fades are refreshed by TaskbarActor.vfunc_allocate, once
+    // _dtpFadeSize matches the new adjustment values (here it is still stale).
     this._updateAppIcons()
-    this._maybeUpdateScrollviewFade()
 
     // When applications are ungrouped and there is some empty space on the horizontal taskbar,
     // force a fixed label width to prevent the icons from "wiggling" when an animation runs
