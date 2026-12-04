@@ -157,6 +157,9 @@ export const PanelManager = class {
 
     this._updatePanelElementPositions()
 
+    // the monitor layout these panels were built for, see _onMonitorsChanged
+    this._layoutSignature = this._getMonitorLayoutSignature()
+
     if (reset) return
 
     this.notificationsMonitor = new NotificationsMonitor()
@@ -832,7 +835,66 @@ export const PanelManager = class {
     // a reply that lands after disable() must not re-arm a reset on a
     // manager whose panels are already gone.
     if (this._disabled) return
+
+    // Mutter also emits monitors-changed when nothing a panel depends on
+    // changed (a Type-C/DP link re-training, a monitor waking up, a
+    // DisplayConfig re-apply). Rebuilding then blanks and re-lays out every
+    // panel on every monitor at once (a visible blink, ~100 ms of main
+    // thread), so only rebuild when the layout the panels were built for
+    // changed. A layout that changed and came back before the pending reset
+    // ran needs no reset either.
+    if (this._getMonitorLayoutSignature() === this._layoutSignature) {
+      if (this._resetTimeoutId) {
+        GLib.source_remove(this._resetTimeoutId)
+        this._resetTimeoutId = 0
+      }
+      this._rebindMonitors()
+      console.log('[dash-to-panel] monitors changed, same layout: panels kept')
+      return
+    }
+
+    console.log('[dash-to-panel] monitor layout changed: rebuilding panels')
     this._scheduleReset()
+  }
+
+  _getMonitorLayoutSignature() {
+    const lm = Main.layoutManager
+
+    return JSON.stringify([
+      lm.monitors.map((m) => [m.x, m.y, m.width, m.height, m.geometry_scale]),
+      lm.primaryIndex,
+      // per-monitor panel settings are keyed by these ids
+      PanelSettings.availableMonitors.map((m) => [m.id, m.primary]),
+      St.ThemeContext.get_for_stage(global.stage).scale_factor,
+    ])
+  }
+
+  // Same layout, but LayoutManager replaced every Monitor object. Panels are
+  // matched by identity (p.monitor == monitor) and read monitor.inFullscreen,
+  // which only the new objects keep up to date, so point them at those.
+  _rebindMonitors() {
+    const monitors = Main.layoutManager.monitors
+
+    this.dtpPrimaryMonitor =
+      monitors[this.dtpPrimaryMonitor?.index] ||
+      Main.layoutManager.primaryMonitor
+
+    this.allPanels.forEach((p) => {
+      p.monitor = monitors[p.monitor.index]
+      if (p.intellihide?._monitor) p.intellihide._monitor = p.monitor
+    })
+
+    // LayoutManager._updateBoxes() just moved the shell panelBox to the
+    // primary monitor origin. When it hosts our primary panel it belongs at
+    // the origin of its clip container, as _createPanel placed it.
+    if (this.primaryPanel && !this.primaryPanel.isStandalone) {
+      Main.layoutManager.panelBox.set_position(0, 0)
+      Main.layoutManager.panelBox.set_width(-1)
+    }
+
+    // the hot corners were rebuilt on the new Monitor objects, and the
+    // barriers are placed against them (hc._monitor == panel.monitor)
+    Main.layoutManager._updatePanelBarrier()
   }
 
   _scheduleReset() {
