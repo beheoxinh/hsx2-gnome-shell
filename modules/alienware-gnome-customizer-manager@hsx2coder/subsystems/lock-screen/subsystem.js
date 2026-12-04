@@ -6,6 +6,8 @@
  * password page an avatar in a thin frame, an underline-only entry with a focus
  * line, a sweep while verifying and a shake on a wrong password. The quick
  * settings button keeps its icons but does not open (see _lockQuickSettings).
+ * Notifications are slim cards, one per app with its newest message, in a list
+ * capped at about three and a half cards (see _notifications).
  *
  * The suite only runs in the 'user' session mode, yet this still works: the
  * shell builds the UnlockDialog (ScreenShield._ensureUnlockDialog) *before* it
@@ -37,6 +39,7 @@ import {UnlockDialog} from 'resource:///org/gnome/shell/ui/unlockDialog.js';
 import {AuthPrompt} from 'resource:///org/gnome/shell/gdm/authPrompt.js';
 import {InjectionManager} from 'resource:///org/gnome/shell/extensions/extension.js';
 import {formatDateWithCFormatString} from 'resource:///org/gnome/shell/misc/dateUtils.js';
+import {fixMarkup} from 'resource:///org/gnome/shell/misc/util.js';
 
 import {LockStatusStrip, StatusSources} from './strip.js';
 
@@ -73,7 +76,13 @@ const PROMPT = {
     well: 26,                   // spinner sits inside the entry, left of the eye icon
 };
 const SHAKE = [-14, 11, -7, 4, -1, 0];
-const BACK_LABEL = (GLib.get_language_names()[0] ?? '').startsWith('vi') ? 'Quay lại' : 'Back';
+const VI = (GLib.get_language_names()[0] ?? '').startsWith('vi');
+const BACK_LABEL = VI ? 'Quay lại' : 'Back';
+// Notifications at 1080p: list width and font size (the cards' CSS is in em), the
+// list's height cap (about three and a half cards; the rest scrolls under a fade)
+// and the room kept free below it for the unlock hint, and the strip when shown.
+const NOTIFS = {width: 380, font: 13, maxH: 196, top: 22, gap: 108, gapStrip: 206};
+const newCount = n => (VI ? `${n} thông báo mới` : `${n} new notification${n === 1 ? '' : 's'}`);
 const COLON = '<span font_family="Bitcount Single" font_weight="400">:</span>';
 // Doto Black is the heaviest weight there is: thicken the dots by drawing the
 // digits again shifted this fraction of the font size in the 8 directions.
@@ -258,6 +267,7 @@ class LockScreenStyle {
             const ret = orig.apply(this, args);
             self._lockQuickSettings(this);
             self._clockStyle(this);
+            self._notifications(this);
             self._syncOverlay(this);
             if (!wasVisible)
                 self._intro(this);
@@ -301,9 +311,11 @@ class LockScreenStyle {
             dialog._updateBackgrounds();
             if (!this._destroyed) {
                 this._clockStyle(dialog);
+                this._notifications(dialog);
                 this._syncOverlay(dialog, true);
             } else {
                 this._clearClockStyle(dialog);
+                this._plainNotifications(dialog);
             }
         } catch (e) {
             logError(e, '[GCM] lock screen refresh failed');
@@ -583,9 +595,13 @@ class LockScreenStyle {
             this._sources ??= new StatusSources();
             ov._hsx2Strip = new LockStatusStrip(this._sources, k);
             ov.add_child(ov._hsx2Strip.actor);
-            // notifications sit at the bottom of GNOME's column: keep them above the strip
-            dialog._notificationsBox?.set_style(`padding-bottom: ${px(144)}px;`);
         }
+        // notifications sit at the bottom of GNOME's column: keep them above the
+        // hint (and the strip), and cap their height
+        dialog._notificationsBox?.set_style(
+            `padding-top: ${px(NOTIFS.top)}px; padding-bottom: ${px(strip ? NOTIFS.gapStrip : NOTIFS.gap)}px; max-height: ${px(NOTIFS.maxH)}px;`);
+        dialog._notificationsBox?._notificationBox.set_style(
+            `width: ${px(NOTIFS.width)}px; font-size: ${px(NOTIFS.font)}px;`);
 
         dialog.insert_child_above(ov, dialog._backgroundGroup);
         ov.opacity = Math.round(255 * (1 - clamp(dialog._hsx2Progress ?? 0, 0, 1)));
@@ -605,6 +621,118 @@ class LockScreenStyle {
         }
         ov.destroy();
         dialog._notificationsBox?.set_style(null);
+        dialog._notificationsBox?._notificationBox.set_style(null);
+    }
+
+    // ---------- notifications ----------
+
+    // GNOME gives every app with unread notifications a card with a 48px icon and,
+    // for an app allowed to show details on the lock screen (a chat app such as
+    // Ferdium), one line per unread message, each styled as the count badge. A dozen
+    // chats filled the column and pushed the clock up. Here each app is one slim
+    // card: icon, app name, count and time of the newest, then that newest message
+    // ("N new notifications" for an app that hides details). NotificationsBox is not
+    // exported, so its two card builders are replaced on the dialog's instance and
+    // the cards it already built are rebuilt, as GNOME does on a policy change.
+    _notifications(dialog) {
+        const nb = dialog._notificationsBox;
+        if (!nb?._sources || nb._hsx2 || this._destroyed)
+            return;
+        nb._hsx2 = true;
+        nb._makeNotificationSource = (source, box) => this._notifCard(source, box, false);
+        nb._makeNotificationDetailedSource = (source, box) => this._notifCard(source, box, true);
+        nb._notificationBox.add_style_class_name('hsx2-notifications');
+        nb._scrollView.add_style_class_name('hsx2-notifications-scroll');
+        nb._scrollView.overlay_scrollbars = true;
+        this._rebuildNotifications(nb);
+    }
+
+    _plainNotifications(dialog) {
+        const nb = dialog._notificationsBox;
+        if (!nb?._hsx2)
+            return;
+        delete nb._hsx2;
+        delete nb._makeNotificationSource;
+        delete nb._makeNotificationDetailedSource;
+        nb._notificationBox.remove_style_class_name('hsx2-notifications');
+        nb._scrollView.remove_style_class_name('hsx2-notifications-scroll');
+        nb._scrollView.overlay_scrollbars = false;
+        this._rebuildNotifications(nb);
+    }
+
+    _rebuildNotifications(nb) {
+        for (const [source, obj] of nb._sources) {
+            obj.sourceBox.destroy_all_children();
+            obj.sourceBox.remove_style_class_name('hsx2-notif');
+            obj.titleLabel = obj.countLabel = null;
+            nb._showSource(source, obj, obj.sourceBox);
+        }
+        nb._updateVisibility();
+    }
+
+    // Returns [titleLabel, countLabel] like GNOME's builders. GNOME rebuilds a
+    // detailed card on every count change but updates a plain one in place through
+    // countLabel.text, so a plain card gets a stand-in that refreshes the card.
+    _notifCard(source, box, detailed) {
+        const center = Clutter.ActorAlign.CENTER;
+        box.add_style_class_name('hsx2-notif');
+        const icon = new St.Icon({
+            style_class: 'unlock-dialog-notification-icon hsx2-notif-icon',
+            fallback_icon_name: 'application-x-executable',
+            y_align: center,
+        });
+        source.bind_property('icon', icon, 'gicon', GObject.BindingFlags.SYNC_CREATE);
+
+        const app = new St.Label({style_class: 'hsx2-notif-app', y_align: center});
+        source.bind_property_full('title', app, 'text', GObject.BindingFlags.SYNC_CREATE,
+            (_b, v) => [true, v?.replace(/\n/g, ' ') ?? ''], null);
+        const count = new St.Label({style_class: 'hsx2-notif-count', y_align: center});
+        const time = new St.Label({
+            style_class: 'hsx2-notif-time',
+            x_expand: true, x_align: Clutter.ActorAlign.END, y_align: center,
+        });
+        const head = new St.BoxLayout({style_class: 'hsx2-notif-head'});
+        head.add_child(app);
+        head.add_child(count);
+        head.add_child(time);
+
+        // an app that hides details only says how many: dimmer than a message
+        const body = new St.Label({style_class: detailed ? 'hsx2-notif-body' : 'hsx2-notif-body hsx2-notif-hidden'});
+        body.clutter_text.ellipsize = Pango.EllipsizeMode.END;
+        const text = new St.BoxLayout({
+            style_class: 'hsx2-notif-text',
+            orientation: Clutter.Orientation.VERTICAL,
+            x_expand: true, y_align: center,
+        });
+        text.add_child(head);
+        text.add_child(body);
+        box.add_child(icon);
+        box.add_child(text);
+
+        const update = () => {
+            const unseen = source.notifications.filter(n => !n.acknowledged);
+            const last = unseen.at(-1);
+            count.text = `${unseen.length}`;
+            count.visible = unseen.length > 1;
+            time.text = last?.datetime?.format('%H:%M') ?? '';
+            if (detailed && last) {
+                const title = fixMarkup((last.title ?? '').replace(/\n/g, ' '), false);
+                const msg = last.body ? fixMarkup(last.body.replace(/\n/g, ' '), last.useBodyMarkup) : '';
+                body.clutter_text.set_markup([title && `<b>${title}</b>`, msg].filter(Boolean).join('  '));
+            } else {
+                body.text = newCount(unseen.length);
+            }
+        };
+        update();
+        box.visible = source.unseenCount > 0;   // GNOME's _showSource also applies the policy
+        if (detailed)
+            return [app, null];
+        return [app, {
+            set text(_v) {
+                update();
+            },
+            set visible(_v) {},
+        }];
     }
 
     _intro(dialog) {
