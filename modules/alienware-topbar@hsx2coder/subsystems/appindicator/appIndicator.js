@@ -35,6 +35,7 @@ import * as PromiseUtils from './promiseUtils.js';
 import * as SettingsManager from './settingsManager.js';
 import {DBusProxy} from './dbusProxy.js';
 import {findCustomIconRule} from './customIconMatch.js';
+import {appIdsFromUnit, appUnitPath, cgroupPath, parentPidFromStat} from './systemdUnit.js';
 import {passThrough} from '../../../../lib/guard.js';
 
 Gio._promisify(Gio.File.prototype, 'read_async');
@@ -46,12 +47,49 @@ Gio._promisify(Gio.DBusConnection.prototype, 'call');
 
 const MAX_UPDATE_FREQUENCY = 30; // In ms
 const FALLBACK_ICON_NAME = 'image-loading-symbolic';
+// Drawn once the item's own icon could not be loaded and no desktop app
+// matches it: a generic application, not "loading" dots that never go away.
+const MISSING_ICON_NAME = 'application-x-executable-symbolic';
 const PIXMAPS_FORMAT = Cogl.PixelFormat.ARGB_8888;
 
-// Executables shared by many apps: matching a desktop file on their name
-// would pick an unrelated app.
+// Executables shared by many apps, or wrappers that start one inside its
+// unit: matching a desktop file on their name would pick an unrelated app.
 const GENERIC_EXECUTABLES =
-    /^(python[\d.]*|node(js)?|electron\d*|java|sh|bash|dash|zsh|perl|ruby|gjs|mono|wine.*|bwrap|flatpak-spawn)$/;
+    /^(python[\d.]*|node(js)?|electron\d*|java|sh|bash|dash|zsh|perl|ruby|gjs|mono|wine.*|bwrap|flatpak(-spawn)?|env|nohup|setsid)$/;
+
+function readProcFile(pid, name) {
+    try {
+        return new TextDecoder().decode(GLib.file_get_contents(`/proc/${pid}/${name}`)[1]);
+    } catch {
+        return ''; // the process is gone or not ours to inspect
+    }
+}
+
+function exeName(pid) {
+    try {
+        // an updated app still runs the replaced binary: "<path> (deleted)"
+        return GLib.path_get_basename(GLib.file_read_link(`/proc/${pid}/exe`))
+            .replace(/ \(deleted\)$/, '');
+    } catch {
+        return '';
+    }
+}
+
+// Whether the process is the one its app unit was started for, not one
+// that app started (a terminal's shell, an IDE's or an assistant's
+// commands): above it inside the unit there are only wrappers (sh, env…).
+function isUnitMainProcess(pid, unit) {
+    let parent = parentPidFromStat(readProcFile(pid, 'stat'));
+    for (let depth = 0; parent > 1 && depth < 32; depth++) {
+        const path = cgroupPath(readProcFile(parent, 'cgroup'));
+        if (path !== unit && !path.startsWith(`${unit}/`))
+            return true;
+        if (!GENERIC_EXECUTABLES.test(exeName(parent)))
+            return false;
+        parent = parentPidFromStat(readProcFile(parent, 'stat'));
+    }
+    return true;
+}
 
 const PEER_GONE_ERRORS = [
     Gio.DBusError.NAME_HAS_NO_OWNER,
@@ -558,13 +596,9 @@ export class AppIndicator extends Signals.EventEmitter {
         // the item's Title and Id, as a desktop file's (Startup)WMClass or
         // name.
         const names = [];
-        try {
-            const exe = GLib.path_get_basename(GLib.file_read_link(`/proc/${pid}/exe`));
-            if (!GENERIC_EXECUTABLES.test(exe))
-                names.push(exe);
-        } catch {
-            // the process is gone or not ours to inspect
-        }
+        const exe = pid ? exeName(pid) : '';
+        if (exe && !GENERIC_EXECUTABLES.test(exe))
+            names.push(exe);
         names.push(this.title, this.id);
 
         const appSystem = Shell.AppSystem.get_default();
@@ -573,6 +607,19 @@ export class AppIndicator extends Signals.EventEmitter {
                 appSystem.lookup_desktop_wmclass(name) ??
                 appSystem.lookup_app(`${name}.desktop`);
             if (app)
+                return app;
+        }
+
+        // Last, the systemd unit the app was launched in, named after its
+        // desktop file. The unit also holds whatever the app started (a
+        // terminal's shell, an IDE's run), which must not get its icon.
+        const unit = pid ? appUnitPath(cgroupPath(readProcFile(pid, 'cgroup'))) : '';
+        if (!unit || !isUnitMainProcess(pid, unit))
+            return null;
+        for (const appId of appIdsFromUnit(unit)) {
+            const app = appSystem.lookup_app(`${appId}.desktop`);
+            const categories = app?.get_app_info()?.get_categories() ?? '';
+            if (app && !categories.split(';').includes('TerminalEmulator'))
                 return app;
         }
         return null;
@@ -1145,9 +1192,10 @@ class AppIndicatorsIconActor extends St.Icon {
         }
     }
 
-    // St draws the fallback whenever there is no icon to show: the app's
-    // own icon once its desktop file is known, rather than the "loading"
-    // dots that otherwise stay for good when the item's icon is gone.
+    // St draws the fallback whenever the icon cannot be drawn. It is the
+    // "loading" dots only until the first icon load is over; then the app's
+    // own icon when a desktop file matches the item, else a generic app
+    // icon, so an item never stays at "…".
     async _updateAppFallback() {
         const app = await this._indicator?.lookupApp();
         if (this._destroyed)
@@ -1159,10 +1207,27 @@ class AppIndicatorsIconActor extends St.Icon {
     }
 
     _resetFallback() {
-        if (this._appFallbackGicon)
-            this.fallbackGicon = this._appFallbackGicon;
-        else
-            this.fallbackIconName = FALLBACK_ICON_NAME;
+        let fallback = this._appFallbackGicon;
+        if (!fallback || !this._canDrawIcon(fallback)) {
+            // as St builds it from fallback-icon-name, so equal() holds
+            fallback = Gio.ThemedIcon.new_with_default_fallbacks(
+                this._iconLoaded ? MISSING_ICON_NAME : FALLBACK_ICON_NAME);
+        }
+        // a new fallback makes St load the icon again
+        if (!this.fallbackGicon?.equal(fallback))
+            this.fallbackGicon = fallback;
+    }
+
+    // Whether St can draw the icon: a theme name must be in the current
+    // icon theme, a file must exist. St draws the fallback otherwise.
+    _canDrawIcon(gicon, iconSize = this._iconSize, iconScaling = 1) {
+        if (gicon instanceof Gio.ThemedIcon) {
+            return !!Util.getDefaultTheme().lookup_by_gicon_for_scale(gicon,
+                iconSize, iconScaling, this._getIconLookupFlags(this.peek_theme_node()));
+        }
+        if (gicon instanceof Gio.FileIcon)
+            return gicon.get_file().query_exists(null);
+        return !!gicon;
     }
 
     _updateIconClass() {
@@ -1490,6 +1555,17 @@ class AppIndicatorsIconActor extends St.Icon {
         });
     }
 
+    // Back from a custom image to an icon: the image would stay drawn
+    // under it, at the image's size.
+    _clearImageContent() {
+        const {scaleFactor} = St.ThemeContext.get_for_stage(global.stage);
+        this.set({
+            content: null,
+            width: -1,
+            height: this._iconSize * scaleFactor,
+        });
+    }
+
     async _createIconFromPixmap(iconType, iconSize, iconScaling, scaleFactor, pixmapsVariant) {
         const {pixmapVariant, width, height, rowStride} =
             PixmapsUtils.getBestPixmap(pixmapsVariant, iconSize * iconScaling);
@@ -1661,8 +1737,6 @@ class AppIndicatorsIconActor extends St.Icon {
                         `${e.message}: deleted by the app, or by another app ` +
                         'writing icons under the same name');
                 }
-                if (iconType !== SNIconType.OVERLAY)
-                    this._resetFallback();
             // The app was still writing the image file: keep the icon on
             // screen, the app's next NewIcon brings the new one.
             } else if (e?.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.INVALID_DATA)) {
@@ -1675,9 +1749,19 @@ class AppIndicatorsIconActor extends St.Icon {
             } else if (iconType === SNIconType.OVERLAY) {
                 logError(e, `${this.debugId} unable to update icon emblem`);
             } else {
-                this._resetFallback();
                 logError(e, `${this.debugId} unable to update icon`);
             }
+        }
+
+        if (iconType !== SNIconType.OVERLAY && !this._destroyed) {
+            // From here on a missing icon is not "loading" any more.
+            this._iconLoaded = true;
+            // No fallback is set while a custom image is shown (a pixmap or a
+            // wide image): keep it, unless an icon replaces it now.
+            if (gicon && this.content)
+                this._clearImageContent();
+            if (gicon || this.fallbackGicon)
+                this._resetFallback();
         }
 
         try {
@@ -1705,14 +1789,26 @@ class AppIndicatorsIconActor extends St.Icon {
         if (iconType === SNIconType.ATTENTION)
             iconType = SNIconType.NORMAL;
 
+        const hasPixmap = pixmap && pixmap.n_children();
         if (name) {
             const gicon = await this._cacheOrCreateIconByName(
                 iconType, iconSize, iconScaling, name, theme);
-            if (gicon)
+            // A name the icon theme does not have would draw the fallback:
+            // the pixmap the app sent along is the better picture.
+            if (gicon instanceof Gio.ThemedIcon &&
+                !this._canDrawIcon(gicon, iconSize, iconScaling)) {
+                if (this._missingThemeIcon !== name) {
+                    this._missingThemeIcon = name;
+                    Util.Logger.warn(`${this.debugId} (${this._indicator?.title}), ` +
+                        `the icon theme has no icon '${name}'` +
+                        `${hasPixmap ? ', using the pixmap' : ''}`);
+                }
+            } else if (gicon) {
                 return gicon;
+            }
         }
 
-        if (pixmap && pixmap.n_children()) {
+        if (hasPixmap) {
             return this._createIconFromPixmap(iconType,
                 iconSize, iconScaling, scaleFactor, pixmap);
         }
