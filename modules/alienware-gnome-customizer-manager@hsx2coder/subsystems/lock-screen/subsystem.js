@@ -79,9 +79,9 @@ const SHAKE = [-14, 11, -7, 4, -1, 0];
 const VI = (GLib.get_language_names()[0] ?? '').startsWith('vi');
 const BACK_LABEL = VI ? 'Quay lại' : 'Back';
 // Notifications at 1080p: list width and font size (the cards' CSS is in em), the
-// list's height cap (about three and a half cards; the rest scrolls under a fade)
+// list's height cap (about three and a half compact cards; the rest scrolls under a fade)
 // and the room kept free below it for the unlock hint, and the strip when shown.
-const NOTIFS = {width: 380, font: 13, maxH: 196, top: 22, gap: 108, gapStrip: 206};
+const NOTIFS = {width: 380, font: 12, maxH: 160, top: 34, gap: 108, gapStrip: 206};
 const newCount = n => (VI ? `${n} thông báo mới` : `${n} new notification${n === 1 ? '' : 's'}`);
 const COLON = '<span font_family="Bitcount Single" font_weight="400">:</span>';
 // Doto Black is the heaviest weight there is: thicken the dots by drawing the
