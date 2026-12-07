@@ -169,6 +169,16 @@ export function run({assert, assertEqual}) {
             const addChromeIdx = cloneSrc.indexOf('PanelHost.addChrome(this.panelBox');
             assert(cloneIdx !== -1 && addChromeIdx !== -1 && cloneIdx < addChromeIdx,
                 'ClonePanelBox marks _isClonePanelBox before PanelHost.addChrome');
+
+            const wWidthIdx = cloneSrc.indexOf('let w = s.width;');
+            const wPrefIdx = cloneSrc.indexOf('s.get_preferred_width(');
+            const hHeightIdx = cloneSrc.indexOf('let h = s.height;');
+            const hPrefIdx = cloneSrc.indexOf('s.get_preferred_height(');
+            assert(wWidthIdx !== -1 && wPrefIdx !== -1 && wWidthIdx < wPrefIdx &&
+                hHeightIdx !== -1 && hPrefIdx !== -1 && hHeightIdx < hPrefIdx,
+                'SizedClone prioritizes allocated s.width/s.height over get_preferred_width/height so clones never squash');
+            assert(cloneSrc.includes('_panelHeightId') && cloneSrc.includes("connect('notify::height'"),
+                'TopbarCloneSubsystem syncs geometry when Main.panel height changes');
         }],
     ];
 }

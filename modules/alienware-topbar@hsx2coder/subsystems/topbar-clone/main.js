@@ -25,6 +25,7 @@ export class TopbarCloneSubsystem {
         this._rebuildIdleId = 0;
         this._syncGeometryIdle = 0;
         this._sessionModeId = 0;
+        this._panelHeightId = 0;
         this._builtSignature = null;
     }
 
@@ -43,6 +44,10 @@ export class TopbarCloneSubsystem {
                 () => this._scheduleRebuild());
             this._workareasChangedId = global.display.connect('workareas-changed',
                 () => this._syncGeometry());
+            if (Main.panel && !this._panelHeightId) {
+                this._panelHeightId = Main.panel.connect('notify::height',
+                    () => this._syncGeometry());
+            }
             if (Main.screenShield) {
                 Main.screenShield.connectObject('locked-changed', () => {
                     // Do not destroy chrome from the lock animation callback.
@@ -108,6 +113,10 @@ export class TopbarCloneSubsystem {
         if (this._sessionModeId) {
             Main.sessionMode.disconnect(this._sessionModeId);
             this._sessionModeId = 0;
+        }
+        if (this._panelHeightId) {
+            try { Main.panel?.disconnect(this._panelHeightId); } catch (_e) {}
+            this._panelHeightId = 0;
         }
         if (Main.screenShield) {
             Main.screenShield.disconnectObject(this);
@@ -268,14 +277,13 @@ class SizedClone extends Clutter.Clone {
         if (this._isDestroyed || !this.source)
             return [0, 0];
         const s = this.source;
-        let w = 0;
-        try {
-            const [, natW] = s.get_preferred_width(forHeight);
-            if (Number.isFinite(natW) && natW > 0) w = natW;
-        } catch (_e) {}
-        if (!w) {
-            const sw = s.width;
-            if (Number.isFinite(sw) && sw > 0) w = sw;
+        let w = s.width;
+        if (!Number.isFinite(w) || w <= 0) {
+            w = 0;
+            try {
+                const [, natW] = s.get_preferred_width(forHeight);
+                if (Number.isFinite(natW) && natW > 0) w = natW;
+            } catch (_e) {}
         }
         return [w, w];
     }
@@ -284,14 +292,13 @@ class SizedClone extends Clutter.Clone {
         if (this._isDestroyed || !this.source)
             return [0, 0];
         const s = this.source;
-        let h = 0;
-        try {
-            const [, natH] = s.get_preferred_height(forWidth);
-            if (Number.isFinite(natH) && natH > 0) h = natH;
-        } catch (_e) {}
-        if (!h) {
-            const sh = s.height;
-            if (Number.isFinite(sh) && sh > 0) h = sh;
+        let h = s.height;
+        if (!Number.isFinite(h) || h <= 0) {
+            h = 0;
+            try {
+                const [, natH] = s.get_preferred_height(forWidth);
+                if (Number.isFinite(natH) && natH > 0) h = natH;
+            } catch (_e) {}
         }
         return [h, h];
     }
