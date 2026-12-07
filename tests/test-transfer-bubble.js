@@ -285,4 +285,38 @@ export default [
             if (!(s.includes('if (!op._hoverIn)'))) throw new Error('hide timer respects hover flag');
         }
     ],
+    ['confirm dialogs match Nautilus AdwAlertDialog layout and wording', () => {
+            const dm = readFile(DM);
+            for (const marker of [
+                '_showConfirmDialog(',
+                '_displayNameForUri(',
+                'Permanently Delete “%s”?',
+                'Permanently Delete %d Selected Items?',
+                'Permanently deleted items can not be restored',
+                'All items in the Trash will be permanently deleted',
+            ]) {
+                if (!dm.includes(marker))
+                    throw new Error(`desktopManager missing Nautilus dialog marker: ${marker}`);
+            }
+            for (const method of ['_confirmOverwrite(', '_confirmDeleteDirectly(', '_confirmEmptyTrash(']) {
+                const start = dm.indexOf(method);
+                if (start < 0)
+                    throw new Error(`missing ${method}`);
+                const next = dm.indexOf('\n    }', start);
+                const slice = dm.slice(start, next);
+                if (slice.includes('Gtk.MessageDialog'))
+                    throw new Error(`${method} still uses legacy Gtk.MessageDialog`);
+            }
+            const css = readFile('modules/alienware-desktop-enable-gnome@hsx2coder/app/stylesheet.css');
+            for (const cls of [
+                '.ding-alert-dialog',
+                '.ding-alert-heading',
+                '.ding-alert-body',
+                '.ding-alert-actions button.destructive-action',
+            ]) {
+                if (!css.includes(cls))
+                    throw new Error(`stylesheet.css missing ${cls}`);
+            }
+        }
+    ],
 ];

@@ -23,6 +23,7 @@ const Gtk = imports.gi.Gtk;
 const Gdk = imports.gi.Gdk;
 const Gio = imports.gi.Gio;
 const GioUnix = imports.gi.GioUnix;
+const Pango = imports.gi.Pango;
 const ByteArray = imports.byteArray;
 const NAME_COLLATOR = new Intl.Collator(undefined, {sensitivity: 'accent', numeric: 'true'});
 
@@ -1536,28 +1537,18 @@ var DesktopManager = class {
     _confirmOverwrite(conflicts) {
         /* Modal overwrite confirm, Nautilus conflict-dialog parity
          * (Replace / Cancel). Resolves true only on Replace. */
-        return new Promise(resolve => {
-            const names = conflicts.slice(0, 5).join('\n');
-            const extra = conflicts.length > 5
-                ? _('%d more…').replace('%d', String(conflicts.length - 5))
-                : '';
-            const dialog = new Gtk.MessageDialog({
-                modal: true,
-                message_type: Gtk.MessageType.QUESTION,
-                buttons: Gtk.ButtonsType.NONE,
-                text: conflicts.length > 1
-                    ? _('Replace %d existing files?').replace('%d', String(conflicts.length))
-                    : _('Replace existing file “%s”?').replace('%s', conflicts[0]),
-                secondary_text: names + (extra ? '\n' + extra : ''),
-            });
-            dialog.add_button(_('Cancel'), Gtk.ResponseType.CANCEL);
-            const replaceBtn = dialog.add_button(_('Replace'), Gtk.ResponseType.YES);
-            replaceBtn.get_style_context().add_class('destructive-action');
-            dialog.connect('response', (d, id) => {
-                d.destroy();
-                resolve(id === Gtk.ResponseType.YES);
-            });
-            dialog.show();
+        const names = conflicts.slice(0, 5).join('\n');
+        const extra = conflicts.length > 5
+            ? _('\n%d more…').replace('%d', String(conflicts.length - 5))
+            : '';
+        return this._showConfirmDialog({
+            heading: conflicts.length > 1
+                ? _('Replace %d existing files?').replace('%d', String(conflicts.length))
+                : _('Replace existing file “%s”?').replace('%s', conflicts[0]),
+            body: `${names}${extra}`,
+            confirmLabel: _('Replace'),
+            destructive: true,
+            focusConfirm: false,
         });
     }
 
@@ -2224,45 +2215,143 @@ var DesktopManager = class {
             });
     }
 
-    _confirmDeleteDirectly(toDelete) {
-        const names = toDelete.slice(0, 5).join('\n');
-        const extra = toDelete.length > 5 ? _('\n%d more…').replace('%d', String(toDelete.length - 5)) : '';
+    _displayNameForUri(uri) {
+        const file = Gio.File.new_for_uri(uri);
+        let name = null;
+        try {
+            const info = file.query_info(
+                Gio.FILE_ATTRIBUTE_STANDARD_DISPLAY_NAME,
+                Gio.FileQueryInfoFlags.NONE,
+                null,
+            );
+            name = info.get_display_name();
+        } catch {}
+        if (!name)
+            name = file.get_basename() || uri;
+        if (name.length > 140)
+            name = `${name.slice(0, 80)}…${name.slice(-50)}`;
+        return name;
+    }
+
+    _showConfirmDialog({heading, body, confirmLabel, cancelLabel = _('Cancel'), destructive = true, focusConfirm = false}) {
         return new Promise(resolve => {
-            const dialog = new Gtk.MessageDialog({
+            const dialog = new Gtk.Window({
+                type: Gtk.WindowType.TOPLEVEL,
+                type_hint: Gdk.WindowTypeHint.DIALOG,
                 modal: true,
-                message_type: Gtk.MessageType.WARNING,
-                buttons: Gtk.ButtonsType.NONE,
-                text: _('Delete these %d items permanently?').replace('%d', String(toDelete.length)),
-                secondary_text: `${names}${extra}`,
+                resizable: false,
+                window_position: Gtk.WindowPosition.CENTER,
             });
-            dialog.add_button(_('Cancel'), Gtk.ResponseType.NO);
-            const delBtn = dialog.add_button(_('Delete'), Gtk.ResponseType.YES);
-            delBtn.get_style_context().add_class('destructive-action');
-            dialog.connect('response', (d, id) => {
-                d.destroy();
-                resolve(id === Gtk.ResponseType.YES);
+            dialog.get_style_context().add_class('ding-alert-dialog');
+            const titlebar = new Gtk.Box();
+            titlebar.get_style_context().add_class('ding-alert-titlebar');
+            dialog.set_titlebar(titlebar);
+
+            const content = new Gtk.Box({
+                orientation: Gtk.Orientation.VERTICAL,
+                spacing: 0,
             });
+            content.get_style_context().add_class('ding-alert-content');
+
+            const headingLabel = new Gtk.Label({
+                label: heading,
+                wrap: true,
+                wrap_mode: Pango.WrapMode.WORD_CHAR,
+                justify: Gtk.Justification.CENTER,
+                halign: Gtk.Align.CENTER,
+                max_width_chars: 32,
+            });
+            headingLabel.get_style_context().add_class('ding-alert-heading');
+            content.pack_start(headingLabel, false, false, 0);
+
+            if (body) {
+                const bodyLabel = new Gtk.Label({
+                    label: body,
+                    wrap: true,
+                    wrap_mode: Pango.WrapMode.WORD_CHAR,
+                    justify: Gtk.Justification.CENTER,
+                    halign: Gtk.Align.CENTER,
+                    max_width_chars: 40,
+                    margin_top: 10,
+                });
+                bodyLabel.get_style_context().add_class('ding-alert-body');
+                content.pack_start(bodyLabel, false, false, 0);
+            }
+
+            const actions = new Gtk.Box({
+                orientation: Gtk.Orientation.HORIZONTAL,
+                spacing: 12,
+                homogeneous: true,
+                margin_top: 22,
+            });
+            actions.get_style_context().add_class('ding-alert-actions');
+
+            const cancelBtn = new Gtk.Button({label: cancelLabel});
+            cancelBtn.get_style_context().add_class('ding-alert-cancel');
+            const confirmBtn = new Gtk.Button({label: confirmLabel});
+            if (destructive)
+                confirmBtn.get_style_context().add_class('destructive-action');
+
+            actions.pack_start(cancelBtn, true, true, 0);
+            actions.pack_start(confirmBtn, true, true, 0);
+            content.pack_start(actions, false, false, 0);
+            dialog.add(content);
+
+            let settled = false;
+            const finish = ok => {
+                if (settled)
+                    return;
+                settled = true;
+                this.hidePopup();
+                dialog.destroy();
+                resolve(ok);
+            };
+
+            cancelBtn.connect('clicked', () => finish(false));
+            confirmBtn.connect('clicked', () => finish(true));
+            dialog.connect('delete-event', () => {
+                finish(false);
+                return true;
+            });
+            dialog.connect('key-press-event', (_w, event) => {
+                const [, keyval] = event.get_keyval();
+                if (keyval === Gdk.KEY_Escape) {
+                    finish(false);
+                    return true;
+                }
+                return false;
+            });
+
+            this.showPopup();
+            DesktopIconsUtil.windowHidePagerTaskbarModal(dialog, true);
             dialog.show_all();
+            const defaultBtn = focusConfirm ? confirmBtn : cancelBtn;
+            defaultBtn.can_default = true;
+            dialog.set_default(defaultBtn);
+            defaultBtn.grab_focus();
+        });
+    }
+
+    _confirmDeleteDirectly(toDelete) {
+        const heading = toDelete.length === 1
+            ? _('Permanently Delete “%s”?').replace('%s', this._displayNameForUri(toDelete[0]))
+            : _('Permanently Delete %d Selected Items?').replace('%d', String(toDelete.length));
+        return this._showConfirmDialog({
+            heading,
+            body: _('Permanently deleted items can not be restored'),
+            confirmLabel: _('Delete'),
+            destructive: true,
+            focusConfirm: true,
         });
     }
 
     _confirmEmptyTrash() {
-        return new Promise(resolve => {
-            const dialog = new Gtk.MessageDialog({
-                modal: true,
-                message_type: Gtk.MessageType.WARNING,
-                buttons: Gtk.ButtonsType.NONE,
-                text: _('Empty Trash?'),
-                secondary_text: _('All items in the Trash will be deleted permanently.'),
-            });
-            dialog.add_button(_('Cancel'), Gtk.ResponseType.NO);
-            const emptyBtn = dialog.add_button(_('Empty Trash'), Gtk.ResponseType.YES);
-            emptyBtn.get_style_context().add_class('destructive-action');
-            dialog.connect('response', (d, id) => {
-                d.destroy();
-                resolve(id === Gtk.ResponseType.YES);
-            });
-            dialog.show_all();
+        return this._showConfirmDialog({
+            heading: _('Empty Trash?'),
+            body: _('All items in the Trash will be permanently deleted'),
+            confirmLabel: _('Empty Trash'),
+            destructive: true,
+            focusConfirm: true,
         });
     }
 

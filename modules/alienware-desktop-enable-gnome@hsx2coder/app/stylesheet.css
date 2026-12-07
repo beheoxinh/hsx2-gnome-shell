@@ -151,4 +151,88 @@ button.ding-transfer-stop:hover {
     color: #ff9d9d;
 }
 
+/* ===== Nautilus-style Confirmation Dialog (AdwAlertDialog parity) ===== */
+window.ding-alert-dialog {
+    background-color: @theme_bg_color;
+    color: @theme_fg_color;
+    border: 1px solid @borders;
+    border-radius: 0;
+}
+
+window.ding-alert-dialog .ding-alert-titlebar {
+    min-height: 0;
+    padding: 0;
+    margin: 0;
+    border: none;
+    background: transparent;
+}
+
+.ding-alert-content {
+    min-width: 360px;
+    padding: 24px 24px 20px 24px;
+}
+
+.ding-alert-heading {
+    font-size: 15pt;
+    font-weight: 700;
+    color: @theme_fg_color;
+}
+
+.ding-alert-body {
+    font-size: 10.5pt;
+    font-weight: 400;
+    color: alpha(@theme_fg_color, 0.85);
+}
+
+window.ding-alert-dialog .ding-alert-actions button {
+    min-height: 36px;
+    padding: 6px 18px;
+    font-weight: 700;
+    border-radius: 0;
+    background-image: none;
+    box-shadow: none;
+}
+
+window.ding-alert-dialog .ding-alert-actions button.ding-alert-cancel {
+    background-color: alpha(@theme_fg_color, 0.04);
+    border: 1px solid @borders;
+    color: @theme_fg_color;
+}
+
+window.ding-alert-dialog .ding-alert-actions button.ding-alert-cancel:hover {
+    background-color: alpha(@theme_fg_color, 0.10);
+}
+
+window.ding-alert-dialog .ding-alert-actions button.ding-alert-cancel:active {
+    background-color: alpha(@theme_fg_color, 0.16);
+}
+
+window.ding-alert-dialog .ding-alert-actions button.ding-alert-cancel:focus {
+    outline: 1px dashed alpha(@theme_fg_color, 0.45);
+    outline-offset: -3px;
+}
+
+window.ding-alert-dialog .ding-alert-actions button.destructive-action {
+    background-color: #F04A50;
+    border: 1px solid #ee3239;
+    color: #ffffff;
+}
+
+window.ding-alert-dialog .ding-alert-actions button.destructive-action:hover {
+    background-color: #f26267;
+    border-color: #f04a50;
+    color: #ffffff;
+}
+
+window.ding-alert-dialog .ding-alert-actions button.destructive-action:active {
+    background-color: #f4797e;
+    border-color: #f26267;
+    color: #ffffff;
+}
+
+window.ding-alert-dialog .ding-alert-actions button.destructive-action:focus {
+    outline: 1px dashed rgba(255, 255, 255, 0.55);
+    outline-offset: -3px;
+}
+
 
