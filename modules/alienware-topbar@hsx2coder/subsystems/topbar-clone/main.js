@@ -520,6 +520,7 @@ class ClonePanelBox {
             visible: true,
             opacity: isLoginBuilding() ? 0 : 255,
         });
+        this.panelBox._isClonePanelBox = true;
 
         // The caller only learns about this box once the constructor
         // returns, so a throw past this point would leave the clones, their

@@ -277,7 +277,8 @@ export default class AlienwareSuiteExtension extends Extension {
                 this._startupCompleteId = 0;
                 this._pendingLoginBuild = false;
                 if (this._heldStartupOverview) {
-                    Main.sessionMode.hasOverview = true;
+                    if (!this._isLockedState())
+                        Main.sessionMode.hasOverview = true;
                     if (this._origStartInOverview !== undefined) {
                         Main.layoutManager.startInOverview = this._origStartInOverview;
                         this._origStartInOverview = undefined;
@@ -500,8 +501,13 @@ export default class AlienwareSuiteExtension extends Extension {
                 actors.add(p.panelBox);
         }
         for (const child of Main.layoutManager.uiGroup.get_children()) {
-            if (child.name === 'panelBox' || child._isClonePanelBox)
+            if (child.name === 'panelBox' || child._isClonePanelBox) {
                 actors.add(child);
+                continue;
+            }
+            const first = child.get_first_child?.();
+            if (first?.name === 'panelBox')
+                actors.add(first);
         }
         return actors;
     }
@@ -753,7 +759,8 @@ export default class AlienwareSuiteExtension extends Extension {
         this._removeLoginHideWatcher();
         setLoginBuilding(false);
         if (this._heldStartupOverview) {
-            Main.sessionMode.hasOverview = true;
+            if (!this._isLockedState())
+                Main.sessionMode.hasOverview = true;
             if (this._origStartInOverview !== undefined) {
                 Main.layoutManager.startInOverview = this._origStartInOverview;
                 this._origStartInOverview = undefined;

@@ -349,7 +349,8 @@ export const Overview = class {
     if (SETTINGS.get_boolean('hot-keys')) {
       this._hotKeysIdleId = GLib.idle_add(GLib.PRIORITY_LOW, () => {
         this._hotKeysIdleId = 0
-        if (SETTINGS.get_boolean('hot-keys')) this._enableHotKeys()
+        if (SETTINGS && !Main.sessionMode?.isLocked && SETTINGS.get_boolean('hot-keys'))
+          this._enableHotKeys()
         return GLib.SOURCE_REMOVE
       })
     }
@@ -362,7 +363,8 @@ export const Overview = class {
           GLib.source_remove(this._hotKeysIdleId)
           this._hotKeysIdleId = 0
         }
-        if (SETTINGS.get_boolean('hot-keys')) this._enableHotKeys()
+        if (SETTINGS && !Main.sessionMode?.isLocked && SETTINGS.get_boolean('hot-keys'))
+          this._enableHotKeys()
         else this._disableHotKeys()
       },
     ])

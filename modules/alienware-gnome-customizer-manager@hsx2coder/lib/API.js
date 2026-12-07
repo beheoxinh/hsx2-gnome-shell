@@ -754,7 +754,8 @@ export class API
         this._startupCompleteSignal = layoutManager.connect('startup-complete', () => {
             // extensions only start in the user session, where the overview
             // exists; a captured value could be one another component set
-            sessionMode.hasOverview = true;
+            if (!sessionMode.isLocked && sessionMode.currentMode !== 'unlock-dialog')
+                sessionMode.hasOverview = true;
             layoutManager.disconnect(this._startupCompleteSignal);
             delete(this._startupCompleteSignal);
         });
@@ -779,7 +780,8 @@ export class API
         // disabled before startup finished: give the overview back now
         this._main.layoutManager.disconnect(this._startupCompleteSignal);
         delete(this._startupCompleteSignal);
-        this._main.sessionMode.hasOverview = true;
+        if (!this._main.sessionMode?.isLocked && this._main.sessionMode?.currentMode !== 'unlock-dialog')
+            this._main.sessionMode.hasOverview = true;
             } catch (e) {
             logError(e, 'GCM-API');
         }

@@ -184,7 +184,8 @@ export default class DashToPanelExtension extends Extension {
             Main.layoutManager.disconnect(startupCompleteHandler)
             startupCompleteHandler = null
           }
-          Main.sessionMode.hasOverview = this._realHasOverview
+          if (!Main.sessionMode?.isLocked && Main.sessionMode?.currentMode !== 'unlock-dialog')
+            Main.sessionMode.hasOverview = this._realHasOverview
         },
       )
     }
@@ -313,9 +314,9 @@ export default class DashToPanelExtension extends Extension {
     if (startupCompleteHandler) {
       Main.layoutManager.disconnect(startupCompleteHandler)
       startupCompleteHandler = null
+      if (!Main.sessionMode?.isLocked && Main.sessionMode?.currentMode !== 'unlock-dialog')
+        Main.sessionMode.hasOverview = this._realHasOverview
     }
-
-    Main.sessionMode.hasOverview = this._realHasOverview
 
     this._jpHandler?.stop()
     this._jpHandler = null

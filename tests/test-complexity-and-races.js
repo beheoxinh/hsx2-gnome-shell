@@ -145,5 +145,30 @@ export function run({assert, assertEqual}) {
             assert(monIdxPos !== -1 && panelPos !== -1 && monIdxPos < panelPos,
                 'windowSwitcherPopup.js initializes _monitorIndex before _getPanelPlacement()');
         }],
+
+        ['Cold-login DING map suppression, lock-screen hasOverview protection, and topbar restore invariants', () => {
+            const emuSrc = readText('modules/alienware-desktop-enable-gnome@hsx2coder/emulateX11WindowType.js');
+            assert(emuSrc.includes("connect('window-created'") && emuSrc.includes('skipNextEffect'),
+                'emulateX11WindowType.js skips GNOME 50.6 async _mapWindow effect on window-created');
+            assert(emuSrc.includes('this._idWindowCreated') && emuSrc.includes('Promise.resolve().then(suppressWmMap)'),
+                'emulateX11WindowType.js cleans up _idWindowCreated and suppresses microtask-deferred _mapWindow');
+
+            const dtpExtSrc = readText('modules/alienware-dash-to-panel@hsx2coder/extension.js');
+            assert(!dtpExtSrc.includes('\n    Main.sessionMode.hasOverview = this._realHasOverview\n'),
+                'dash-to-panel disable() does not unconditionally overwrite lock-screen hasOverview');
+            assert(dtpExtSrc.includes("!Main.sessionMode?.isLocked && Main.sessionMode?.currentMode !== 'unlock-dialog'"),
+                'dash-to-panel guards hasOverview restoration against lock/unlock-dialog');
+
+            const panelSrc = readText('modules/alienware-dash-to-panel@hsx2coder/panel.js');
+            const disableSlice = panelSrc.slice(panelSrc.indexOf('    disable() {'), panelSrc.indexOf('      Main.ctrlAltTabManager.removeGroup(this)'));
+            assert(!disableSlice.includes('if (!Main.sessionMode.isLocked)'),
+                'dash-to-panel Panel.disable() always restores Main.panel statusArea containers before clearing allocation override');
+
+            const cloneSrc = readText('modules/alienware-topbar@hsx2coder/subsystems/topbar-clone/main.js');
+            const cloneIdx = cloneSrc.indexOf('this.panelBox._isClonePanelBox = true;');
+            const addChromeIdx = cloneSrc.indexOf('PanelHost.addChrome(this.panelBox');
+            assert(cloneIdx !== -1 && addChromeIdx !== -1 && cloneIdx < addChromeIdx,
+                'ClonePanelBox marks _isClonePanelBox before PanelHost.addChrome');
+        }],
     ];
 }

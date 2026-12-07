@@ -244,6 +244,9 @@ class ManageWindow {
                     this._y = desktopData.y + (desktopData.marginTop || 0);
                 }
             }
+            if (this._keepAtBottom && this._fixed && this._hideFromWindowList) {
+                this._isDesktopIconsWindow = true;
+            }
             if (this._waylandClient) {
                 if (this._hideFromWindowList) {
                     this._waylandClient.hide_from_window_list(this._window);
@@ -266,28 +269,54 @@ class ManageWindow {
             if (this._fixed && (this._x !== null) && (this._y !== null)) {
                 this._window.move_frame(true, this._x, this._y);
             }
-            if (!this._fadedIn && title.startsWith('Desktop Icons ')) {
+            if (!this._fadedIn && this._isDesktopIconsWindow) {
                 const actor = this._window.get_compositor_private?.();
                 if (actor) {
                     // Finish/clear Main.wm._mapWindow's scale+opacity transition
-                    // synchronously so our fade-in isn't overwritten by _mapWindowDone().
-                    actor.remove_all_transitions();
-                    actor.set_scale(1, 1);
-                    actor.opacity = 0;
+                    // synchronously and on the next microtask (GNOME 50.6's _mapWindow
+                    // is async and awaits _waitForOverviewToHide() before calling ease()).
+                    const suppressWmMap = () => {
+                        if (this._fadedIn || !this._window || this.windowUnmanaged)
+                            return;
+                        const a = this._window.get_compositor_private?.();
+                        if (!a)
+                            return;
+                        a.remove_all_transitions();
+                        a.set_scale(1, 1);
+                        a.opacity = 0;
+                    };
+                    suppressWmMap();
+                    if (Main.wm?._mapping?.has?.(actor))
+                        Promise.resolve().then(suppressWmMap);
                     if (!this._cancelFade) {
                         let cancelSettle = null;
                         let cancelFrame = null;
+                        let overviewHiddenId = 0;
                         let cancelled = false;
                         const stop = () => {
                             cancelled = true;
+                            if (overviewHiddenId) {
+                                try { Main.overview.disconnect(overviewHiddenId); } catch {}
+                                overviewHiddenId = 0;
+                            }
                             cancelSettle?.();
                             cancelSettle = null;
                             cancelFrame?.();
                             cancelFrame = null;
                         };
                         this._cancelFade = stop;
+                        if (Main.overview?.visible) {
+                            overviewHiddenId = Main.overview.connect('hidden', () => {
+                                overviewHiddenId = 0;
+                                Promise.resolve().then(suppressWmMap);
+                            });
+                        }
                         cancelSettle = whenSettled(() => {
                             cancelSettle = null;
+                            if (overviewHiddenId) {
+                                try { Main.overview.disconnect(overviewHiddenId); } catch {}
+                                overviewHiddenId = 0;
+                            }
                             if (cancelled || !this._window || this.windowUnmanaged)
                                 return;
                             const a = this._window.get_compositor_private?.();
@@ -381,6 +410,47 @@ export class EmulateX11WindowType {
         if (this._isX11) {
             return;
         }
+        this._idWindowCreated = global.display.connect('window-created', (_d, window) => {
+            if (!this._waylandClient || !this._waylandClient.query_window_belongs_to(window))
+                return;
+            const isDesktopTitle = () => {
+                const t = window.get_title?.() ?? '';
+                if (t.startsWith('Desktop Icons '))
+                    return true;
+                const pos = t.indexOf('@!');
+                if (pos === -1)
+                    return false;
+                const flags = t.substring(pos + 2).toUpperCase();
+                return flags.includes('B') && flags.includes('F');
+            };
+            const trySkip = () => {
+                if (!isDesktopTitle())
+                    return false;
+                const actor = window.get_compositor_private?.();
+                if (actor)
+                    Main.wm?.skipNextEffect?.(actor);
+                return true;
+            };
+            if (!trySkip()) {
+                let tid = 0;
+                let uid = 0;
+                const cleanup = () => {
+                    if (tid) {
+                        try { window.disconnect(tid); } catch {}
+                        tid = 0;
+                    }
+                    if (uid) {
+                        try { window.disconnect(uid); } catch {}
+                        uid = 0;
+                    }
+                };
+                tid = window.connect('notify::title', () => {
+                    if (trySkip())
+                        cleanup();
+                });
+                uid = window.connect('unmanaged', cleanup);
+            }
+        });
         this._idMap = global.window_manager.connect_after('map', (obj, windowActor) => {
             let window = windowActor.get_meta_window();
             if (this._waylandClient && this._waylandClient.query_window_belongs_to(window)) {
@@ -431,6 +501,10 @@ export class EmulateX11WindowType {
         this._windowList = [];
 
         // disconnect signals
+        if (this._idWindowCreated) {
+            global.display.disconnect(this._idWindowCreated);
+            this._idWindowCreated = null;
+        }
         if (this._idMap) {
             global.window_manager.disconnect(this._idMap);
             this._idMap = null;

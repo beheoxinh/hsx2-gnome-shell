@@ -553,30 +553,29 @@ export const Panel = GObject.registerClass(
           this.panel.remove_style_class_name(c),
         )
 
-        if (!Main.sessionMode.isLocked) {
-          ;['activities', systemMenuName, 'dateMenu'].forEach((b) => {
-            let container = this.statusArea[b]?.container
-            if (!container) return
-            let originalParent = container._dtpOriginalParent
+        ;['activities', systemMenuName, 'dateMenu'].forEach((b) => {
+          let container = this.statusArea[b]?.container
+          if (!container) return
+          let originalParent = container._dtpOriginalParent
 
+          if (container.get_parent() === this.panel)
             this.panel.remove_child(container)
 
-            if (originalParent) {
-              originalParent.visible = true
+          if (originalParent && container.get_parent() !== originalParent) {
+            originalParent.visible = true
+            const idx =
+              container._dtpOriginalIndex < 0
+                ? -1
+                : Math.min(
+                    container._dtpOriginalIndex,
+                    originalParent.get_children().length,
+                  )
+            originalParent.insert_child_at_index(container, idx)
+          }
 
-              originalParent.insert_child_at_index(
-                container,
-                Math.min(
-                  container._dtpOriginalIndex,
-                  originalParent.get_children().length - 1,
-                ),
-              )
-            }
-
-            delete container._dtpOriginalParent
-            delete container._dtpOriginalIndex
-          })
-        }
+          delete container._dtpOriginalParent
+          delete container._dtpOriginalIndex
+        })
 
         if (this.statusArea.quickSettings?.menu) {
           this.statusArea.quickSettings.menu._arrowSide = St.Side.TOP
