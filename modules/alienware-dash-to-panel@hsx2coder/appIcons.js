@@ -277,10 +277,29 @@ export const TaskbarAppIcon = GObject.registerClass(
         [
           this,
           'notify::mapped',
-          () =>
-            this.mapped && !this.dtpPanel.intellihide.enabled
-              ? this._handleNotifications()
-              : null,
+          () => {
+            if (!this.mapped) return
+            if (
+              this._isGroupApps &&
+              (!this._dotsConfigured ||
+                this._containerSize <= 0 ||
+                !this._dotsMappedOnce)
+            ) {
+              this._dotsMappedOnce = true
+              const prevSize = this._containerSize
+              const wasConfigured = this._dotsConfigured
+              this._resetDots(wasConfigured && prevSize > 0)
+              if (!wasConfigured || this._containerSize !== prevSize) {
+                this._displayProperIndicator()
+                if (this._nWindows > 0) {
+                  this._focusedDots?.queue_repaint()
+                  this._unfocusedDots?.queue_repaint()
+                }
+              }
+            }
+            if (!this.dtpPanel.intellihide.enabled)
+              this._handleNotifications()
+          },
         ],
         [
           Utils.getStageTheme(),
@@ -522,16 +541,30 @@ export const TaskbarAppIcon = GObject.registerClass(
     }
 
     onWindowsChanged() {
+      const prevWindows = this._nWindows
       this._updateWindows()
       this.updateIcon()
 
-      if (this._isGroupApps) this._setIconStyle()
+      if (this._isGroupApps) {
+        if (this._nWindows !== prevWindows) {
+          this._displayProperIndicator()
+          this._focusedDots?.queue_repaint()
+          this._unfocusedDots?.queue_repaint()
+        } else {
+          this._setIconStyle()
+        }
+      }
     }
 
     onWindowEnteredOrLeft(display, number, metaWindow) {
-      if (number > 0 && tracker.get_window_app(metaWindow) == this.app) {
+      if (number >= 0 && tracker.get_window_app(metaWindow) == this.app) {
+        const prevWindows = this._nWindows
         this._updateWindows()
         this._displayProperIndicator()
+        if (this._isGroupApps && this._nWindows !== prevWindows) {
+          this._focusedDots?.queue_repaint()
+          this._unfocusedDots?.queue_repaint()
+        }
       }
     }
 
@@ -734,73 +767,83 @@ export const TaskbarAppIcon = GObject.registerClass(
           (this._unfocusedDots = new St.DrawingArea())
 
         this._focusedDots.connect('repaint', () => {
-          if (!this._dashItemContainer.animatingOut)
+          if (!this._dashItemContainer?.animatingOut)
             // don't draw and trigger more animations if the icon is in the middle of
             // being removed from the panel
             this._drawRunningIndicator(
               this._focusedDots,
-              SETTINGS.get_string('dot-style-focused'),
+              iconCfg.str('dot-style-focused'),
               true,
             )
         })
 
         this._unfocusedDots.connect('repaint', () => {
-          if (!this._dashItemContainer.animatingOut)
+          if (!this._dashItemContainer?.animatingOut)
             this._drawRunningIndicator(
               this._unfocusedDots,
-              SETTINGS.get_string('dot-style-unfocused'),
+              iconCfg.str('dot-style-unfocused'),
               false,
             )
         })
 
         this._dotsContainer.add_child(this._unfocusedDots)
         this._containerSize = this._containerSize || 0
+        this._dotsConfigured = false
+        this._dotsInitialized = false
+        this._dotsMappedOnce = false
 
         this._updateWindows()
 
-        if (this._nWindows > 0) {
-          this._timeoutsHandler.add([
-            T3,
-            0,
-            () => {
-              this._resetDots()
-              this._displayProperIndicator()
-            },
-          ])
-        } else {
-          this._displayProperIndicator()
-        }
+        this._timeoutsHandler.add([
+          T3,
+          0,
+          () => {
+            this._resetDots()
+            this._displayProperIndicator()
+          },
+        ])
       }
 
       this._dotsContainer.add_child(this._focusedDots)
     }
 
     _resetDots(ignoreSizeReset) {
-      let position = SETTINGS.get_string('dot-position')
+      let position = iconCfg.str('dot-position')
       let isHorizontalDots =
         position == DOT_POSITION.TOP || position == DOT_POSITION.BOTTOM
       let sizeProp = isHorizontalDots ? 'width' : 'height'
-      let focusedDotStyle = SETTINGS.get_string('dot-style-focused')
-      let unfocusedDotStyle = SETTINGS.get_string('dot-style-unfocused')
+      let focusedDotStyle = iconCfg.str('dot-style-focused')
+      let unfocusedDotStyle = iconCfg.str('dot-style-unfocused')
 
       this._focusedIsWide = this._isWideDotStyle(focusedDotStyle)
       this._unfocusedIsWide = this._isWideDotStyle(unfocusedDotStyle)
-      ;[, this._containerSize] =
-        this._container[`get_preferred_${sizeProp}`](-1)
-      this._containerSize = Utils.finiteSize(
-        this._containerSize,
-        0,
-        'dots-container',
-      )
 
-      if (!ignoreSizeReset) {
+      const shouldConfigure = !ignoreSizeReset || !this._dotsConfigured
+      if (shouldConfigure) {
         ;[this._focusedDots, this._unfocusedDots].forEach((d) => {
           d.set_size(-1, -1)
           d.x_expand = d.y_expand = false
+        })
+      }
 
+      if (this.get_stage()) {
+        ;[, this._containerSize] =
+          this._container[`get_preferred_${sizeProp}`](-1)
+        this._containerSize = Utils.finiteSize(
+          this._containerSize,
+          0,
+          'dots-container',
+        )
+      } else {
+        this._containerSize = 0
+      }
+
+      if (shouldConfigure) {
+        ;[this._focusedDots, this._unfocusedDots].forEach((d) => {
           d[sizeProp] = 1
           d[(isHorizontalDots ? 'y' : 'x') + '_expand'] = true
         })
+        this._dotsConfigured = true
       }
     }
 
@@ -1020,7 +1063,7 @@ export const TaskbarAppIcon = GObject.registerClass(
     // the rest skip the restyle (about ten GSettings reads, style and size
     // writes per icon, on every focus change).
     _focusIndicatorKey() {
-      return `${this._isFocusedWindow()}|${this._checkIfFocusedApp()}|${!!this._checkIfMonitorHasFocus()}`
+      return `${this._nWindows}|${this._isFocusedWindow()}|${this._checkIfFocusedApp()}|${!!this._checkIfMonitorHasFocus()}`
     }
 
     _onFocusAppChanged() {
@@ -1033,16 +1076,41 @@ export const TaskbarAppIcon = GObject.registerClass(
         T4,
         0,
         () => {
-          if (SETTINGS.get_boolean('isolate-workspaces')) this._updateWindows()
+          let windowsChanged = false
+          if (iconCfg.bool('isolate-workspaces')) {
+            const prevWindows = this._nWindows
+            this._updateWindows()
+            windowsChanged = this._nWindows !== prevWindows
+          }
 
           this._displayProperIndicator()
+          if (this._isGroupApps && windowsChanged) {
+            this._focusedDots?.queue_repaint()
+            this._unfocusedDots?.queue_repaint()
+          }
         },
       ])
     }
 
     _onSwitchWorkspace() {
       if (this._isGroupApps) {
-        this._timeoutsHandler.add([T5, 0, () => this._displayProperIndicator()])
+        this._timeoutsHandler.add([
+          T5,
+          0,
+          () => {
+            let windowsChanged = false
+            if (iconCfg.bool('isolate-workspaces')) {
+              const prevWindows = this._nWindows
+              this._updateWindows()
+              windowsChanged = this._nWindows !== prevWindows
+            }
+            this._displayProperIndicator()
+            if (windowsChanged) {
+              this._focusedDots?.queue_repaint()
+              this._unfocusedDots?.queue_repaint()
+            }
+          },
+        ])
       } else {
         this._displayProperIndicator()
       }
@@ -1051,9 +1119,13 @@ export const TaskbarAppIcon = GObject.registerClass(
     _displayProperIndicator() {
       this._lastFocusIndicatorKey = this._focusIndicatorKey()
       let isFocused = this._isFocusedWindow()
-      let position = SETTINGS.get_string('dot-position')
+      let position = iconCfg.str('dot-position')
       let isHorizontalDots =
         position == DOT_POSITION.TOP || position == DOT_POSITION.BOTTOM
+
+      if (this._isGroupApps && (!this._dotsConfigured || this._containerSize <= 0)) {
+        this._resetDots(false)
+      }
 
       this._setIconStyle(isFocused)
 
@@ -1118,11 +1190,12 @@ export const TaskbarAppIcon = GObject.registerClass(
         // OR going from an open app to a closed app or vice versa)
         let animate =
           !!this._dotsInitialized &&
-          SETTINGS.get_boolean('animate-app-switch') &&
+          iconCfg.bool('animate-app-switch') &&
           (this._focusedIsWide != this._unfocusedIsWide ||
             this._focusedDots[sizeProp] != newUnfocusedDotsSize ||
             this._unfocusedDots[sizeProp] != newFocusedDotsSize)
-        this._dotsInitialized = true
+        if (this._dotsConfigured && this._containerSize > 0)
+          this._dotsInitialized = true
         let duration = animate ? Taskbar.DASH_ANIMATION_TIME : 0
 
         this._animateDotDisplay(
@@ -1163,7 +1236,7 @@ export const TaskbarAppIcon = GObject.registerClass(
 
       Utils.stopAnimations(dots)
 
-      if (duration <= 0) {
+      if (duration <= 0 || dots[sizeProp] === newSize) {
         dots[sizeProp] = newSize
         if (newOtherOpacity > 0) otherDots.opacity = newOtherOpacity
         return

@@ -1130,11 +1130,21 @@ export const Taskbar = class extends EventEmitter {
     this.iconSize = availSize
 
     for (let i = 0; i < iconChildren.length; i++) {
-      let icon = iconChildren[i].child._delegate.icon
+      const delegate = iconChildren[i].child._delegate
+      let icon = delegate.icon
 
       // Set the new size immediately, to keep the icons' sizes
       // in sync with this.iconSize
       icon.setIconSize(this.iconSize)
+
+      if (
+        delegate instanceof AppIcons.TaskbarAppIcon &&
+        delegate._isGroupApps &&
+        delegate._dotsConfigured
+      ) {
+        delegate._resetDots()
+        delegate._displayProperIndicator()
+      }
 
       // Don't animate the icon size change when the overview
       // is transitioning, or when initially filling
@@ -1329,6 +1339,13 @@ export const Taskbar = class extends EventEmitter {
           // keep the array in step with the box, later lookups use its indexes
           currentAppIcons.splice(matchingAppIconIndex, 1)
           currentAppIcons.splice(currentPosition, 0, movedAppIcon)
+          const existingIcon = movedAppIcon.child._delegate
+          if (
+            this.isGroupApps &&
+            existingIcon._nWindows !== expectedAppInfos[i].windows.length
+          ) {
+            existingIcon.onWindowsChanged()
+          }
           ++currentPosition
         } else if (matchingAppIconIndex < 0) {
           //the icon doesn't exist yet, create a new one
@@ -1349,6 +1366,14 @@ export const Taskbar = class extends EventEmitter {
             ++currentPosition
           }
         } else {
+          const existingIcon =
+            currentAppIcons[matchingAppIconIndex].child._delegate
+          if (
+            this.isGroupApps &&
+            existingIcon._nWindows !== expectedAppInfos[i].windows.length
+          ) {
+            existingIcon.onWindowsChanged()
+          }
           ++currentPosition
         }
       }
