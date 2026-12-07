@@ -141,7 +141,12 @@ export const ProximityManager = class {
     this._signalsHandler.destroy()
     this._timeoutsHandler.destroy()
     this._disconnectFocusedWindow()
-    Object.keys(this._watches).forEach((id) => this.removeWatch(id))
+    Object.keys(this._watches).forEach((id) => {
+      this._watches[id].destroy()
+    })
+    this._watches = {}
+    this._watchCount = 0
+    this._signalsBound = false
   }
 
   _bindSignals() {
@@ -216,12 +221,16 @@ export const ProximityManager = class {
 
   _disconnectFocusedWindow(destroy) {
     if (this._focusedWindowInfo && !destroy) {
-      this._focusedWindowInfo.window.disconnect(
-        this._focusedWindowInfo.allocationId,
-      )
-      this._focusedWindowInfo.window.disconnect(
-        this._focusedWindowInfo.destroyId,
-      )
+      try {
+        this._focusedWindowInfo.window.disconnect(
+          this._focusedWindowInfo.allocationId,
+        )
+      } catch (_) {}
+      try {
+        this._focusedWindowInfo.window.disconnect(
+          this._focusedWindowInfo.destroyId,
+        )
+      } catch (_) {}
     }
 
     this._focusedWindowInfo = null
@@ -262,7 +271,11 @@ export const ProximityManager = class {
 
     this._timeoutsHandler.add([T1, MIN_UPDATE_MS, () => this._endLimitUpdate()])
 
-    let metaWindows = this._getHandledWindows()
+    let metaWindows = null
+    const needHandledWindows = Object.keys(this._watches).some(
+      (id) => this._watches[id].mode !== Mode.FOCUSED_WINDOWS,
+    )
+    if (needHandledWindows) metaWindows = this._getHandledWindows()
 
     Object.keys(this._watches).forEach((id) => {
       let watch = this._watches[id]

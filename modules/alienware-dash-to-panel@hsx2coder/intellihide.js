@@ -60,6 +60,10 @@ export const Intellihide = class {
     this._panelManager = dtpPanel.panelManager
     this._proximityManager = this._panelManager.proximityManager
     this._holdStatus = Hold.NONE
+    this._notifyHolders = new Set()
+    this._edgeBarrier = 0
+    this._pressureBarrier = 0
+    this._proximityWatchId = 0
 
     this._signalsHandler = new Utils.GlobalSignalsHandler()
     this._timeoutsHandler = new Utils.TimeoutsHandler()
@@ -128,10 +132,13 @@ export const Intellihide = class {
       this._holdStatus = lastState
 
       if (lastState == Hold.NONE && Main.layoutManager._startingUp)
-        this._signalsHandler.add([
+        this._signalsHandler.addWithLabel('startupHide', [
           this._panelBox,
           'notify::mapped',
-          () => this._hidePanel(true),
+          () => {
+            this._signalsHandler.removeWithLabel('startupHide')
+            this._hidePanel(true)
+          },
         ])
       else this._queueUpdatePanelPosition()
     } else if (!Main.layoutManager._startingUp) {
@@ -148,9 +155,12 @@ export const Intellihide = class {
   disable(reset) {
     this.enabled = false
     this._hover = false
+    this._holdStatus = Hold.NONE
+    this._notifyHolders.clear()
 
     if (this._proximityWatchId) {
       this._proximityManager.removeWatch(this._proximityWatchId)
+      this._proximityWatchId = 0
     }
 
     this._setTrackPanel(false)
@@ -163,8 +173,14 @@ export const Intellihide = class {
   }
 
   destroy() {
-    SETTINGS.disconnect(this._intellihideChangedId)
-    SETTINGS.disconnect(this._intellihideOnlySecondaryChangedId)
+    if (this._intellihideChangedId) {
+      SETTINGS.disconnect(this._intellihideChangedId)
+      this._intellihideChangedId = 0
+    }
+    if (this._intellihideOnlySecondaryChangedId) {
+      SETTINGS.disconnect(this._intellihideOnlySecondaryChangedId)
+      this._intellihideOnlySecondaryChangedId = 0
+    }
 
     if (this.enabled) {
       this.disable()
@@ -177,7 +193,7 @@ export const Intellihide = class {
     )
   }
 
-  revealAndHold(holdStatus, immediate) {
+  revealAndHold(holdStatus, immediate, holder = null) {
     if (
       !this.enabled ||
       (holdStatus == Hold.NOTIFY &&
@@ -186,6 +202,8 @@ export const Intellihide = class {
     )
       return
 
+    if (holdStatus == Hold.NOTIFY) this._notifyHolders.add(holder ?? '__default__')
+
     if (!this._holdStatus) this._revealPanel(immediate)
 
     this._holdStatus |= holdStatus
@@ -193,8 +211,15 @@ export const Intellihide = class {
     this._maybePersistHoldStatus()
   }
 
-  release(holdStatus) {
+  release(holdStatus, holder = null) {
     if (!this.enabled) return
+
+    if (holdStatus == Hold.NOTIFY) {
+      if (holder !== null) this._notifyHolders.delete(holder)
+      else this._notifyHolders.clear()
+
+      if (this._notifyHolders.size > 0) return
+    }
 
     if (this._holdStatus & holdStatus) this._holdStatus -= holdStatus
 
@@ -274,6 +299,7 @@ export const Intellihide = class {
 
   _setTrackPanel(enable) {
     let actorData = Utils.getTrackedActorData(this._panelBox)
+    if (!actorData) return
 
     actorData.affectsStruts = !enable
     actorData.trackFullscreen = !enable
@@ -324,9 +350,10 @@ export const Intellihide = class {
 
     if (this._pressureBarrier) {
       this._pressureBarrier.destroy()
-      this._edgeBarrier.destroy()
+      this._edgeBarrier?.destroy?.()
 
       this._pressureBarrier = 0
+      this._edgeBarrier = 0
     }
   }
 
@@ -360,6 +387,8 @@ export const Intellihide = class {
   }
 
   _checkMousePointer(x, y) {
+    if (Main.sessionMode?.isLocked) return
+
     if (
       !this._pressureBarrier &&
       !this._hover &&

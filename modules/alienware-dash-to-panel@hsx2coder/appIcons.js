@@ -297,8 +297,7 @@ export const TaskbarAppIcon = GObject.registerClass(
                 }
               }
             }
-            if (!this.dtpPanel.intellihide.enabled)
-              this._handleNotifications()
+            this._handleNotifications(this.dtpPanel.intellihide.enabled)
           },
         ],
         [
@@ -376,12 +375,12 @@ export const TaskbarAppIcon = GObject.registerClass(
         [
           this.dtpPanel.panelManager.notificationsMonitor,
           `update-${this.app.id}`,
-          this._handleNotifications.bind(this),
+          () => this._handleNotifications(false),
         ],
         [
           SETTINGS,
           'changed::progress-show-count',
-          this._handleNotifications.bind(this),
+          () => this._handleNotifications(false),
         ],
         [
           SETTINGS,
@@ -485,9 +484,9 @@ export const TaskbarAppIcon = GObject.registerClass(
 
     shouldShowTooltip() {
       if (
-        !SETTINGS.get_boolean('show-tooltip') ||
+        !iconCfg.bool('show-tooltip') ||
         (!this.isLauncher &&
-          SETTINGS.get_boolean('show-window-previews') &&
+          iconCfg.bool('show-window-previews') &&
           this.getAppIconInterestingWindows().length > 0)
       ) {
         return false
@@ -503,7 +502,7 @@ export const TaskbarAppIcon = GObject.registerClass(
 
     _onAppIconHoverChanged() {
       if (
-        !SETTINGS.get_boolean('show-window-previews') ||
+        !iconCfg.bool('show-window-previews') ||
         (!this.window && !this._nWindows)
       ) {
         return
@@ -524,6 +523,22 @@ export const TaskbarAppIcon = GObject.registerClass(
         this._updateIconIdleId = 0
       }
 
+      if (this._iconIconBinActorAddedId) {
+        this.icon?._iconBin?.disconnect?.(this._iconIconBinActorAddedId)
+        this._iconIconBinActorAddedId = 0
+      }
+
+      const binChildren = this.icon?._iconBin?.get_children?.() || []
+      for (const child of binChildren) {
+        if (child._dtpMappedSizeId) {
+          child.disconnect(child._dtpMappedSizeId)
+          child._dtpMappedSizeId = 0
+        }
+      }
+
+      this.iconAnimator?.removeAnimation(this.icon._iconBin, 'dance')
+      this.dtpPanel?.intellihide?.release(Hold.NOTIFY, this)
+
       this._timeoutsHandler.destroy()
       this._signalsHandler.destroy()
 
@@ -537,7 +552,8 @@ export const TaskbarAppIcon = GObject.registerClass(
         this._menu = null
       }
 
-      this._previewMenu.close(true)
+      if (this._previewMenu?.getCurrentAppIcon?.() === this)
+        this._previewMenu.close(true)
     }
 
     onWindowsChanged() {
@@ -694,25 +710,23 @@ export const TaskbarAppIcon = GObject.registerClass(
     }
 
     _onAppIconHoverChanged_GtkWorkaround() {
-      if (this.hover && this._appicon_hoverstyle) {
-        this._container.set_style(this._appicon_hoverstyle)
-      } else if (this._appicon_normalstyle) {
-        this._container.set_style(this._appicon_normalstyle)
-      } else {
-        this._container.set_style('')
-      }
+      const targetStyle =
+        this.hover && this._appicon_hoverstyle
+          ? this._appicon_hoverstyle
+          : this._appicon_normalstyle || ''
+      if (this._container.get_style() != targetStyle)
+        this._container.set_style(targetStyle)
     }
 
     _onAppIconPressedChanged_GtkWorkaround() {
-      if (this.pressed && this._appicon_pressedstyle) {
-        this._container.set_style(this._appicon_pressedstyle)
-      } else if (this.hover && this._appicon_hoverstyle) {
-        this._container.set_style(this._appicon_hoverstyle)
-      } else if (this._appicon_normalstyle) {
-        this._container.set_style(this._appicon_normalstyle)
-      } else {
-        this._container.set_style('')
-      }
+      const targetStyle =
+        this.pressed && this._appicon_pressedstyle
+          ? this._appicon_pressedstyle
+          : this.hover && this._appicon_hoverstyle
+            ? this._appicon_hoverstyle
+            : this._appicon_normalstyle || ''
+      if (this._container.get_style() != targetStyle)
+        this._container.set_style(targetStyle)
     }
 
     _onMouseScroll(actor, event) {
@@ -918,29 +932,20 @@ export const TaskbarAppIcon = GObject.registerClass(
       let inlineStyle = 'margin: 0;'
 
       if (
-        SETTINGS.get_boolean('focus-highlight') &&
+        iconCfg.bool('focus-highlight') &&
         this._checkIfFocusedApp() &&
         !this.isLauncher &&
         (!this.window || isFocused) &&
         !this._isThemeProvidingIndicator() &&
         this._checkIfMonitorHasFocus()
       ) {
-        let focusedDotStyle = SETTINGS.get_string('dot-style-focused')
-        let pos = SETTINGS.get_string('dot-position')
+        let focusedDotStyle = iconCfg.str('dot-style-focused')
+        let pos = iconCfg.str('dot-position')
         let highlightMargin = this._focusedIsWide
-          ? SETTINGS.get_int('dot-size')
+          ? iconCfg.int('dot-size')
           : 0
 
         if (!this.window) {
-          let containerWidth =
-            this._dtpIconContainer.get_width() / Utils.getScaleFactor()
-          let backgroundSize =
-            containerWidth +
-            'px ' +
-            (containerWidth -
-              (pos == DOT_POSITION.BOTTOM ? highlightMargin : 0)) +
-            'px;'
-
           if (
             focusedDotStyle == DOT_STYLE.CILIORA ||
             focusedDotStyle == DOT_STYLE.SEGMENTED
@@ -948,6 +953,14 @@ export const TaskbarAppIcon = GObject.registerClass(
             highlightMargin += 1
 
           if (this._nWindows > 1 && focusedDotStyle == DOT_STYLE.METRO) {
+            let containerWidth =
+              this._dtpIconContainer.get_width() / Utils.getScaleFactor()
+            let backgroundSize =
+              containerWidth +
+              'px ' +
+              (containerWidth -
+                (pos == DOT_POSITION.BOTTOM ? highlightMargin : 0)) +
+              'px;'
             let bgSvg = '/img/highlight_stacked_bg'
 
             if (pos == DOT_POSITION.LEFT || pos == DOT_POSITION.RIGHT) {
@@ -972,7 +985,7 @@ export const TaskbarAppIcon = GObject.registerClass(
           'background-color: ' +
           cssHexTocssRgba(
             highlightColor,
-            SETTINGS.get_int('focus-highlight-opacity') * 0.01,
+            iconCfg.int('focus-highlight-opacity') * 0.01,
           ) +
           ';'
         inlineStyle += this._appicon_normalstyle
@@ -1513,12 +1526,17 @@ export const TaskbarAppIcon = GObject.registerClass(
       if (!this.window) {
         windows = this.getAppIconInterestingWindows()
 
-        this._nWindows = windows.length
+        const nextCount = windows.length
+        this._nWindows = nextCount
 
-        for (let i = 1; i <= MAX_INDICATORS; i++) {
-          let className = 'running' + i
-          if (i != this._nWindows) this.remove_style_class_name(className)
-          else this.add_style_class_name(className)
+        const prevIdx = this._appliedRunningClassIndex || 0
+        const nextIdx = nextCount > MAX_INDICATORS ? 0 : nextCount
+        if (prevIdx !== nextIdx) {
+          if (prevIdx >= 1 && prevIdx <= MAX_INDICATORS)
+            this.remove_style_class_name('running' + prevIdx)
+          if (nextIdx >= 1 && nextIdx <= MAX_INDICATORS)
+            this.add_style_class_name('running' + nextIdx)
+          this._appliedRunningClassIndex = nextIdx
         }
       }
 
@@ -1530,7 +1548,7 @@ export const TaskbarAppIcon = GObject.registerClass(
     }
 
     _getRunningIndicatorSize() {
-      return SETTINGS.get_int('dot-size') * Utils.getScaleFactor()
+      return iconCfg.int('dot-size') * Utils.getScaleFactor()
     }
 
     _getRunningIndicatorColor(isFocused) {
@@ -1542,7 +1560,7 @@ export const TaskbarAppIcon = GObject.registerClass(
         alpha: 255,
       })
 
-      if (SETTINGS.get_boolean('dot-color-dominant')) {
+      if (iconCfg.bool('dot-color-dominant')) {
         let dce = new Utils.DominantColorExtractor(this.app)
         let palette = dce._getColorPalette()
         if (palette) {
@@ -1555,14 +1573,14 @@ export const TaskbarAppIcon = GObject.registerClass(
           // theme didn't provide one, use a default
           if (color.alpha == 0) color = fallbackColor
         }
-      } else if (SETTINGS.get_boolean('dot-color-override')) {
+      } else if (iconCfg.bool('dot-color-override')) {
         let dotColorSettingPrefix = 'dot-color-'
 
-        if (!isFocused && SETTINGS.get_boolean('dot-color-unfocused-different'))
+        if (!isFocused && iconCfg.bool('dot-color-unfocused-different'))
           dotColorSettingPrefix = 'dot-color-unfocused-'
 
         color = Utils.ColorUtils.color_from_string(
-          SETTINGS.get_string(
+          iconCfg.str(
             dotColorSettingPrefix + (this._getRunningIndicatorCount() || 1),
           ),
         )[1]
@@ -1580,12 +1598,12 @@ export const TaskbarAppIcon = GObject.registerClass(
     }
 
     _getFocusHighlightColor() {
-      if (SETTINGS.get_boolean('focus-highlight-dominant')) {
+      if (iconCfg.bool('focus-highlight-dominant')) {
         let dce = new Utils.DominantColorExtractor(this.app)
         let palette = dce._getColorPalette()
         if (palette) return palette.original
       }
-      return SETTINGS.get_string('focus-highlight-color')
+      return iconCfg.str('focus-highlight-color')
     }
 
     _drawRunningIndicator(area, type, isFocused) {
@@ -1595,7 +1613,7 @@ export const TaskbarAppIcon = GObject.registerClass(
         return
       }
 
-      let position = SETTINGS.get_string('dot-position')
+      let position = iconCfg.str('dot-position')
       let isHorizontalDots =
         position == DOT_POSITION.TOP || position == DOT_POSITION.BOTTOM
       let bodyColor = this._getRunningIndicatorColor(isFocused)
@@ -1804,16 +1822,17 @@ export const TaskbarAppIcon = GObject.registerClass(
       cr.$dispose()
     }
 
-    _handleNotifications() {
-      if (!this._nWindows && !this.window) return
+    _handleNotifications(skipReveal = false) {
+      if (this.isLauncher) return
 
       let monitor = this.dtpPanel.panelManager.notificationsMonitor
-      let state = monitor.getState(this.app)
+      let state = monitor?.getState(this.app)
       let count = 0
 
-      if (!state) return
-
-      if (SETTINGS.get_boolean('progress-show-count')) {
+      if (!state || !iconCfg.bool('progress-show-count')) {
+        this.iconAnimator.removeAnimation(this.icon._iconBin, 'dance')
+        this.dtpPanel.intellihide?.release(Hold.NOTIFY, this)
+      } else {
         this.iconAnimator[`${state.urgent ? 'add' : 'remove'}Animation`](
           this.icon._iconBin,
           'dance',
@@ -1821,8 +1840,11 @@ export const TaskbarAppIcon = GObject.registerClass(
 
         if (state.total) {
           count = state.total > 9 ? '9+' : state.total
-          this.dtpPanel.intellihide.revealAndHold(Hold.NOTIFY)
-        } else this.dtpPanel.intellihide.release(Hold.NOTIFY)
+          if (!skipReveal)
+            this.dtpPanel.intellihide?.revealAndHold(Hold.NOTIFY, false, this)
+        } else {
+          this.dtpPanel.intellihide?.release(Hold.NOTIFY, this)
+        }
       }
 
       this._notificationsCount = count
@@ -1847,13 +1869,14 @@ export const TaskbarAppIcon = GObject.registerClass(
       let label = showNotifications
         ? this._notificationsCount
         : this._numberHotkeysOverlayLabel
+      let labelText = shouldBeVisible ? label.toString() : ''
 
       this._numberOverlayLabel[
         `${showNotifications ? 'add' : 'remove'}_style_class_name`
       ]('notification-badge')
 
-      if (shouldBeVisible && label !== this._numberOverlayLabel.get_text()) {
-        this._numberOverlayLabel.set_text(label.toString())
+      if (shouldBeVisible && labelText !== this._numberOverlayLabel.get_text()) {
+        this._numberOverlayLabel.set_text(labelText)
         this._updateNumberOverlay()
       }
 
@@ -1920,7 +1943,7 @@ export const TaskbarAppIcon = GObject.registerClass(
         if (this._nWindows == 1 || this.window) {
           this.window
             ? Main.activateWindow(this.window)
-            : activateFirstWindow(this.app, this.monitor)
+            : activateFirstWindow(this.app, this.dtpPanel.monitor)
         } else
           this.dtpPanel.panelManager.showFocusedAppInOverview(this.app, true)
 
@@ -1969,12 +1992,12 @@ export function activateAllWindows(app, monitor) {
   // First activate first window so workspace is switched if needed,
   // then activate all other app windows in the current workspace.
   let windows = getInterestingWindows(app, monitor)
+  if (windows.length <= 0) return
+
   let w = windows[0]
   Main.activateWindow(w)
   let activeWorkspace =
     Utils.DisplayWrapper.getWorkspaceManager().get_active_workspace_index()
-
-  if (windows.length <= 0) return
 
   for (let i = windows.length - 1; i >= 0; i--) {
     if (windows[i].get_workspace().index() == activeWorkspace) {
@@ -1985,6 +2008,7 @@ export function activateAllWindows(app, monitor) {
 
 export function activateFirstWindow(app, monitor) {
   let windows = getInterestingWindows(app, monitor)
+  if (windows.length <= 0) return
   Main.activateWindow(windows[0])
 }
 
@@ -2549,7 +2573,7 @@ export const ShowAppsIconWrapper = class extends EventEmitter {
 
   shouldShowTooltip() {
     return (
-      SETTINGS.get_boolean('show-tooltip') &&
+      iconCfg.bool('show-tooltip') &&
       this.actor.hover &&
       (!this._menu || !this._menu.isOpen)
     )

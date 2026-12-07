@@ -19,9 +19,9 @@ const LOOP_PAUSE_MS = 1200;
 // Crossfade duration when the panel icon switches apps
 const ICON_FADE_MS = 120;
 
-function _isDarkTheme() {
+function _isDarkTheme(settings = null) {
   try {
-    const s = new Gio.Settings({ schema_id: playerConstant.INTERFACE_SCHEMA });
+    const s = settings || new Gio.Settings({ schema_id: playerConstant.INTERFACE_SCHEMA });
     const keys = s.list_keys();
     if (keys.indexOf(playerConstant.INTERFACE_KEY) !== -1)
       return s.get_string(playerConstant.INTERFACE_KEY) === "prefer-dark";
@@ -148,7 +148,7 @@ export class PanelUI {
       this._themeSettingsId = this._themeSettings.connect(
         `changed::${key}`,
         () => {
-          this._dark = _isDarkTheme();
+          this._dark = _isDarkTheme(this._themeSettings);
           this._applyButtonTheme();
         },
       );
@@ -283,12 +283,13 @@ export class PanelUI {
             return;
           }
           if (_isSafeActor(this._labelContainer)) {
-            this._labelContainer.remove_all_children();
+            this._labelContainer.destroy_all_children();
             const lbl = new St.Label({
               text: txt,
               y_align: Clutter.ActorAlign.CENTER,
             });
             this._labelContainer.add_child(lbl);
+            this._staticLabel = lbl;
             this._labelContainer.show();
           }
         },
@@ -306,16 +307,18 @@ export class PanelUI {
       }
 
       const labelW = _labelWidth(settings);
+      const textStyle = _panelLabelStyle(settings || this._extSettings || {});
 
-      // Unchanged text, status and width on a live scroller: nothing to redo.
+      // Unchanged text, status and width on a live label: nothing to redo.
       // updateLabel() calls this on every MPRIS update, and each full pass
       // builds and destroys a measuring label.
       if (
         fullText === this._lastScrollText &&
         status === this._lastScrollStatus &&
-        this._scrollLabel &&
-        _isSafeActor(this._scrollLabel) &&
-        this._scrollLabel._viewW === labelW
+        labelW === this._lastLabelW &&
+        textStyle === this._lastLabelStyle &&
+        ((this._scrollLabel && _isSafeActor(this._scrollLabel)) ||
+          (this._staticLabel && _isSafeActor(this._staticLabel)))
       ) {
         this._settings = settings;
         return;
@@ -325,11 +328,12 @@ export class PanelUI {
       this._status = status;
       this._lastScrollText = fullText;
       this._lastScrollStatus = status;
+      this._lastLabelW = labelW;
+      this._lastLabelStyle = textStyle;
 
       const isPlaying = status === "Playing";
       const isActiveMedia = status === "Playing" || status === "Paused";
       const enabled = PANEL_SCROLL_ENABLED;
-      const textStyle = _panelLabelStyle(this._settings || this._extSettings || {});
 
       if (!isActiveMedia) {
         this.stopScrolling();
@@ -348,10 +352,11 @@ export class PanelUI {
           } catch (_) {console.warn('[dash-to-panel] startScrolling: ' + ((_ && _.message) ? _.message : _)) }
           this._scrollLabel = null;
         }
+        this._staticLabel = null;
         if (this._labelContainer) {
           try {
             if (_isSafeActor(this._labelContainer))
-              this._labelContainer.remove_all_children();
+              this._labelContainer.destroy_all_children();
           } catch (_) {console.warn('[dash-to-panel] startScrolling: ' + ((_ && _.message) ? _.message : _)) }
         }
 
@@ -364,6 +369,8 @@ export class PanelUI {
         lbl.clutter_text.single_line_mode = true;
         if (_isSafeActor(this._labelContainer)) {
           this._labelContainer.add_child(lbl);
+          _watchDestroy(lbl);
+          this._staticLabel = lbl;
           this._labelContainer.show();
         }
         return;
@@ -381,10 +388,11 @@ export class PanelUI {
               this._scrollLabel.destroy();
           } catch (_) {console.warn('[dash-to-panel] startScrolling: ' + ((_ && _.message) ? _.message : _)) }
           this._scrollLabel = null;
+          this._staticLabel = null;
           if (this._labelContainer) {
             try {
               if (_isSafeActor(this._labelContainer))
-                this._labelContainer.remove_all_children();
+                this._labelContainer.destroy_all_children();
             } catch (_) {console.warn('[dash-to-panel] startScrolling: ' + ((_ && _.message) ? _.message : _)) }
           }
         } else {
@@ -397,10 +405,11 @@ export class PanelUI {
         }
       }
 
+      this._staticLabel = null;
       if (this._labelContainer) {
         try {
           if (_isSafeActor(this._labelContainer))
-            this._labelContainer.remove_all_children();
+            this._labelContainer.destroy_all_children();
         } catch (_) {console.warn('[dash-to-panel] startScrolling: ' + ((_ && _.message) ? _.message : _)) }
       }
       this._scrollLabel = new ScrollingLabel({
@@ -433,15 +442,18 @@ export class PanelUI {
       } catch (_) {console.warn('[dash-to-panel] stopScrolling: ' + ((_ && _.message) ? _.message : _)) }
       this._scrollLabel = null;
     }
+    this._staticLabel = null;
     if (this._labelContainer) {
       try {
         if (_isSafeActor(this._labelContainer))
-          this._labelContainer.remove_all_children();
+          this._labelContainer.destroy_all_children();
       } catch (_) {console.warn('[dash-to-panel] stopScrolling: ' + ((_ && _.message) ? _.message : _)) }
     }
     this._settings = null;
     this._lastScrollText = null;
     this._lastScrollStatus = "Stopped";
+    this._lastLabelW = 0;
+    this._lastLabelStyle = null;
   }
 
   // App icon updaters

@@ -113,8 +113,8 @@ export const AlbumArt = GObject.registerClass(
       this._isRotating = false;
       this._isPlaying = false;
 
-      // The vinyl disc is the only visual now (cover-image mode removed).
-      this._vinylMode = true;
+      this._playerCacheReset = false;
+      this._downloadCancellable = new Gio.Cancellable();
 
       this._buildUI();
 
@@ -442,14 +442,21 @@ export const AlbumArt = GObject.registerClass(
         return;
       }
 
+      const cancellable = this._downloadCancellable;
+      if (!cancellable || cancellable.is_cancelled()) {
+        _coverInFlight.delete(url);
+        return;
+      }
+
       _getSoupSession().send_and_read_async(
         msg,
         GLib.PRIORITY_LOW,
-        null,
+        cancellable,
         (session, res) => {
           _coverInFlight.delete(url);
           try {
             const bytes = session.send_and_read_finish(res);
+            if (cancellable.is_cancelled() || this._isDestroyed) return;
             if (msg.get_status() !== Soup.Status.OK) return;
             const size = bytes.get_size();
             if (size === 0 || size > COVER_MAX_BYTES) return;
@@ -460,12 +467,13 @@ export const AlbumArt = GObject.registerClass(
               null,
               false,
               Gio.FileCreateFlags.REPLACE_DESTINATION,
-              null,
+              cancellable,
               (file, writeRes) => {
                 try {
                   file.replace_contents_finish(writeRes);
                 } catch (e) {
-                  console.warn('[dash-to-panel] _downloadCover write: ' + ((e && e.message) ? e.message : e));
+                  if (!cancellable.is_cancelled() && !e.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.CANCELLED))
+                    console.warn('[dash-to-panel] _downloadCover write: ' + ((e && e.message) ? e.message : e));
                   return;
                 }
                 _pruneCoverDir(cacheDir);
@@ -474,7 +482,8 @@ export const AlbumArt = GObject.registerClass(
               },
             );
           } catch (e) {
-            console.warn('[dash-to-panel] _downloadCover: ' + ((e && e.message) ? e.message : e));
+            if (!cancellable.is_cancelled() && !e.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.CANCELLED))
+              console.warn('[dash-to-panel] _downloadCover: ' + ((e && e.message) ? e.message : e));
           }
         },
       );
@@ -594,6 +603,11 @@ export const AlbumArt = GObject.registerClass(
       if (this._released) return;
       this._released = true;
       this._isDestroyed = true;
+
+      if (this._downloadCancellable) {
+        try { this._downloadCancellable.cancel(); } catch (_) {}
+        this._downloadCancellable = null;
+      }
 
       this.stopRotation();
 

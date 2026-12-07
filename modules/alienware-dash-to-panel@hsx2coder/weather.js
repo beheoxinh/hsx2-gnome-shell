@@ -47,6 +47,7 @@ function _apparent(t, rh, ws) {
 
 let _session = null
 let _weatherSettings = null
+const _decoder = new TextDecoder()
 function _session_() {
   // Bounded timeouts: a stalled link must not keep requests (and the
   // callbacks that touch our actors) alive indefinitely.
@@ -88,7 +89,9 @@ export const WeatherStatus = GObject.registerClass(
       this._geoPending = false
       this._wxPending = false
       this._updatedAt = null
+      this._cleanedUp = false
       this._cancellable = new Gio.Cancellable()
+      this.connect('destroy', () => this._cleanup())
       try {
         let box = new St.BoxLayout({
           style_class: 'panel-status-menu-box',
@@ -164,17 +167,13 @@ export const WeatherStatus = GObject.registerClass(
 
         this._timerId = GLib.timeout_add_seconds(
           GLib.PRIORITY_DEFAULT, WX_POLL_SEC, () => {
-            if ((Main.layoutManager.monitors?.length ?? 0) === 0 || Main.sessionMode?.isLocked)
+            if (
+              (Main.layoutManager.monitors?.length ?? 0) === 0 ||
+              Main.sessionMode?.isLocked ||
+              Main.screenShield?.active
+            )
               return GLib.SOURCE_CONTINUE
-            this._initQueryTimeoutId = GLib.timeout_add(
-          GLib.PRIORITY_LOW,
-          isSuiteBuilding() ? 1500 : 150,
-          () => {
-            this._initQueryTimeoutId = 0
             if (this._cancellable) this._execQuery()
-            return GLib.SOURCE_REMOVE
-          },
-        )
             return GLib.SOURCE_CONTINUE
           },
         )
@@ -307,7 +306,7 @@ export const WeatherStatus = GObject.registerClass(
             let bytes = s.send_and_read_finish(res)
             if (!bytes) { this._fallbackCoords(); return }
             let data = JSON.parse(
-              new TextDecoder().decode(bytes.get_data()),
+              _decoder.decode(bytes.get_data()),
             )
             if (data && data.lat && data.lon) {
               this._lat = data.lat
@@ -357,7 +356,7 @@ export const WeatherStatus = GObject.registerClass(
             if (!bytes) throw new Error('empty response body')
             if (msg.status_code < 200 || msg.status_code >= 300)
               throw new Error(`HTTP ${msg.status_code}`)
-            let text = new TextDecoder().decode(bytes.get_data())
+            let text = _decoder.decode(bytes.get_data())
             let data
             try {
               data = JSON.parse(text)
@@ -589,7 +588,10 @@ export const WeatherStatus = GObject.registerClass(
       }
     }
 
-    destroy() {
+    _cleanup() {
+      if (this._cleanedUp) return
+      this._cleanedUp = true
+
       try { this._cancellable?.cancel() } catch (_) {}
       this._cancellable = null
       if (this._panelsCreatedId) {
@@ -601,14 +603,21 @@ export const WeatherStatus = GObject.registerClass(
         this._attachIdleId = 0
       }
       if (this._deferredMenuIdleId) {
-        try { GLib.Source.remove(this._deferredMenuIdleId); } catch (_) {}
-        this._deferredMenuIdleId = null;
+        try { GLib.Source.remove(this._deferredMenuIdleId) } catch (_) {}
+        this._deferredMenuIdleId = null
       }
       if (this._initQueryTimeoutId) { try { GLib.source_remove(this._initQueryTimeoutId); this._initQueryTimeoutId = 0 } catch (e) {} }
       if (this._timerId) { try { GLib.source_remove(this._timerId); this._timerId = 0 } catch (e) {} }
+      if (this._localMgr && this.menu) {
+        try { this._localMgr.removeMenu(this.menu) } catch (_) {}
+      }
       this._localMgr = null
       this._dtpPanel = null
       if (this.menu) { try { this.menu.destroy(); this.menu = null } catch (e) {} }
+    }
+
+    destroy() {
+      this._cleanup()
       super.destroy()
     }
   },

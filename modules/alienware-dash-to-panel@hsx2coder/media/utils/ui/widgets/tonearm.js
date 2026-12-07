@@ -130,7 +130,8 @@ export const Tonearm = GObject.registerClass(
         GLib.PRIORITY_DEFAULT,
         Math.round(1000 / FPS),
         () => {
-          if (this._isDestroyed) {
+          if (this._isDestroyed || !this.is_mapped()) {
+            if (!this._isDestroyed) this._angle = targetAngle;
             this._animationId = null;
             return GLib.SOURCE_REMOVE;
           }

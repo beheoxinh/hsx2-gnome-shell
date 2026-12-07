@@ -24,6 +24,7 @@ import * as Utils from './utils.js'
 import { SETTINGS } from './extension.js'
 
 let _cachedThemeKey = null
+let _cachedStageTheme = null
 let _cachedThemeBg = null
 
 export const DynamicTransparency = class {
@@ -45,7 +46,10 @@ export const DynamicTransparency = class {
 
   destroy() {
     this._signalsHandler.destroy()
-    this._proximityManager.removeWatch(this._proximityWatchId)
+    if (this._proximityWatchId) {
+      this._proximityManager.removeWatch(this._proximityWatchId)
+      this._proximityWatchId = 0
+    }
 
     this._dtpPanel.panel.set_style(this._initialPanelStyle)
   }
@@ -56,7 +60,7 @@ export const DynamicTransparency = class {
 
   _bindSignals() {
     this._signalsHandler.add(
-      [Utils.getStageTheme(), 'changed', () => this._updateAllAndSet()],
+      [Utils.getStageTheme(), 'changed', () => this._updateAllAndSet(true)],
       [Main.overview, ['showing', 'hiding'], () => this._updateAlphaAndSet()],
       [
         SETTINGS,
@@ -113,7 +117,10 @@ export const DynamicTransparency = class {
   }
 
   _updateProximityWatch() {
-    this._proximityManager.removeWatch(this._proximityWatchId)
+    if (this._proximityWatchId) {
+      this._proximityManager.removeWatch(this._proximityWatchId)
+      this._proximityWatchId = 0
+    }
 
     if (SETTINGS.get_boolean('trans-use-dynamic-opacity')) {
       let isVertical = this._dtpPanel.geom.vertical
@@ -141,8 +148,8 @@ export const DynamicTransparency = class {
       SETTINGS.get_int('trans-dynamic-anim-time') * 0.001 + 's;'
   }
 
-  _updateAllAndSet() {
-    let themeBackground = this._getThemeBackground(false)
+  _updateAllAndSet(reloadTheme = false) {
+    let themeBackground = this._getThemeBackground(reloadTheme)
 
     this._updateColor(themeBackground)
     this._updateAlpha(themeBackground)
@@ -250,31 +257,45 @@ export const DynamicTransparency = class {
     )
 
     let transition = 'transition-duration:' + this.animationDuration
+    const nextStyle =
+      'background-color: ' + this.currentBackgroundColor + transition
 
-    this._dtpPanel.set_style(
-      'background-color: ' + this.currentBackgroundColor + transition,
-    )
+    if (this._dtpPanel.get_style() != nextStyle)
+      this._dtpPanel.set_style(nextStyle)
   }
 
   _setGradientAndBorder() {
-    this._dtpPanel.panel.set_style(
+    const nextStyle =
       'background: none; ' +
-        'border-image: none; ' +
-        'background-image: none; ' +
-        this._gradientStyle +
-        this._borderStyle +
-        'transition-duration:' +
-        this.animationDuration,
-    )
+      'border-image: none; ' +
+      'background-image: none; ' +
+      this._gradientStyle +
+      this._borderStyle +
+      'transition-duration:' +
+      this.animationDuration
+
+    if (this._dtpPanel.panel.get_style() != nextStyle)
+      this._dtpPanel.panel.set_style(nextStyle)
   }
 
   _getThemeBackground(reload) {
+    const stageTheme = Utils.getStageTheme()
     const themeKey = `${Main.getThemeStylesheet()?.get_path() ?? 'default'}@${Utils.getScaleFactor()}`
-    if (!reload && _cachedThemeBg && _cachedThemeKey === themeKey) {
+    if (
+      !reload &&
+      _cachedThemeBg &&
+      _cachedThemeKey === themeKey &&
+      _cachedStageTheme === stageTheme
+    ) {
       this._themeBackground = _cachedThemeBg
       return this._themeBackground
     }
-    if (reload || !this._themeBackground || _cachedThemeKey !== themeKey) {
+    if (
+      reload ||
+      !this._themeBackground ||
+      _cachedThemeKey !== themeKey ||
+      _cachedStageTheme !== stageTheme
+    ) {
       let fakePanel = new St.Bin({ name: 'panel' })
       Main.uiGroup.add_child(fakePanel)
       let fakeTheme = fakePanel.get_theme_node()
@@ -284,6 +305,7 @@ export const DynamicTransparency = class {
       Main.uiGroup.remove_child(fakePanel)
       fakePanel.destroy()
       _cachedThemeKey = themeKey
+      _cachedStageTheme = stageTheme
       _cachedThemeBg = this._themeBackground
     }
 

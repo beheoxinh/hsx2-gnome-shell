@@ -498,6 +498,11 @@ export const Panel = GObject.registerClass(
       this._timeoutsHandler.destroy()
       this._signalsHandler.destroy()
 
+      if (this._hiddenDesktopWorkspace) {
+        this._toggleWorkspaceWindows(false, this._hiddenDesktopWorkspace)
+        this._hiddenDesktopWorkspace = null
+      }
+
       if (this._waitResetGeomId) {
         GLib.source_remove(this._waitResetGeomId)
         this._waitResetGeomId = 0
@@ -539,6 +544,7 @@ export const Panel = GObject.registerClass(
           this._dateMenuIndicatorPadContraints.forEach((c) =>
             indicatorPad.add_constraint(c),
           )
+          this._dateMenuIndicatorPadContraints = null
         }
       }
 
@@ -1700,6 +1706,7 @@ export const Panel = GObject.registerClass(
               this._timeoutsHandler.remove(T4)
             } else if (this._hiddenDesktopWorkspace) {
               this._toggleWorkspaceWindows(false, this._hiddenDesktopWorkspace)
+              this._hiddenDesktopWorkspace = null
             }
           }
         })
@@ -1762,7 +1769,8 @@ export const Panel = GObject.registerClass(
             transition: 'easeOutQuad',
           }
 
-          Utils.animateWindowOpacity(w.get_compositor_private(), tweenOpts)
+          let comp = w.get_compositor_private()
+          if (comp) Utils.animateWindowOpacity(comp, tweenOpts)
         }
       })
     }
@@ -1886,11 +1894,13 @@ export const Panel = GObject.registerClass(
     }
 
     _checkIfIgnoredScrollSource(source) {
+      if (!source) return false
+
       let ignoredConstr = ['WorkspaceIndicator']
 
       return (
-        source.get_parent()._dtpIgnoreScroll ||
-        ignoredConstr.indexOf(source.constructor.name) >= 0
+        source.get_parent()?._dtpIgnoreScroll ||
+        ignoredConstr.indexOf(source.constructor?.name) >= 0
       )
     }
   },

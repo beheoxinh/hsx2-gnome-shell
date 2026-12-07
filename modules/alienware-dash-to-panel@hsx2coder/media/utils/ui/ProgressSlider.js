@@ -47,6 +47,11 @@ export const ProgressSlider = GObject.registerClass(
       this.connect('destroy', () => {
         this._isDestroyed = true;
         this.stopPositionUpdate();
+        if (this._resumeTimeout) {
+          GLib.source_remove(this._resumeTimeout);
+          this._resumeTimeout = null;
+        }
+        this._playerCache.clear();
       });
 
       // The 1 s position timer only runs while the slider is on screen. It is
@@ -194,10 +199,12 @@ export const ProgressSlider = GObject.registerClass(
         1000,
         () => {
           if (this._isDestroyed) return GLib.SOURCE_REMOVE;
-          // Nobody sees the slider while the popup is closed: skip the
-          // D-Bus Position query and label writes until it is shown again
-          // (the open path calls startPositionUpdate, which syncs at once).
-          if (!this.is_mapped()) return GLib.SOURCE_CONTINUE;
+          // Nobody sees the slider while the popup is closed: stop the 1s
+          // timer until notify::mapped restarts it on reopen.
+          if (!this.is_mapped()) {
+            this._updateInterval = null;
+            return GLib.SOURCE_REMOVE;
+          }
           if (!this._sliderDragging && this._isPlaying)
             this._updateSliderPosition();
           return GLib.SOURCE_CONTINUE;

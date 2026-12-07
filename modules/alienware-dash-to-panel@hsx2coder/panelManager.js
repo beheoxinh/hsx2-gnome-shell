@@ -135,11 +135,6 @@ export const PanelManager = class {
     // the layout the plan was made for, see _onMonitorsChanged
     const signature = this._getMonitorLayoutSignature()
 
-    // The app icons connect to it as they are created. enable() creates it
-    // with the globals, which the taskbar's deferred redisplay never ran
-    // before; here frames are drawn between the panels and the globals.
-    this.notificationsMonitor = new NotificationsMonitor()
-
     // Panel.enable() leaves its geometry reset to the turns below
     this._stagedResets = true
     this._suppressHotCorners = true
@@ -191,6 +186,7 @@ export const PanelManager = class {
       Main.layoutManager.monitors[dtpPrimaryIndex] ||
       Main.layoutManager.primaryMonitor
     this.proximityManager = new Proximity.ProximityManager()
+    this.notificationsMonitor ??= new NotificationsMonitor()
 
     // g-s version 49 switched to clutter gestures
     if (!AppDisplay.AppIcon.prototype._removeMenuTimeout)
@@ -260,9 +256,6 @@ export const PanelManager = class {
   _enableGlobals() {
     this._globalsEnabled = true
 
-    // enableStaged() created it before the panels
-    this.notificationsMonitor ??= new NotificationsMonitor()
-
     this._desktopIconsUsableArea =
       new DesktopIconsIntegration.DesktopIconsUsableAreaClass()
 
@@ -279,8 +272,18 @@ export const PanelManager = class {
     // suite it never triggers extension-state-changed). Only resend when the
     // receiver or the panel geometry actually changed: resending every 3 s
     // made the desktop helper re-layout over D-Bus forever.
-    this._marginsTimerId = GLib.timeout_add(
-      GLib.PRIORITY_DEFAULT, 3000, () => {
+    this._marginsTimerId = GLib.timeout_add_seconds(
+      GLib.PRIORITY_LOW,
+      5,
+      () => {
+        if (
+          this._disabled ||
+          Main.sessionMode?.isLocked ||
+          Main.screenShield?.active ||
+          !Main.layoutManager.monitors.length
+        )
+          return GLib.SOURCE_CONTINUE
+
         const uuid = this._desktopIconsUsableArea?._UUID
         const target = uuid
           ? Main.extensionManager.lookup(uuid)?.stateObj?.DesktopIconsUsableArea ?? null
@@ -294,7 +297,8 @@ export const PanelManager = class {
         this._lastMarginsTarget = target
         this._lastMarginsSignature = signature
         return GLib.SOURCE_CONTINUE
-      })
+      },
+    )
 
     this._oldUpdatePanelBarrier = Main.layoutManager._updatePanelBarrier
     Main.layoutManager._updatePanelBarrier = (panel) => {
@@ -514,10 +518,14 @@ export const PanelManager = class {
           pmb.menu._boxPointer._container.disconnect(
             pmb.menu._boxPointer._dtpGetPreferredHeightId,
           )
+          delete pmb.menu._boxPointer._dtpGetPreferredHeightId
         }
 
-        pmb.menu._boxPointer.sourceActor = pmb.menu._boxPointer._dtpSourceActor
-        delete pmb.menu._boxPointer._dtpSourceActor
+        if ('_dtpSourceActor' in pmb.menu._boxPointer) {
+          pmb.menu._boxPointer.sourceActor = pmb.menu._boxPointer._dtpSourceActor
+          delete pmb.menu._boxPointer._dtpSourceActor
+        }
+        delete pmb.menu._boxPointer._dtpInPanel
         pmb.menu._boxPointer._userArrowSide = St.Side.TOP
       })
 
@@ -591,8 +599,10 @@ export const PanelManager = class {
 
     this._setKeyBindings(false)
 
-    this.notificationsMonitor.destroy()
+    this.notificationsMonitor?.destroy()
+    this.notificationsMonitor = null
 
+    this._restoreOverviewSpread()
     this._signalsHandler.destroy()
 
     Main.layoutManager._updateHotCorners = this._oldUpdateHotCorners
@@ -737,7 +747,10 @@ export const PanelManager = class {
     this.focusedApp = app
 
     if (!this._signalsHandler.hasLabel('overview-spread')) {
-      let hasWorkspaces = Main.sessionMode.hasWorkspaces
+      if (!Workspace.prototype._oldIsMyWindow) {
+        this._overviewSpreadHasWorkspaces = Main.sessionMode.hasWorkspaces
+        Workspace.prototype._oldIsMyWindow = Workspace.prototype._isMyWindow
+      }
       let maybeDisableWorkspacesClick = () => {
         if (!isolateWorkspaces)
           Utils.getOverviewWorkspaces().forEach(
@@ -751,7 +764,6 @@ export const PanelManager = class {
       Main.sessionMode.hasWorkspaces = isolateWorkspaces
       maybeDisableWorkspacesClick()
 
-      Workspace.prototype._oldIsMyWindow = Workspace.prototype._isMyWindow
       Workspace.prototype._isMyWindow = function (metaWindow) {
         if (!metaWindow) return false
 
@@ -786,6 +798,7 @@ export const PanelManager = class {
                   tracker.get_window_app(w) != this.focusedApp
                 ) {
                   let window = w.get_compositor_private()
+                  if (!window) return
 
                   ;(window.get_first_child() || window).opacity = 0
 
@@ -797,14 +810,7 @@ export const PanelManager = class {
                 }
               })
 
-            this.focusedApp = null
-            this.focusedWorkspace = null
-            this._signalsHandler.removeWithLabel('overview-spread')
-
-            Main.sessionMode.hasWorkspaces = hasWorkspaces
-
-            Workspace.prototype._isMyWindow = Workspace.prototype._oldIsMyWindow
-            delete Workspace.prototype._oldIsMyWindow
+            this._restoreOverviewSpread()
           },
         ],
       )
@@ -1064,13 +1070,38 @@ export const PanelManager = class {
     this.allPanels.forEach((p) => p.updateElementPositions())
   }
 
+  _restoreOverviewSpread() {
+    this._signalsHandler.removeWithLabel('overview-spread')
+    this.focusedApp = null
+    this.focusedWorkspace = null
+
+    if (this._overviewSpreadHasWorkspaces !== undefined) {
+      Main.sessionMode.hasWorkspaces = this._overviewSpreadHasWorkspaces
+      this._overviewSpreadHasWorkspaces = undefined
+    }
+
+    if (Workspace.prototype._oldIsMyWindow) {
+      Workspace.prototype._isMyWindow = Workspace.prototype._oldIsMyWindow
+      delete Workspace.prototype._oldIsMyWindow
+    }
+  }
+
   _adjustPanelMenuButton(button, monitor, arrowSide) {
     if (button) {
-      button.menu._boxPointer._dtpSourceActor =
-        button.menu._boxPointer.sourceActor
+      if (!('_dtpSourceActor' in button.menu._boxPointer)) {
+        button.menu._boxPointer._dtpSourceActor =
+          button.menu._boxPointer.sourceActor
+      }
       button.menu._boxPointer.sourceActor = button
       button.menu._boxPointer._userArrowSide = arrowSide
       button.menu._boxPointer._dtpInPanel = 1
+
+      if (button.menu._boxPointer._dtpGetPreferredHeightId) {
+        button.menu._boxPointer._container.disconnect(
+          button.menu._boxPointer._dtpGetPreferredHeightId,
+        )
+        delete button.menu._boxPointer._dtpGetPreferredHeightId
+      }
 
       if (!button.menu._boxPointer.vfunc_get_preferred_height) {
         button.menu._boxPointer._dtpGetPreferredHeightId =

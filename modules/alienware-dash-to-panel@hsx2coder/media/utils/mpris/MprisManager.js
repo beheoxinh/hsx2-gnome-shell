@@ -507,13 +507,17 @@ export class MprisManager {
           Gio.DBusCallFlags.NONE,
           50,
           null,
-          (_source, res) => {
+          (conn, res) => {
             try {
-              this._bus.call_finish(res);
+              conn.call_finish(res);
+              if (!this._bus) {
+                resolve();
+                return;
+              }
               this._errorCounts.set(name, 0);
               resolve();
             } catch (e) {
-              this._player.handlePlayerError(name, e, "setPosition");
+              this._player?.handlePlayerError(name, e, "setPosition");
               reject(e);
             }
           },

@@ -16,6 +16,7 @@
  */
 
 import Gio from 'gi://Gio'
+import Shell from 'gi://Shell'
 
 import * as Main from 'resource:///org/gnome/shell/ui/main.js'
 import * as MessageTray from 'resource:///org/gnome/shell/ui/messageTray.js'
@@ -25,111 +26,232 @@ import { tracker } from './extension.js'
 import * as Utils from './utils.js'
 
 const knownIdMappings = {
-  'org.gnome.Evolution': [/^org\.gnome\.[eE]volution([.-].+)?$/g],
+  'org.gnome.Evolution': [/^org\.gnome\.[eE]volution([.-].+)?$/],
 }
 
 export const NotificationsMonitor = class extends EventEmitter {
   constructor() {
     super()
 
-    this._state = {}
+    this._state = new Map()
+    this._appSources = new Map()
+    this._sourceMeta = new Map()
+    this._seenNotifications = new WeakSet()
+    this._clearedSources = new WeakSet()
+    this._nextSourceId = 1
+    this._nextNotifId = 1
     this._signalsHandler = new Utils.GlobalSignalsHandler()
+    this._unityBusId = 0
+    this._launcherEntryId = 0
 
-    // pretty much useless, but might as well keep it for now
+    // Subscribe to Unity LauncherEntry DBus updates (progress/badge counts)
     this._launcherEntryId = Gio.DBus.session.signal_subscribe(
-      null, // sender
-      'com.canonical.Unity.LauncherEntry', // iface
-      'Update', // member
-      null, // path
-      null, // arg0
+      null,
+      'com.canonical.Unity.LauncherEntry',
+      'Update',
+      null,
+      null,
       Gio.DBusSignalFlags.NONE,
       (
-        connection,
+        _connection,
         senderName,
-        objectPath,
-        interfaceName,
-        signalName,
+        _objectPath,
+        _interfaceName,
+        _signalName,
         parameters,
       ) => this._handleLauncherUpdate(senderName, parameters),
     )
 
-    this._signalsHandler.add([
-      tracker,
-      'notify::focus-app',
-      () => {
-        let appId = tracker.focus_app?.id
+    if (tracker) {
+      this._signalsHandler.add([
+        tracker,
+        'notify::focus-app',
+        () => this._onFocusAppChanged(),
+      ])
+    }
 
-        // reset notifications from message tray on app focus
-        if (tracker.focus_app && this._state[appId])
-          this._updateState(tracker.focus_app.id, this._getDefaultState(), true)
-      },
-    ])
     this._acquireUnityDBus()
-
     this._checkNotifications()
   }
 
   destroy() {
-    if (this._launcherEntryId)
+    if (this._launcherEntryId) {
       Gio.DBus.session.signal_unsubscribe(this._launcherEntryId)
+      this._launcherEntryId = 0
+    }
 
     this._releaseUnityDBus()
     this._signalsHandler.destroy()
+
+    this._sourceMeta.clear()
+    this._appSources.clear()
+    this._state.clear()
   }
 
-  _updateState(appId, state, ignoreMapping) {
-    // depending of the notification source, some app id end
-    // with ".desktop" and some don't ¯\_(ツ)_/¯
-    appId = appId.replace('.desktop', '')
-
-    // some app have different source app id, deamon and such,
-    // but it maps to a desktop app so match those here
-    if (!ignoreMapping && !knownIdMappings[appId])
-      appId =
-        Object.keys(knownIdMappings).find((k) =>
-          knownIdMappings[k].some((regex) => appId.match(regex)),
-        ) || appId
-
-    appId = `${appId}.desktop`
-    this._state[appId] = this._state[appId] || this._getDefaultState()
-
-    if (this._mergeState(appId, state)) this.emit(`update-${appId}`)
+  getState(app) {
+    if (!app) return null
+    const rawId = app.get_id?.() || app.id
+    if (!rawId) return null
+    return this._state.get(rawId) || this._state.get(this._normalizeAppId(rawId)) || null
   }
 
   _getDefaultState() {
     return {
-      count: 0, // Unity
-      trayCount: 0, // MessageTray
-      trayUrgent: false, // MessageTray
-      urgent: false, // Unity add MessageTray combined
-      total: 0, // Unity add MessageTray combined
+      count: 0,
+      'count-visible': false,
+      progress: 0,
+      'progress-visible': false,
+      unityUrgent: false,
+      trayCount: 0,
+      trayUrgent: false,
+      urgent: false,
+      total: 0,
     }
   }
 
-  getState(app) {
-    return this._state[app.id]
+  _isStateEmpty(state) {
+    return (
+      !state.count &&
+      !state['count-visible'] &&
+      !state.progress &&
+      !state['progress-visible'] &&
+      !state.unityUrgent &&
+      !state.trayCount &&
+      !state.trayUrgent &&
+      !state.urgent &&
+      !state.total
+    )
   }
 
-  _mergeState(appId, state) {
-    let currenState = JSON.stringify(this._state[appId])
+  _normalizeAppId(rawId, ignoreMapping = false) {
+    if (!rawId || typeof rawId !== 'string') return null
 
-    this._state[appId] = Object.assign(this._state[appId], state)
+    if (rawId.startsWith('window:')) return rawId
 
-    if (tracker.focus_app?.id == appId) {
-      this._state[appId].count = 0
-      this._state[appId].trayCount = 0
+    let baseId = rawId.replace(/\.desktop$/, '')
+    if (!baseId) return null
+
+    if (!ignoreMapping && !knownIdMappings[baseId]) {
+      const mapped = Object.keys(knownIdMappings).find((k) =>
+        knownIdMappings[k].some((regex) => regex.test(baseId)),
+      )
+      if (mapped) baseId = mapped
     }
 
-    this._state[appId].urgent =
-      state.urgent ||
-      (this._state[appId].trayUrgent && this._state[appId].trayCount) ||
-      false
+    const desktopId = `${baseId}.desktop`
+    const appSys = Shell.AppSystem?.get_default?.()
+    if (appSys) {
+      const matched =
+        appSys.lookup_app(desktopId) ||
+        appSys.lookup_heuristic_basename?.(desktopId) ||
+        appSys.lookup_heuristic_basename?.(baseId) ||
+        appSys.lookup_desktop_wmclass?.(baseId) ||
+        appSys.lookup_startup_wmclass?.(baseId)
 
-    this._state[appId].total =
-      ((this._state[appId]['count-visible'] || 0) &&
-        (this._state[appId].count || 0)) + (this._state[appId].trayCount || 0)
+      const matchedId = matched?.get_id?.()
+      if (matchedId) return matchedId
+    }
 
-    return currenState != JSON.stringify(this._state[appId])
+    return desktopId
+  }
+
+  _updateState(rawAppId, updates, ignoreMapping = false) {
+    const appId = this._normalizeAppId(rawAppId, ignoreMapping)
+    if (!appId) return
+
+    const existing = this._state.get(appId)
+    const state = existing || this._getDefaultState()
+
+    if (!existing && this._shouldSkipEmptyUpdate(updates)) return
+
+    if (this._mergeState(appId, state, updates)) {
+      if (this._isStateEmpty(state)) this._state.delete(appId)
+      else this._state.set(appId, state)
+
+      this.emit(`update-${appId}`)
+    }
+  }
+
+  _shouldSkipEmptyUpdate(updates) {
+    return (
+      !updates.count &&
+      !updates['count-visible'] &&
+      !updates.progress &&
+      !updates['progress-visible'] &&
+      !updates.unityUrgent &&
+      !updates.urgent &&
+      !updates.trayCount &&
+      !updates.trayUrgent
+    )
+  }
+
+  _mergeState(appId, target, updates) {
+    const prevCount = target.count
+    const prevCountVisible = target['count-visible']
+    const prevProgress = target.progress
+    const prevProgressVisible = target['progress-visible']
+    const prevUnityUrgent = target.unityUrgent
+    const prevTrayCount = target.trayCount
+    const prevTrayUrgent = target.trayUrgent
+    const prevUrgent = target.urgent
+    const prevTotal = target.total
+
+    for (const key in updates) {
+      if (key === 'urgent') target.unityUrgent = Boolean(updates.urgent)
+      else if (key === 'count') target.count = Number(updates.count) || 0
+      else if (key === 'count-visible')
+        target['count-visible'] = Boolean(updates['count-visible'])
+      else if (key === 'progress') target.progress = Number(updates.progress) || 0
+      else if (key === 'progress-visible')
+        target['progress-visible'] = Boolean(updates['progress-visible'])
+      else if (key === 'trayCount')
+        target.trayCount = Math.max(0, Number(updates.trayCount) || 0)
+      else if (key === 'trayUrgent')
+        target.trayUrgent = Boolean(updates.trayUrgent)
+      else if (key === 'unityUrgent')
+        target.unityUrgent = Boolean(updates.unityUrgent)
+    }
+
+    target.urgent = Boolean(
+      target.unityUrgent || (target.trayUrgent && target.trayCount > 0),
+    )
+    target.total =
+      (target['count-visible'] ? target.count : 0) + target.trayCount
+
+    return (
+      prevCount !== target.count ||
+      prevCountVisible !== target['count-visible'] ||
+      prevProgress !== target.progress ||
+      prevProgressVisible !== target['progress-visible'] ||
+      prevUnityUrgent !== target.unityUrgent ||
+      prevTrayCount !== target.trayCount ||
+      prevTrayUrgent !== target.trayUrgent ||
+      prevUrgent !== target.urgent ||
+      prevTotal !== target.total
+    )
+  }
+
+  _onFocusAppChanged() {
+    const focusedId = this._normalizeAppId(
+      tracker?.focus_app?.get_id?.() || tracker?.focus_app?.id,
+    )
+    if (!focusedId) return
+
+    const sources = this._appSources.get(focusedId)
+    if (sources) {
+      for (const source of sources) {
+        this._clearedSources.add(source)
+        if (Array.isArray(source.notifications)) {
+          for (const n of source.notifications) {
+            this._seenNotifications.add(n)
+          }
+        }
+      }
+    }
+
+    if (this._state.has(focusedId)) {
+      this._updateState(focusedId, { trayCount: 0, trayUrgent: false }, true)
+    }
   }
 
   _acquireUnityDBus() {
@@ -153,61 +275,233 @@ export const NotificationsMonitor = class extends EventEmitter {
   _handleLauncherUpdate(senderName, parameters) {
     if (!senderName || !parameters) return
 
-    let [appUri, properties] = parameters.deep_unpack()
-    let appId = appUri.replace(/(^\w+:|^)\/\//, '')
-    let updates = {}
+    let appUri, properties
+    try {
+      ;[appUri, properties] = parameters.deep_unpack()
+    } catch {
+      return
+    }
+
+    if (!appUri || !properties) return
+
+    const appId = appUri.replace(/(^\w+:|^)\/\//, '')
+    const updates = {}
 
     // https://wiki.ubuntu.com/Unity/LauncherAPI#Low_level_DBus_API:_com.canonical.Unity.LauncherEntry
-    for (let property in properties)
+    for (const property in properties) {
       updates[property] = properties[property].unpack()
+    }
 
     this._updateState(appId, updates)
   }
 
-  _checkNotifications() {
-    let getSourceId = (source) =>
-      source?._appId ||
-      source?.app?.id ||
-      (source?.policy instanceof MessageTray.NotificationApplicationPolicy &&
-        source.policy.id)
-    let addSource = (tray, source) => {
-      let appId = getSourceId(source)
-      let updateTray = () => {
-        this._updateState(appId, {
-          trayCount: source.count, // always source.unseenCount might be less annoying
-          trayUrgent: !!source.notifications.find((n) => {
-            return (
-              n.urgency > MessageTray.Urgency.NORMAL ||
-              source.constructor.name == 'WindowAttentionSource' // private type from gnome-shell
-            )
-          }),
-        })
+  _getSourceId(source) {
+    if (!source) return null
+
+    const rawId =
+      source.app?.get_id?.() ||
+      source.app?.id ||
+      source._appId ||
+      (source.policy instanceof MessageTray.NotificationApplicationPolicy &&
+        source.policy.id) ||
+      (source._window ? tracker?.get_window_app?.(source._window)?.get_id?.() : null)
+
+    return this._normalizeAppId(rawId)
+  }
+
+  _recomputeAppTray(appId) {
+    const sources = this._appSources.get(appId)
+    let trayCount = 0
+    let trayUrgent = false
+
+    if (sources) {
+      for (const source of sources) {
+        const notifications = Array.isArray(source.notifications)
+          ? source.notifications
+          : null
+
+        if (notifications && notifications.length > 0) {
+          let sourceCount = 0
+          for (const n of notifications) {
+            if (!n || this._seenNotifications.has(n) || n.acknowledged)
+              continue
+
+            sourceCount++
+            if (
+              (n.urgency ?? 0) > MessageTray.Urgency.NORMAL ||
+              source.constructor?.name === 'WindowAttentionSource'
+            ) {
+              trayUrgent = true
+            }
+          }
+          trayCount += sourceCount
+        } else if (source.count > 0 && !this._clearedSources.has(source)) {
+          trayCount += source.count
+          if (source.constructor?.name === 'WindowAttentionSource')
+            trayUrgent = true
+        }
       }
-
-      if (!appId) return
-
-      this._signalsHandler.addWithLabel(appId, [
-        source,
-        'notify::count',
-        updateTray,
-      ])
-
-      updateTray()
     }
 
-    this._signalsHandler.add(
-      [Main.messageTray, 'source-added', addSource],
-      [
-        Main.messageTray,
-        'source-removed',
-        (tray, source) => {
-          let appId = getSourceId(source)
+    this._updateState(appId, { trayCount, trayUrgent }, true)
+  }
 
-          if (appId) this._signalsHandler.removeWithLabel(appId)
+  _attachNotificationSignals(source, appId, notification) {
+    if (!notification || typeof notification.connect !== 'function') return
+
+    const meta = this._sourceMeta.get(source)
+    if (!meta || meta.notifLabels.has(notification)) return
+
+    const notifLabel = `notif:${this._nextNotifId++}`
+    meta.notifLabels.set(notification, notifLabel)
+
+    this._signalsHandler.addWithLabel(
+      notifLabel,
+      [
+        notification,
+        'notify::urgency',
+        () => this._recomputeAppTray(appId),
+      ],
+      [
+        notification,
+        'notify::acknowledged',
+        () => {
+          if (notification.acknowledged)
+            this._seenNotifications.add(notification)
+          this._recomputeAppTray(appId)
+        },
+      ],
+      [
+        notification,
+        'destroy',
+        () => {
+          this._detachNotification(source, notification)
+          this._recomputeAppTray(appId)
         },
       ],
     )
+  }
 
-    Main.messageTray.getSources().forEach((s) => addSource(null, s))
+  _detachNotification(source, notification) {
+    if (!notification) return
+
+    const meta = this._sourceMeta.get(source)
+    if (!meta) return
+
+    const notifLabel = meta.notifLabels.get(notification)
+    if (!notifLabel) return
+
+    meta.notifLabels.delete(notification)
+    this._signalsHandler.removeWithLabel(notifLabel)
+  }
+
+  _addSource(source) {
+    if (!source || this._sourceMeta.has(source)) return
+
+    const appId = this._getSourceId(source)
+    if (!appId) return
+
+    const label = `src:${this._nextSourceId++}`
+    this._sourceMeta.set(source, {
+      appId,
+      label,
+      lastRawCount: source.count || 0,
+      notifLabels: new Map(),
+    })
+
+    let sources = this._appSources.get(appId)
+    if (!sources) {
+      sources = new Set()
+      this._appSources.set(appId, sources)
+    }
+    sources.add(source)
+
+    this._signalsHandler.addWithLabel(
+      label,
+      [
+        source,
+        'notify::count',
+        () => {
+          const meta = this._sourceMeta.get(source)
+          const currentCount = source.count || 0
+          if (meta) {
+            if (currentCount > meta.lastRawCount)
+              this._clearedSources.delete(source)
+            meta.lastRawCount = currentCount
+          }
+          this._recomputeAppTray(appId)
+        },
+      ],
+      [
+        source,
+        'notification-added',
+        (_src, notification) => {
+          this._clearedSources.delete(source)
+          if (notification) this._seenNotifications.delete(notification)
+          this._attachNotificationSignals(source, appId, notification)
+          this._recomputeAppTray(appId)
+        },
+      ],
+      [
+        source,
+        'notification-removed',
+        (_src, notification) => {
+          this._detachNotification(source, notification)
+          this._recomputeAppTray(appId)
+        },
+      ],
+      [
+        source,
+        'destroy',
+        () => this._removeSource(source),
+      ],
+    )
+
+    if (Array.isArray(source.notifications)) {
+      for (const n of source.notifications) {
+        this._attachNotificationSignals(source, appId, n)
+      }
+    }
+
+    this._recomputeAppTray(appId)
+  }
+
+  _removeSource(source) {
+    const meta = this._sourceMeta.get(source)
+    if (!meta) return
+
+    this._sourceMeta.delete(source)
+    for (const notifLabel of meta.notifLabels.values()) {
+      this._signalsHandler.removeWithLabel(notifLabel)
+    }
+    meta.notifLabels.clear()
+    this._signalsHandler.removeWithLabel(meta.label)
+
+    const sources = this._appSources.get(meta.appId)
+    if (sources) {
+      sources.delete(source)
+      if (sources.size === 0) this._appSources.delete(meta.appId)
+    }
+
+    this._recomputeAppTray(meta.appId)
+  }
+
+  _checkNotifications() {
+    if (!Main.messageTray) return
+
+    this._signalsHandler.add(
+      [
+        Main.messageTray,
+        'source-added',
+        (_tray, source) => this._addSource(source),
+      ],
+      [
+        Main.messageTray,
+        'source-removed',
+        (_tray, source) => this._removeSource(source),
+      ],
+    )
+
+    Main.messageTray.getSources().forEach((s) => this._addSource(s))
   }
 }

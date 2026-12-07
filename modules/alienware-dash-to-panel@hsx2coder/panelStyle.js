@@ -34,11 +34,17 @@ export const PanelStyle = class {
   }
 
   disable() {
-    for (let i = 0; i < this._dtpSettingsSignalIds.length; ++i) {
-      SETTINGS.disconnect(this._dtpSettingsSignalIds[i])
+    if (this._dtpSettingsSignalIds) {
+      for (let i = 0; i < this._dtpSettingsSignalIds.length; ++i) {
+        SETTINGS.disconnect(this._dtpSettingsSignalIds[i])
+      }
+      this._dtpSettingsSignalIds = []
     }
 
-    this._removeStyles()
+    if (this.panel) {
+      this._removeStyles()
+      this.panel = null
+    }
   }
 
   _bindSettingsChanges() {
@@ -52,9 +58,9 @@ export const PanelStyle = class {
 
     this._dtpSettingsSignalIds = []
 
-    for (let i in configKeys) {
+    for (const key of configKeys) {
       this._dtpSettingsSignalIds.push(
-        SETTINGS.connect('changed::' + configKeys[i], () => {
+        SETTINGS.connect('changed::' + key, () => {
           this._removeStyles()
           this._applyStyles()
         }),
@@ -256,8 +262,8 @@ export const PanelStyle = class {
       let children = this.panel._rightBox
         .get_children()
         .concat(sysContainer ? [sysContainer] : [])
-      for (let i in children)
-        this._recursiveApply(children[i], this._rightBoxOperations, restore)
+      for (const child of children)
+        this._recursiveApply(child, this._rightBoxOperations, restore)
     }
 
     if (this._centerBoxOperations.length) {
@@ -266,19 +272,19 @@ export const PanelStyle = class {
       let children = this.panel._centerBox
         .get_children()
         .concat(dmContainer ? [dmContainer] : [])
-      for (let i in children)
-        this._recursiveApply(children[i], this._centerBoxOperations, restore)
+      for (const child of children)
+        this._recursiveApply(child, this._centerBoxOperations, restore)
     }
 
     if (this._leftBoxOperations.length) {
       let children = this.panel._leftBox.get_children()
-      for (let i in children)
-        this._recursiveApply(children[i], this._leftBoxOperations, restore)
+      for (const child of children)
+        this._recursiveApply(child, this._leftBoxOperations, restore)
     }
   }
 
   _recursiveApply(actor, operations, restore) {
-    for (let i in operations) {
+    for (let i = 0; i < operations.length; ++i) {
       let o = operations[i]
       if (o.compareFn(actor))
         if (restore)
@@ -288,8 +294,8 @@ export const PanelStyle = class {
 
     if (actor.get_children) {
       let children = actor.get_children()
-      for (let i in children) {
-        this._recursiveApply(children[i], operations, restore)
+      for (const child of children) {
+        this._recursiveApply(child, operations, restore)
       }
     }
   }
@@ -305,9 +311,10 @@ export const PanelStyle = class {
 
     actor._dtp_style_overrides[operationIdx] = styleLine
     let newStyleLine = ''
-    for (let i in actor._dtp_style_overrides)
-      newStyleLine += actor._dtp_style_overrides[i] + '; '
-    actor.set_style(newStyleLine + (actor._dtp_original_inline_style || ''))
+    for (const key in actor._dtp_style_overrides)
+      newStyleLine += actor._dtp_style_overrides[key] + '; '
+    const targetStyle = newStyleLine + (actor._dtp_original_inline_style || '')
+    if (actor.get_style() != targetStyle) actor.set_style(targetStyle)
   }
 
   _restoreOriginalStyle(actor) {

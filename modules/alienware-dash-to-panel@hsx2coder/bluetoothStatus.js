@@ -104,7 +104,12 @@ export const BluetoothStatus = GObject.registerClass(
       this._rollerTimerId = 0
       this._animId = 0
       this._currentDevice = null
-      this._signals = []
+      this._cleanedUp = false
+      this._rollerIntervalChangedId =
+        SETTINGS?.connect?.('changed::bt-roller-interval', () => {
+          if (this._rollerTimerId) this._startRoller()
+        }) || 0
+      this.connect('destroy', () => this._cleanup())
       this._bluezSubId = 0
       this._debounceId = 0
       this._initIdleId = 0
@@ -327,7 +332,11 @@ export const BluetoothStatus = GObject.registerClass(
       if (this._timerId) return
       this._timerId = GLib.timeout_add_seconds(
         GLib.PRIORITY_DEFAULT, POLL_INTERVAL_SEC, () => {
-          if ((Main.layoutManager.monitors?.length ?? 0) === 0 || Main.sessionMode?.isLocked)
+          if (
+            (Main.layoutManager.monitors?.length ?? 0) === 0 ||
+            Main.sessionMode?.isLocked ||
+            Main.screenShield?.active
+          )
             return GLib.SOURCE_CONTINUE
           try {
             if (this._omProxy) this._poll()
@@ -524,7 +533,7 @@ export const BluetoothStatus = GObject.registerClass(
       this._applyPowerStyle()
       if (!d) {
         // nothing shown before either: skip the fade, just collapse
-        if (prev) this._animateSwap(() => this._applyDisplay(null))
+        if (prev) this._animateSwap(() => this._applyDisplay(null), true)
         else this._applyDisplay(null)
         return
       }
@@ -535,7 +544,7 @@ export const BluetoothStatus = GObject.registerClass(
 
     // Roller change: the old line slides up and fades, the new one slides
     // in from below. A poll arriving mid-animation only updates the target.
-    _animateSwap(apply) {
+    _animateSwap(apply, hideAfter = false) {
       this._pendingApply = apply
       if (!this._row || !this.mapped) {
         apply()
@@ -550,6 +559,11 @@ export const BluetoothStatus = GObject.registerClass(
         onComplete: () => {
           if (this._isDestroyed || !this._row) return
           this._pendingApply?.()
+          if (hideAfter) {
+            this._row.opacity = 255
+            this._row.translation_y = 0
+            return
+          }
           this._row.translation_y = 8
           this._row.ease({
             opacity: 255,
@@ -641,7 +655,11 @@ export const BluetoothStatus = GObject.registerClass(
       if (intervalSec > 300) intervalSec = 300
       this._rollerTimerId = GLib.timeout_add_seconds(
         GLib.PRIORITY_DEFAULT, intervalSec, () => {
-          if ((Main.layoutManager.monitors?.length ?? 0) === 0 || Main.sessionMode?.isLocked)
+          if (
+            (Main.layoutManager.monitors?.length ?? 0) === 0 ||
+            Main.sessionMode?.isLocked ||
+            Main.screenShield?.active
+          )
             return GLib.SOURCE_CONTINUE
           // Collapsed or hidden panel: nobody sees the label rotate.
           if (!this.is_mapped()) return GLib.SOURCE_CONTINUE
@@ -822,8 +840,14 @@ export const BluetoothStatus = GObject.registerClass(
       return ref
     }
 
-    destroy() {
+    _cleanup() {
+      if (this._cleanedUp) return
+      this._cleanedUp = true
       this._isDestroyed = true
+      if (this._rollerIntervalChangedId) {
+        try { SETTINGS?.disconnect(this._rollerIntervalChangedId) } catch (_) {}
+        this._rollerIntervalChangedId = 0
+      }
       try { this._cancellable?.cancel() } catch (_) {}
       if (this._bluezSubId) {
         try { this._omProxy?.get_connection().signal_unsubscribe(this._bluezSubId) } catch (_) {}
@@ -834,11 +858,14 @@ export const BluetoothStatus = GObject.registerClass(
       if (this._pollDelayId) { try { GLib.source_remove(this._pollDelayId) } catch (_) {} this._pollDelayId = 0 }
       if (this._panelsCreatedId) { try { global.dashToPanel?.disconnect(this._panelsCreatedId) } catch (_) {} this._panelsCreatedId = 0 }
       this._omProxy = null
+      if (this._localMgr && this.menu) {
+        try { this._localMgr.removeMenu(this.menu) } catch (_) {}
+      }
       this._localMgr = null
       this._dtpPanel = null
       if (this._deferredMenuIdleId) {
-        try { GLib.Source.remove(this._deferredMenuIdleId); } catch (_) {}
-        this._deferredMenuIdleId = null;
+        try { GLib.Source.remove(this._deferredMenuIdleId) } catch (_) {}
+        this._deferredMenuIdleId = null
       }
       this._stopRoller()
       this._cancelAnim()
@@ -848,6 +875,10 @@ export const BluetoothStatus = GObject.registerClass(
       if (this._rollerTimerId) { try { GLib.source_remove(this._rollerTimerId); this._rollerTimerId = 0 } catch (e) {} }
       if (this._animId) { try { GLib.source_remove(this._animId); this._animId = 0 } catch (e) {} }
       if (this.menu) { try { this.menu.destroy(); this.menu = null } catch (e) {} }
+    }
+
+    destroy() {
+      this._cleanup()
       super.destroy()
     }
   },

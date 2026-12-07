@@ -61,7 +61,11 @@ export async function init(settings) {
 }
 
 export async function disable(settings) {
-  settings.disconnect(prefsOpenedId)
+  useCache = false
+  if (prefsOpenedId) {
+    settings?.disconnect(prefsOpenedId)
+    prefsOpenedId = null
+  }
 }
 
 export function clearCache(setting) {
@@ -110,12 +114,13 @@ export function setSettingsJson(settings, setting, value) {
 function getMonitorSetting(settings, settingName, monitorIndex, fallback) {
   let monitorId = monitorIndexToId[monitorIndex]
 
-  settings = getSettingsJson(settings, settingName)
+  let parsed = getSettingsJson(settings, settingName)
+  if (!parsed) return fallback
 
   return (
-    settings[monitorId] ||
-    settings[monitorIndex] ||
-    settings[availableMonitors[monitorIndex]?.id] ||
+    parsed[monitorId] ||
+    parsed[monitorIndex] ||
+    parsed[availableMonitors[monitorIndex]?.id] ||
     fallback
   )
 }
@@ -267,6 +272,8 @@ export function setMonitorsInfo(settings) {
 
           let ids = {}
           let virtualCount = 0
+          monitorIdToIndex = {}
+          monitorIndexToId = {}
 
           //https://gitlab.gnome.org/GNOME/mutter/-/blob/main/data/dbus-interfaces/org.gnome.Mutter.DisplayConfig.xml#L347
           displayInfo[2].forEach((logicalMonitor, i) => {

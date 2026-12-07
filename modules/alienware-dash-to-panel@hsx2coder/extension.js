@@ -35,6 +35,7 @@ import * as PanelSettings from './panelSettings.js'
 
 import * as PanelManager from './panelManager.js'
 import * as AppIcons from './appIcons.js'
+import * as Taskbar from './taskbar.js'
 import * as Utils from './utils.js'
 import MediaControllerExtension from './media/MediaController.js'
 import { DashApi } from './lib/api.js'
@@ -310,6 +311,7 @@ export default class DashToPanelExtension extends Extension {
 
     AppIcons.resetIconSettingsCache?.()
     AppIcons.resetRecentlyClickedApp()
+    Taskbar.resetHotkeyAppNumbers?.()
 
     if (startupCompleteHandler) {
       Main.layoutManager.disconnect(startupCompleteHandler)

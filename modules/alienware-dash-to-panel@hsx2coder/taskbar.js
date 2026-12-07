@@ -70,7 +70,11 @@ function _watchDestroy(actor) {
 
 const SearchController = Main.overview.searchController
 
-export var hotkeyAppNumbers = {}
+export var hotkeyAppNumbers = new Map()
+
+export function resetHotkeyAppNumbers() {
+  hotkeyAppNumbers.clear()
+}
 
 export const DASH_ANIMATION_TIME = 0.2 // Dash.DASH_ANIMATION_TIME is now private
 const DASH_ITEM_HOVER_TIMEOUT = 0.3 // Dash.DASH_ITEM_HOVER_TIMEOUT is now private
@@ -593,7 +597,7 @@ export const Taskbar = class extends EventEmitter {
   }
 
   _updateIconAnimations(pointerX, pointerY) {
-    this._iconAnimationTimestamp = Date.now()
+    this._iconAnimationTimestamp = GLib.get_monotonic_time() / 1000
     let type = iconAnimationSettings.type
     let vertical = this.dtpPanel.geom.vertical
 
@@ -659,7 +663,7 @@ export const Taskbar = class extends EventEmitter {
       iconAnimationSettings.type == 'RIPPLE' ||
       iconAnimationSettings.type == 'PLANK'
     ) {
-      let timestamp = Date.now()
+      let timestamp = GLib.get_monotonic_time() / 1000
       if (
         !this._iconAnimationTimestamp ||
         timestamp - this._iconAnimationTimestamp >=
@@ -1473,17 +1477,18 @@ export const Taskbar = class extends EventEmitter {
   _updateHotkeysNumberOverlay() {
     let counter = 0
 
-    if (this.dtpPanel.isPrimary) hotkeyAppNumbers = {}
+    if (this.dtpPanel.isPrimary) hotkeyAppNumbers.clear()
 
     this._getAppIcons().forEach((icon) => {
+      const appKey = icon.app?.get_id?.() || icon.app
       if (
         this.dtpPanel.isPrimary &&
-        (!hotkeyAppNumbers[icon.app] || this.allowSplitApps)
+        (!hotkeyAppNumbers.has(appKey) || this.allowSplitApps)
       ) {
-        hotkeyAppNumbers[icon.app] = ++counter
+        hotkeyAppNumbers.set(appKey, ++counter)
       }
 
-      let label = hotkeyAppNumbers[icon.app]
+      let label = hotkeyAppNumbers.get(appKey)
 
       if (label <= 10) {
         icon.setHotkeysNumberOverlayLabel(label == 10 ? 0 : label)
@@ -1911,7 +1916,7 @@ export const TaskbarItemContainer = GObject.registerClass(
           taskbarBox.disconnect(taskbarBoxAllocationChangedId)
         } catch (_) {}
         GLib.idle_add(GLib.PRIORITY_DEFAULT_IDLE, () => {
-          cloneContainer.destroy()
+          if (_isSafeActor(cloneContainer)) cloneContainer.destroy()
           return GLib.SOURCE_REMOVE
         })
         delete this._raisedClone

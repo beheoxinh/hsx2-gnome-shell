@@ -73,6 +73,7 @@ export const PreviewMenu = GObject.registerClass(
       this.allowCloseWindow = true
       this.peekInitialWorkspaceIndex = -1
       this.opened = false
+      this._destroyed = false
       this._translationProp = 'translation_' + (geom.vertical ? 'x' : 'y')
       this._translationDirection =
         geom.position == St.Side.TOP || geom.position == St.Side.LEFT ? -1 : 1
@@ -155,6 +156,7 @@ export const PreviewMenu = GObject.registerClass(
     }
 
     disable() {
+      this._destroyed = true
       this._timeoutsHandler.destroy()
       this._signalsHandler.destroy()
 
@@ -165,6 +167,7 @@ export const PreviewMenu = GObject.registerClass(
     }
 
     requestOpen(appIcon) {
+      if (this._destroyed) return
       let timeout = SETTINGS.get_int('show-window-previews-timeout')
 
       if (this.opened) {
@@ -181,6 +184,7 @@ export const PreviewMenu = GObject.registerClass(
     }
 
     open(appIcon, preventCloseWindow) {
+      if (this._destroyed) return
       if (this.currentAppIcon != appIcon) {
         this.currentAppIcon = appIcon
         this.allowCloseWindow = !preventCloseWindow
@@ -215,6 +219,11 @@ export const PreviewMenu = GObject.registerClass(
       this._removeFocus()
       this._endPeek()
 
+      if (this._destroyed) {
+        this.currentAppIcon = null
+        return
+      }
+
       if (immediate) {
         Utils.stopAnimations(this.menu)
         this._resetHiddenState()
@@ -227,6 +236,7 @@ export const PreviewMenu = GObject.registerClass(
     }
 
     update(appIcon, windows) {
+      if (this._destroyed) return
       if (this.currentAppIcon == appIcon) {
         if (windows && !windows.length) {
           this.close()
@@ -402,7 +412,10 @@ export const PreviewMenu = GObject.registerClass(
         [Utils.getCurrentWorkspace().index()]: 1,
       }
 
-      windows.forEach((w) => (workspaces[w.get_workspace().index()] = 1))
+      windows.forEach((w) => {
+        const ws = w.get_workspace()
+        if (ws) workspaces[ws.index()] = 1
+      })
 
       this._displayWorkspaces = Object.keys(workspaces).length > 1
     }
@@ -535,6 +548,7 @@ export const PreviewMenu = GObject.registerClass(
     }
 
     _updatePosition() {
+      if (this._destroyed || !this.currentAppIcon) return
       let sourceNode = this.currentAppIcon.get_theme_node()
       let sourceContentBox = sourceNode.get_content_box(
         this.currentAppIcon.get_allocation_box(),
@@ -1159,6 +1173,7 @@ export const Preview = GObject.registerClass(
       }
 
       menu.connect('open-state-changed', (menu, opened) => {
+        if (this._previewMenu._destroyed) return
         if (!opened) {
           delete this._previewMenu.hasGrab
 
@@ -1189,21 +1204,23 @@ export const Preview = GObject.registerClass(
 
     _removeWindowSignals() {
       if (this._titleWindowChangeId) {
-        this.window.disconnect(this._titleWindowChangeId)
+        try {
+          this.window.disconnect(this._titleWindowChangeId)
+        } catch (_) {}
         this._titleWindowChangeId = 0
       }
     }
 
     _updateHeader() {
       if (headerHeight) {
+        const currentIcon = this._previewMenu?.getCurrentAppIcon?.()
+        if (!currentIcon) return
         let iconTextureSize = SETTINGS.get_boolean(
           'window-preview-use-custom-icon-size',
         )
           ? SETTINGS.get_int('window-preview-custom-icon-size')
           : (headerHeight / scaleFactor) * 0.6
-        let icon = this._previewMenu
-          .getCurrentAppIcon()
-          .app.create_icon_texture(iconTextureSize)
+        let icon = currentIcon.app.create_icon_texture(iconTextureSize)
         let workspaceIndex = ''
         let workspaceStyle = null
         let fontScale = DESKTOPSETTINGS.get_double('text-scaling-factor')
@@ -1222,7 +1239,8 @@ export const Preview = GObject.registerClass(
         this._iconBin.add_child(icon)
 
         if (this._previewMenu.shouldDisplayWorkspaceNumbers()) {
-          workspaceIndex = (this.window.get_workspace().index() + 1).toString()
+          const ws = this.window.get_workspace()
+          if (ws) workspaceIndex = (ws.index() + 1).toString()
           workspaceStyle =
             'margin: 0 4px 0 ' +
             (isLeftButtons
