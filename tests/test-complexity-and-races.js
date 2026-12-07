@@ -113,9 +113,22 @@ export function run({assert, assertEqual}) {
             assert(monSrc.includes('_sysfsFileCache'), 'system-monitor caches Gio.File instances');
             assert(monSrc.includes('has_mapped_clones'), 'system-monitor gates Chart.update on mapped or mapped clones');
             assert(monSrc.includes('_pollNvidiaSuspendedAsync'), 'system-monitor polls nvidia power state asynchronously');
+            assert(monSrc.includes('e.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.CANCELLED)'),
+                'system-monitor resets _cachedNvRuntimeStatus on cancelled probe');
 
             const gridSrc = readText('modules/alienware-desktop-enable-gnome@hsx2coder/app/desktopGrid.js');
-            assert(gridSrc.includes('new Uint8Array('), 'desktopGrid.js uses Uint8Array for gridStatus');
+            assert(gridSrc.includes('new Array(total).fill(false)') && gridSrc.includes('this._freeCells <= 0'),
+                'desktopGrid.js uses dense Array(total).fill(false) with O(1) _freeCells counter');
+            assert(!gridSrc.includes('Uint8Array'), 'desktopGrid.js does not use Uint8Array (preserves FileItem refs and === false)');
+
+            const btSrc = readText('modules/alienware-dash-to-panel@hsx2coder/bluetoothStatus.js');
+            const initSlice = btSrc.slice(btSrc.indexOf('_init(dtpPanel = null)'), btSrc.indexOf('this._timerId = 0'));
+            assert(initSlice.includes('this._dtpPanel = dtpPanel') && !initSlice.includes('this._dtpPanel = null'),
+                'bluetoothStatus.js preserves _dtpPanel passed to _init');
+
+            const clipSrc = readText('modules/alienware-topbar@hsx2coder/subsystems/widgets/clipboard/extension.js');
+            assert(clipSrc.includes('group.length = write;') && clipSrc.includes('this._focusItemOnOpen = null;'),
+                'clipboard _removeOldestEntries compacts radioGroup in-place and clears _focusItemOnOpen');
 
             const mgrSrc = readText('modules/alienware-desktop-enable-gnome@hsx2coder/app/desktopManager.js');
             assert(mgrSrc.includes('NAME_COLLATOR'), 'desktopManager.js reuses module-level Intl.Collator');

@@ -3748,8 +3748,9 @@ const Gpu = class SystemMonitor_Gpu extends ElementBase {
                         en.close(null);
                         if (_cachedNvRuntimeStatus)
                             this._pollNvidiaSuspendedAsync();
-                    } catch (_e) {
-                        // no nvidia driver bound
+                    } catch (e) {
+                        if (this._gpuDestroyed || e.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.CANCELLED))
+                            _cachedNvRuntimeStatus = undefined;
                     }
                 });
             return;

@@ -99,7 +99,6 @@ export const BluetoothStatus = GObject.registerClass(
       this._btPowered = true
       this._omProxy = null
       this._localMgr = null
-      this._dtpPanel = null
       this._timerId = 0
       this._rollerIndex = 0
       this._rollerTimerId = 0

@@ -1017,8 +1017,9 @@ const ClipboardIndicator = GObject.registerClass({
 
     _removeOldestEntries () {
         this._ensureHistoryBuilt();
+        const group = this.clipItemsRadioGroup;
         let noFavCount = 0;
-        for (const item of this.clipItemsRadioGroup) {
+        for (const item of group) {
             if (!item.entry.isFavorite())
                 noFavCount++;
         }
@@ -1026,21 +1027,24 @@ const ClipboardIndicator = GObject.registerClass({
             return;
 
         let toDrop = noFavCount - MAX_REGISTRY_LENGTH;
-        const kept = [];
+        let write = 0;
         let changed = false;
-        for (const item of this.clipItemsRadioGroup) {
+        for (let read = 0; read < group.length; read++) {
+            const item = group[read];
             if (toDrop > 0 && !item.entry.isFavorite()) {
                 toDrop--;
                 changed = true;
+                if (this._focusItemOnOpen === item)
+                    this._focusItemOnOpen = null;
                 if (item.entry.isImage())
                     this.registry.deleteEntryFile(item.entry);
                 item.destroy();
             } else {
-                kept.push(item);
+                group[write++] = item;
             }
         }
         if (changed) {
-            this.clipItemsRadioGroup = kept;
+            group.length = write;
             this._updateCache();
             this._showElements();
         }
