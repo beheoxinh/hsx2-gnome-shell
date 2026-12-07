@@ -187,7 +187,7 @@ export class Registry {
             let file = Gio.file_new_for_path(this.REGISTRY_PATH);
             let CACHE_FILE_SIZE = this.settings.get_int(PrefsFields.CACHE_FILE_SIZE);
 
-            file.query_info_async('*', FileQueryInfoFlags.NONE,
+            file.query_info_async('standard::size', FileQueryInfoFlags.NONE,
                                   GLib.PRIORITY_DEFAULT, null, (src, res) => {
                 try {
                     // Check if file size is larger than CACHE_FILE_SIZE
@@ -409,24 +409,50 @@ export class Registry {
     }
 
     clearCacheFolder() {
-
-        const CANCELLABLE = null;
-        try {
-            const folder = Gio.file_new_for_path(this.REGISTRY_DIR);
-            const enumerator = folder.enumerate_children("", 1, CANCELLABLE);
-
-            let file;
-            while ((file = enumerator.iterate(CANCELLABLE)[2]) != null) {
-                file.delete(CANCELLABLE);
-            }
-
-        }
-        catch (e) {
-            // nothing cached yet (fresh profile, or the folder was cleaned):
-            // there is nothing to clear
-            if (!e?.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.NOT_FOUND))
-                console.error(e);
-        }
+        const folder = Gio.file_new_for_path(this.REGISTRY_DIR);
+        const run = () => new Promise(resolve => {
+            folder.enumerate_children_async('standard::name', Gio.FileQueryInfoFlags.NONE,
+                GLib.PRIORITY_LOW, null, (dir, res) => {
+                let enumerator;
+                try {
+                    enumerator = dir.enumerate_children_finish(res);
+                } catch (e) {
+                    if (!e?.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.NOT_FOUND))
+                        console.error(e);
+                    resolve();
+                    return;
+                }
+                const pump = () => enumerator.next_files_async(32, GLib.PRIORITY_LOW, null,
+                    (en, r) => {
+                    let infos;
+                    try {
+                        infos = en.next_files_finish(r);
+                    } catch (e) {
+                        console.error(e);
+                        try { en.close(null); } catch {}
+                        resolve();
+                        return;
+                    }
+                    if (infos.length === 0) {
+                        try { en.close(null); } catch {}
+                        resolve();
+                        return;
+                    }
+                    Promise.allSettled(infos.map(info => new Promise(done => {
+                        const child = folder.get_child(info.get_name());
+                        child.delete_async(GLib.PRIORITY_LOW, null, (f, d) => {
+                            try {
+                                f.delete_finish(d);
+                            } catch {}
+                            done();
+                        });
+                    }))).then(() => pump());
+                });
+                pump();
+            });
+        });
+        this._writeQueue = this._writeQueue.then(run);
+        return this._writeQueue;
     }
 }
 
@@ -434,6 +460,7 @@ export class ClipboardEntry {
     #mimetype;
     #bytes;
     #favorite;
+    #cachePath = null;
 
     static #decode (contents) {
         return Uint8Array.from(contents.match(/.{1,2}/g).map((byte) => parseInt(byte, 16)));
@@ -455,16 +482,31 @@ export class ClipboardEntry {
         }
         else {
             const filename = jsonEntry.contents;
-            if (!GLib.file_test(filename, FileTest.EXISTS)) return null;
+            if (typeof filename !== 'string') return null;
 
-            // Only image entries are stored as files (Registry.write), so the file
-            // is always loaded. No content-type probe: the cache files have no
-            // extension, and a format GIO cannot sniff would come back as
-            // application/octet-stream and turn the image into its own path.
             const file = Gio.file_new_for_path(filename);
+            const exists = await new Promise(resolve => file.query_info_async(
+                'standard::type', FileQueryInfoFlags.NONE, GLib.PRIORITY_DEFAULT, null,
+                (obj, res) => {
+                    try {
+                        obj.query_info_finish(res);
+                        resolve(true);
+                    } catch {
+                        resolve(false);
+                    }
+                }));
+            if (!exists) return null;
+
+            const basename = filename.split('/').pop();
+            const parsedHash = /^\d+$/.test(basename) ? Number.parseInt(basename, 10) : null;
+            if (parsedHash !== null && Number.isSafeInteger(parsedHash)) {
+                const entry = new ClipboardEntry(mimetype, null, favorite, parsedHash, filename);
+                if (jsonEntry.tag) entry.setTag(jsonEntry.tag);
+                return entry;
+            }
+
+            // Fallback for non-hash filenames: load bytes asynchronously.
             bytes = await new Promise(resolve => file.load_contents_async(null, (obj, res) => {
-                // A throw inside a GIO callback is swallowed by the loop and would
-                // leave this promise unsettled, hanging Registry.read() for good.
                 try {
                     const [success, contents] = obj.load_contents_finish(res);
                     resolve(success ? contents : null);
@@ -474,7 +516,6 @@ export class ClipboardEntry {
                 }
             }));
 
-            // One unreadable cache file drops its own entry, not the whole history.
             if (bytes === null) return null;
         }
 
@@ -483,10 +524,12 @@ export class ClipboardEntry {
         return entry;
     }
 
-    constructor (mimetype, bytes, favorite) {
+    constructor (mimetype, bytes, favorite, precomputedHash = null, cachePath = null) {
         this.#mimetype = mimetype;
         this.#bytes = bytes;
         this.#favorite = favorite;
+        this.#hash = precomputedHash;
+        this.#cachePath = cachePath;
     }
 
     #encode () {
@@ -494,7 +537,7 @@ export class ClipboardEntry {
             return this.getStringValue();
         }
 
-        return [...this.#bytes]
+        return [...this.asBytes().get_data()]
             .map(x => x.toString(16).padStart(2, '0'))
             .join('');
     }
@@ -540,6 +583,7 @@ export class ClipboardEntry {
         if (!this.isText()) return;
         this.#bytes = new TextEncoder().encode(text);
         this.#hash = null;
+        this.#cachePath = null;
     }
 
     #tag = null;
@@ -553,7 +597,16 @@ export class ClipboardEntry {
     }
 
     asBytes () {
-        return GLib.Bytes.new(this.#bytes);
+        if (!this.#bytes && this.#cachePath) {
+            try {
+                const [success, contents] = Gio.file_new_for_path(this.#cachePath).load_contents(null);
+                if (success)
+                    this.#bytes = contents;
+            } catch (e) {
+                console.error(e);
+            }
+        }
+        return GLib.Bytes.new(this.#bytes ?? new Uint8Array());
     }
 
     equals (otherEntry) {

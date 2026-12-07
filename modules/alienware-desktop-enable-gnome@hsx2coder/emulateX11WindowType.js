@@ -16,9 +16,12 @@
  */
 /* exported EmulateX11WindowType */
 'use strict';
+import Clutter from 'gi://Clutter'
 import GLib from 'gi://GLib'
 import Meta from 'gi://Meta'
+import St from 'gi://St'
 import * as Main from 'resource:///org/gnome/shell/ui/main.js'
+import {WARMUP_OPACITY, afterNextFrame, whenSettled} from '../../lib/shieldFx.js'
 
 
 class ManageWindow {
@@ -42,12 +45,15 @@ class ManageWindow {
        even to decorated windows.
     */
 
-    constructor(window, waylandClient, X11Emulator, changedStatusCB) {
+    constructor(window, waylandClient, X11Emulator, changedStatusCB, adopted = false) {
         this._waylandClient = waylandClient;
         this._X11Emulator = X11Emulator;
         this._window = window;
         this._signalIDs = [];
         this._changedStatusCB = changedStatusCB;
+        this._fadedIn = adopted;
+        this._isDesktopIconsWindow = false;
+        this._cancelFade = null;
         this._signalIDs.push(window.connect_after('raised', () => {
             if (this._keepAtBottom && !this._keepAtTop) {
                 this._window.lower();
@@ -133,6 +139,16 @@ class ManageWindow {
         if (this._moveIntoPlaceID) {
             GLib.source_remove(this._moveIntoPlaceID);
         }
+        if (this._cancelFade) {
+            this._cancelFade();
+            this._cancelFade = null;
+        }
+        const actor = !this.windowUnmanaged ? this._window?.get_compositor_private?.() : null;
+        if (actor && this._isDesktopIconsWindow) {
+            actor.remove_transition('opacity');
+            actor.set_scale(1, 1);
+            actor.opacity = 255;
+        }
         if (this._keepAtTop && !this.windowUnmanaged) {
             this._window.unmake_above();
         }
@@ -206,6 +222,7 @@ class ManageWindow {
             }
             // This string must match the one at desktopManager.js
             if (title.startsWith("Desktop Icons ")) {
+                this._isDesktopIconsWindow = true;
                 this._keepAtBottom = true;
                 this._keepAtTop = false;
                 this._showInAllDesktops = true;
@@ -245,6 +262,57 @@ class ManageWindow {
             // lowers it from an idle once it is stacked.
             if (this._fixed && (this._x !== null) && (this._y !== null)) {
                 this._window.move_frame(true, this._x, this._y);
+            }
+            if (!this._fadedIn && title.startsWith('Desktop Icons ')) {
+                const actor = this._window.get_compositor_private?.();
+                if (actor) {
+                    // Finish/clear Main.wm._mapWindow's scale+opacity transition
+                    // synchronously so our fade-in isn't overwritten by _mapWindowDone().
+                    actor.remove_all_transitions();
+                    actor.set_scale(1, 1);
+                    actor.opacity = 0;
+                    if (!this._cancelFade) {
+                        let cancelSettle = null;
+                        let cancelFrame = null;
+                        let cancelled = false;
+                        const stop = () => {
+                            cancelled = true;
+                            cancelSettle?.();
+                            cancelSettle = null;
+                            cancelFrame?.();
+                            cancelFrame = null;
+                        };
+                        this._cancelFade = stop;
+                        cancelSettle = whenSettled(() => {
+                            cancelSettle = null;
+                            if (cancelled || !this._window || this.windowUnmanaged)
+                                return;
+                            const a = this._window.get_compositor_private?.();
+                            if (!a)
+                                return;
+                            a.opacity = WARMUP_OPACITY;
+                            cancelFrame = afterNextFrame(() => {
+                                cancelFrame = null;
+                                this._cancelFade = null;
+                                if (cancelled || !this._window || this.windowUnmanaged)
+                                    return;
+                                const target = this._window.get_compositor_private?.();
+                                if (!target)
+                                    return;
+                                this._fadedIn = true;
+                                if (St.Settings.get().enable_animations) {
+                                    target.ease({
+                                        opacity: 255,
+                                        duration: 320,
+                                        mode: Clutter.AnimationMode.EASE_OUT_QUAD,
+                                    });
+                                } else {
+                                    target.opacity = 255;
+                                }
+                            }, 120);
+                        }, 600);
+                    }
+                }
             }
             this._changedStatusCB(this);
         }
@@ -386,7 +454,7 @@ export class EmulateX11WindowType {
         this._enableRefresh = true;
     }
 
-    addWindow(window) {
+    addWindow(window, adopted = false) {
         if (this._isX11) {
             return;
         }
@@ -400,7 +468,7 @@ export class EmulateX11WindowType {
         }
         window.customJS_ding = new ManageWindow(window, this._waylandClient, this, () => {
             this._refreshWindows(true);
-        });
+        }, adopted);
         this._windowList.push(window);
         window.customJS_ding.unmanagedID = window.connect('unmanaged', window => {
             window.customJS_ding.windowUnmanaged = true;
@@ -419,7 +487,7 @@ export class EmulateX11WindowType {
         for (let actor of global.get_window_actors()) {
             const window = actor.get_meta_window();
             if (window && !window.customJS_ding && this._waylandClient.query_window_belongs_to(window)) {
-                this.addWindow(window);
+                this.addWindow(window, true);
             }
         }
     }

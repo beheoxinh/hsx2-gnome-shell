@@ -42,10 +42,11 @@ import * as PopupMenu from "resource:///org/gnome/shell/ui/popupMenu.js";
 import * as Util from "resource:///org/gnome/shell/misc/util.js";
 
 import { sm_log } from './utils.js';
-import { parse_bytearray, check_sensors } from './common.js';
+import { parse_bytearray, check_sensors, shouldSkipElementUpdate } from './common.js';
 import { migrateSettings } from './migration.js'
 import { PanelHost } from '../panel/host.js';
 import { DateMenuVisibility } from '../../../../lib/dateMenuVisibility.js';
+import { isLockAnimating } from '../../../../lib/shieldFx.js';
 
 const NetworkManager = NM;
 const UPower = UPowerGlib;
@@ -109,6 +110,8 @@ function build_menu_info(extension) {
         tray_menu._getMenuItems()[0].actor.get_last_child().destroy_all_children();
         for (let elt in elts) {
             elts[elt].menu_items = elts[elt].create_menu_items();
+            elts[elt]._update_unit?.();
+            elts[elt]._apply?.();
         }
     } else {
         return;
@@ -180,7 +183,8 @@ function build_menu_info(extension) {
 
 function change_menu() {
     this.menu_visible = this.extension._Schema.get_boolean(this.elt + '-show-menu');
-    build_menu_info(this.extension);
+    if (this.extension._menuBuilt)
+        build_menu_info(this.extension);
 }
 
 function change_usage(extension) {
@@ -1005,6 +1009,13 @@ const Bar = class SystemMonitor_Bar extends Graph {
             this._refresh_timeout = null;
         }
         this._releaseGraphSignals();
+        if (this.actor && !this.actor.get_parent()) {
+            try {
+                if (!this.actor._isDestroyed && !this.actor.is_finalized?.())
+                    this.actor.destroy();
+            } catch (_) {}
+        }
+        this.actor = null;
     }
 }
 
@@ -1184,6 +1195,13 @@ const Pie = class SystemMonitor_Pie extends Graph {
             this._refresh_timeout = null;
         }
         this._releaseGraphSignals();
+        if (this.actor && !this.actor.get_parent()) {
+            try {
+                if (!this.actor._isDestroyed && !this.actor.is_finalized?.())
+                    this.actor.destroy();
+            } catch (_) {}
+        }
+        this.actor = null;
     }
 }
 
@@ -1191,7 +1209,11 @@ const TipMenu = class SystemMonitor_TipMenu extends PopupMenu.PopupMenuBase {
     constructor(sourceActor) {
         // PopupMenu.PopupMenuBase.prototype._init.call(this, sourceActor, 'sm-tooltip-box');
         super(sourceActor, 'sm-tooltip-box');
-        this.actor = new Clutter.Actor();
+        this.actor = new St.Widget({
+            name: 'sm-tooltip-actor',
+            layout_manager: new Clutter.BinLayout(),
+            visible: false,
+        });
         // this.actor.connect('get-preferred-width',
         //     this._boxGetPreferredWidth).bind(this);
         // this.actor.connect('get-preferred-height',
@@ -1234,7 +1256,15 @@ const TipMenu = class SystemMonitor_TipMenu extends PopupMenu.PopupMenuBase {
         sourceTopLeftY + (contentbox.y1 + contentbox.y2) / 2];
         let [xm, ym] = [sourceTopLeftX + contentbox.x2,
         sourceTopLeftY + contentbox.y2];
-        let [width, height] = this.actor.get_size();
+        let width, height;
+        if (this.box) {
+            const [, , natW, natH] = this.box.get_preferred_size();
+            const [curW, curH] = this.actor.get_size();
+            width = natW || curW;
+            height = natH || curH;
+        } else {
+            [width, height] = this.actor.get_size();
+        }
         let tipx = cx - width / 2;
         tipx = Math.max(tipx, monitor.x);
         tipx = Math.min(tipx, monitor.x + monitor.width - width);
@@ -1252,8 +1282,8 @@ const TipMenu = class SystemMonitor_TipMenu extends PopupMenu.PopupMenuBase {
         }
 
         this.isOpen = true;
-        this.actor.show();
         this._shift();
+        this.actor.show();
         this.actor.raise_top();
         this.emit('open-state-changed', true);
     }
@@ -1269,7 +1299,7 @@ const TipBox = class SystemMonitor_TipBox {
         this.extension = extension;
         this.actor = new St.BoxLayout({ reactive: true });
         this.actor._delegate = this;
-        this.set_tip(new TipMenu(this.actor));
+        this.tipmenu = null;
         this.in_to = this.out_to = 0;
         this.actor.connect('enter-event', this.on_enter.bind(this));
         this.actor.connect('leave-event', this.on_leave.bind(this));
@@ -1285,6 +1315,9 @@ const TipBox = class SystemMonitor_TipBox {
         }
     }
     show_tip() {
+        if (!this.tipmenu)
+            this.set_tip(new TipMenu(this.actor));
+        this._ensureTipCard?.();
         if (this.tipmenu)
             this.tipmenu.open();
         return GLib.SOURCE_REMOVE;
@@ -1347,7 +1380,7 @@ const TipBox = class SystemMonitor_TipBox {
             this.out_to = 0;
         }
     }
-    destroy() {
+    destroy(skipActor = false) {
         if (this._isDestroyed)
             return;
         this._isDestroyed = true;
@@ -1359,7 +1392,7 @@ const TipBox = class SystemMonitor_TipBox {
             } catch (_) {}
             this.tipmenu = null;
         }
-        if (this.actor) {
+        if (!skipActor && this.actor) {
             try {
                 if (!this.actor._isDestroyed && !this.actor.is_finalized?.())
                     this.actor.destroy();
@@ -1427,7 +1460,18 @@ const ElementBase = class SystemMonitor_ElementBase extends TipBox {
         // refresh timer then kept firing and wrote .text on finalized
         // St.Labels ("clutter_text_set_text: assertion 'CLUTTER_IS_TEXT'
         // failed" + a JS stack trace every tick). Stop on actor destroy too.
-        this.actor.connect('destroy', () => this._stopUpdates());
+        this.actor.connect('destroy', () => {
+            this._disposed = true;
+            this._stopUpdates();
+            this.stop_in_timer();
+            this.stop_out_timer();
+            if (this.tipmenu) {
+                try {
+                    this.tipmenu.destroy();
+                } catch (_) {}
+                this.tipmenu = null;
+            }
+        });
 
         const Schema = extension._Schema;
         const Style = extension._Style;
@@ -1518,7 +1562,6 @@ const ElementBase = class SystemMonitor_ElementBase extends TipBox {
         this.actor.add_child(this.chart.actor);
         change_style.call(this);
         Schema.connect('changed::' + this.elt + '-style', change_style.bind(this));
-        this.menu_items = this.create_menu_items();
 
         this.restart_cooldown_timer();
         Schema.connect('changed::graph-cooldown-delay-m', () => {
@@ -1567,11 +1610,16 @@ const ElementBase = class SystemMonitor_ElementBase extends TipBox {
             this.extension._Schema.connect(
                 `changed::${this.elt}-font-size`,
                 () => {
+                    this._fontSizeLabels = this._fontSizeLabels.filter(e => !e.label._smDisposed);
                     for (const {label: lbl, mult, offs} of this._fontSizeLabels)
                         this._applyFontSizeAt(lbl, mult, offs);
                 },
             );
         }
+        this._fontSizeLabels = this._fontSizeLabels.filter(e => !e.label._smDisposed);
+        label.connect('destroy', () => {
+            label._smDisposed = true;
+        });
         this._fontSizeLabels.push({label, mult: multiplier, offs: offset});
         this._applyFontSizeAt(label, multiplier, offset);
     }
@@ -1603,18 +1651,23 @@ const ElementBase = class SystemMonitor_ElementBase extends TipBox {
                     this.timeout = null;
                     return GLib.SOURCE_REMOVE;
                 }
-                if ((Main.layoutManager.monitors?.length ?? 0) === 0 ||
-                    Main.sessionMode?.isLocked ||
-                    Main.screenShield?.locked) {
+                // Park while displays are off/blanked or the session is
+                // locking/locked, and skip metrics disabled in settings while
+                // the menu is closed. Never gate on actor.is_mapped(): a
+                // fullscreen game unmaps panelBox on the primary monitor,
+                // which froze both CloneTopBar and in-game graph history.
+                if (shouldSkipElementUpdate({
+                    monitorsCount: Main.layoutManager.monitors?.length ?? 0,
+                    monitorsOff: Boolean(this.extension?._monitorsOff),
+                    isLocked: Boolean(Main.sessionMode?.isLocked),
+                    shieldLocked: Boolean(Main.screenShield?.locked),
+                    shieldActive: Boolean(Main.screenShield?.active),
+                    lockAnimating: isLockAnimating(),
+                    menuOpen: Boolean(this.extension?._menuIsOpen),
+                    actorVisible: Boolean(this.actor?.visible),
+                })) {
                     return GLib.SOURCE_CONTINUE;
                 }
-                // Nothing on screen shows this element (panel hidden, its
-                // monitor off the stage, element turned off) and the menu is
-                // closed: skip the read (sysfs/proc, nvidia-smi for the GPU)
-                // and the repaint. The graph resumes on the next tick once
-                // it is shown again.
-                if (!this.extension?._menuIsOpen && !this.actor?.is_mapped?.())
-                    return GLib.SOURCE_CONTINUE;
                 try {
                     this.update();
                 } catch (e) {
@@ -1636,14 +1689,19 @@ const ElementBase = class SystemMonitor_ElementBase extends TipBox {
                 unit.push(all_unit);
             }
         }
+        this._tipUnits = unit.slice();
         if (this._tipCard) {
-            // the card is built once; a later call only changes the units
             for (let i = 0; i < this.color_name.length; i++)
                 this.tip_unit_labels[i].text = unit[i];
-            this._tipUnits = unit.slice();
             return;
         }
-        this._tipUnits = unit.slice();
+        for (let i = 0; i < this.color_name.length; i++)
+            this.tip_vals[i] = this.tip_vals[i] ?? 0;
+    }
+    _ensureTipCard() {
+        if (this._tipCard || !this.tipmenu)
+            return;
+        const unit = this._tipUnits ?? this.color_name.map(() => '%');
 
         const card = new St.BoxLayout({ vertical: true, style_class: 'sm-tip-card' });
 
@@ -1695,14 +1753,15 @@ const ElementBase = class SystemMonitor_ElementBase extends TipBox {
                 style_class: 'sm-tip-name',
                 y_align: Clutter.ActorAlign.CENTER,
             });
+            const initialText = this._tip_shown?.[i] ?? (this.tip_vals[i] !== undefined ? String(this.tip_vals[i]) : '');
             this.tip_labels[i] = new St.Label({
-                text: '',
+                text: initialText,
                 style_class: 'sm-tip-value',
                 x_align: Clutter.ActorAlign.END,
                 y_align: Clutter.ActorAlign.CENTER,
             });
             this.tip_unit_labels[i] = new St.Label({
-                text: unit[i],
+                text: unit[i] ?? '',
                 style_class: 'sm-tip-unit',
                 x_align: Clutter.ActorAlign.START,
                 y_align: Clutter.ActorAlign.CENTER,
@@ -1723,8 +1782,21 @@ const ElementBase = class SystemMonitor_ElementBase extends TipBox {
             layout.attach(this.tip_labels[i], 2, 2 * i, 1, 1);
             layout.attach(this.tip_unit_labels[i], 3, 2 * i, 1, 1);
             layout.attach(track, 0, 2 * i + 1, 4, 1);
-            this.tip_vals[i] = 0;
         }
+        const subtitle = this.tipSubtitle();
+        if (this._tipSubtitleLabel) {
+            this._tip_subtitle_shown = subtitle;
+            this._tipSubtitleLabel.text = subtitle;
+            this._tipSubtitleLabel.visible = subtitle !== '';
+        }
+        this._updateTipVisuals();
+    }
+    _setTipUnit(index, text) {
+        if (this._tipUnits)
+            this._tipUnits[index] = text;
+        setText(this.tip_unit_labels[index], text);
+        if (index === 0 && this._tipHeroUnit)
+            setText(this._tipHeroUnit, text);
     }
     /** Keep the hero reading, the row bars and the labels in step with tip_vals */
     _updateTipVisuals() {
@@ -1780,9 +1852,10 @@ const ElementBase = class SystemMonitor_ElementBase extends TipBox {
             // Only touch the label when the value changed: an unchanged
             // set_text still re-shapes the Pango layout and queues a relayout.
             const text = this.tip_vals[i].toString();
-            if (this.tip_labels[i] && this._tip_shown[i] !== text) {
+            if (this._tip_shown[i] !== text) {
                 this._tip_shown[i] = text;
-                this.tip_labels[i].text = text;
+                if (this.tip_labels[i])
+                    this.tip_labels[i].text = text;
             }
         }
         const subtitle = this._tipSubtitleLabel ? this.tipSubtitle() : '';
@@ -1826,13 +1899,13 @@ const ElementBase = class SystemMonitor_ElementBase extends TipBox {
         }
         this.chart.resize(width);
     }
-    destroy() {
+    destroy(skipActor = false) {
         // Stop the timers before tearing the actors down, not after.
         this._stopUpdates();
         try {
             this.chart?.destroy?.();
         } catch (_) {}
-        TipBox.prototype.destroy.call(this);
+        TipBox.prototype.destroy.call(this, skipActor);
     }
 }
 
@@ -1958,10 +2031,11 @@ const Battery = class SystemMonitor_Battery extends ElementBase {
             this.text_items[2].text = unitString;
         }
         if (this.extension._Schema.get_boolean(this.elt + '-show-menu')) {
-            this.menu_items[1].text = unitString;
+            setText(this.menu_items[1], unitString);
         }
 
-        this.update();
+        if (this.actor?.visible)
+            this.update();
     }
     _apply() {
         let displayString;
@@ -1976,7 +2050,7 @@ const Battery = class SystemMonitor_Battery extends ElementBase {
             this.text_items[1].text = displayString;
         }
         if (this.extension._Schema.get_boolean(this.elt + '-show-menu')) {
-            this.menu_items[0].text = displayString;
+            setText(this.menu_items[0], displayString);
         }
         this.vals = [this.percentage];
         this.tip_vals[0] = Math.round(this.percentage);
@@ -2017,9 +2091,12 @@ const Battery = class SystemMonitor_Battery extends ElementBase {
         this._applyFontSize(items[1], 1, -1);
         return items;
     }
-    destroy() {
-        ElementBase.prototype.destroy.call(this);
-        this._proxy.disconnect(this.powerSigID);
+    destroy(skipActor = false) {
+        ElementBase.prototype.destroy.call(this, skipActor);
+        if (this._proxy && this.powerSigID) {
+            this._proxy.disconnect(this.powerSigID);
+            this.powerSigID = 0;
+        }
     }
 }
 
@@ -2068,7 +2145,8 @@ const Cpu = class SystemMonitor_Cpu extends ElementBase {
 
         // ElementBase.prototype._init.call(this);
         this.tip_format();
-        this.update();
+        if (this.actor?.visible)
+            this.update();
     }
     // Fills this.current with this element's raw counters (all cores, or one
     // core) and returns the matching total.
@@ -2237,7 +2315,8 @@ const Disk = class SystemMonitor_Disk extends ElementBase {
         this.usage = [0, 0];
         this.last_time = 0;
         this.tip_format(_('MiB/s'));
-        this.update();
+        if (this.actor?.visible)
+            this.update();
     }
     update_mounts(mounts) {
         this.mounts = mounts;
@@ -2408,7 +2487,8 @@ const Freq = class SystemMonitor_Freq extends ElementBase {
 
         extension._Schema.connect('changed::freq-display-mode', this.update.bind(this));
 
-        this.update();
+        if (this.actor?.visible)
+            this.update();
     }
     refresh() {
         // The shared sampler does the sysfs reads; Cpu and Freq see one sweep.
@@ -2485,6 +2565,7 @@ const Mem = class SystemMonitor_Mem extends ElementBase {
             color_name: ['program', 'buffer', 'cache']
         });
         this.max = 1;
+        this.swap = 0;
 
         this.gtop = new GTop.glibtop_mem();
         this.mem = [0, 0, 0];
@@ -2501,7 +2582,8 @@ const Mem = class SystemMonitor_Mem extends ElementBase {
         }
 
         this.tip_format();
-        this.update();
+        if (this.actor?.visible)
+            this.update();
     }
     refresh() {
         GTop.glibtop_get_mem(this.gtop);
@@ -2653,19 +2735,8 @@ const Net = class SystemMonitor_Net extends ElementBase {
             console.error('system-monitor: NM client unavailable: ' + e);
         }
 
-        if (!this.ifs.length) {
-            let net_lines = Shell.get_file_contents_utf8_sync('/proc/net/dev').split('\n');
-            for (let i = 2; i < net_lines.length - 1; i++) {
-                let ifc = net_lines[i].replace(/^\s+/g, '').split(':')[0];
-                if (Shell.get_file_contents_utf8_sync('/sys/class/net/' + ifc + '/operstate')
-                    .replace(/\s/g, '') === 'up' &&
-                    ifc.indexOf('br') < 0 &&
-                    // exact match: indexOf('lo') also dropped wlo1 and similar
-                    ifc !== 'lo') {
-                    this.ifs.push(ifc);
-                }
-            }
-        }
+        if (!this.ifs.length)
+            this._discoverProcIfacesAsync();
         this.gtop = new GTop.glibtop_netload();
         this.last = [0, 0, 0, 0, 0];
         this.usage = [0, 0, 0, 0, 0];
@@ -2676,7 +2747,41 @@ const Net = class SystemMonitor_Net extends ElementBase {
         // The first refresh only records the counters. With last_time = 0 the
         // first rate was the average since boot.
         this._rebaseline = true;
-        this.update();
+        if (this.actor?.visible)
+            this.update();
+    }
+    _discoverProcIfacesAsync() {
+        const cancellable = this._nmCancellable;
+        if (!cancellable || cancellable.is_cancelled())
+            return;
+        const devFile = Gio.File.new_for_path('/proc/net/dev');
+        devFile.load_contents_async(cancellable, (_f, res) => {
+            if (cancellable.is_cancelled() || this._disposed || this.ifs.length)
+                return;
+            try {
+                const [ok, bytes] = devFile.load_contents_finish(res);
+                if (!ok)
+                    return;
+                const net_lines = new TextDecoder().decode(bytes).split('\n');
+                for (let i = 2; i < net_lines.length - 1; i++) {
+                    const ifc = net_lines[i].replace(/^\s+/g, '').split(':')[0];
+                    if (!ifc || ifc.indexOf('br') >= 0 || ifc === 'lo')
+                        continue;
+                    const opFile = Gio.File.new_for_path(`/sys/class/net/${ifc}/operstate`);
+                    opFile.load_contents_async(cancellable, (_of, ores) => {
+                        if (cancellable.is_cancelled() || this._disposed)
+                            return;
+                        try {
+                            const [opOk, opBytes] = opFile.load_contents_finish(ores);
+                            if (opOk && new TextDecoder().decode(opBytes).replace(/\s/g, '') === 'up' &&
+                                !this.ifs.includes(ifc)) {
+                                this.ifs.push(ifc);
+                            }
+                        } catch (_) {}
+                    });
+                }
+            } catch (_) {}
+        });
     }
     _watchNmDevice(dev) {
         if (this._nmDevices.includes(dev))
@@ -2694,7 +2799,7 @@ const Net = class SystemMonitor_Net extends ElementBase {
         this._nmDevices.splice(i, 1);
         this.NMsigID.splice(i, 1);
     }
-    destroy() {
+    destroy(skipActor = false) {
         this._nmCancellable?.cancel();
         this._nmCancellable = null;
         if (this.client && this._nmClientIds) {
@@ -2720,7 +2825,7 @@ const Net = class SystemMonitor_Net extends ElementBase {
             }
             this._digitWidthSignalIds = null;
         }
-        super.destroy();
+        super.destroy(skipActor);
     }
     tipSubtitle() {
         return this.ifs.join(', ');
@@ -2806,62 +2911,62 @@ const Net = class SystemMonitor_Net extends ElementBase {
             if (this.tip_vals[0] < 1000) {
                 setText(this.text_items[2], Style.netunits_kbits());
                 setText(this.menu_items[1], _('kbit/s'));
-                setText(this.tip_unit_labels[0], _('kbit/s'));
+                this._setTipUnit(0, _('kbit/s'));
             } else if (this.tip_vals[0] < 1000000) {
                 setText(this.text_items[2], Style.netunits_mbits());
                 setText(this.menu_items[1], _('Mbit/s'));
-                setText(this.tip_unit_labels[0], _('Mbit/s'));
+                this._setTipUnit(0, _('Mbit/s'));
                 this.tip_vals[0] = (this.tip_vals[0] / 1000).toPrecision(3);
             } else {
                 setText(this.text_items[2], Style.netunits_gbits());
                 setText(this.menu_items[1], _('Gbit/s'));
-                setText(this.tip_unit_labels[0], _('Gbit/s'));
+                this._setTipUnit(0, _('Gbit/s'));
                 this.tip_vals[0] = (this.tip_vals[0] / 1000000).toPrecision(3);
             }
             if (this.tip_vals[2] < 1000) {
                 setText(this.text_items[5], Style.netunits_kbits());
                 setText(this.menu_items[4], _('kbit/s'));
-                setText(this.tip_unit_labels[2], _('kbit/s'));
+                this._setTipUnit(2, _('kbit/s'));
             } else if (this.tip_vals[2] < 1000000) {
                 setText(this.text_items[5], Style.netunits_mbits());
                 setText(this.menu_items[4], _('Mbit/s'));
-                setText(this.tip_unit_labels[2], _('Mbit/s'));
+                this._setTipUnit(2, _('Mbit/s'));
                 this.tip_vals[2] = (this.tip_vals[2] / 1000).toPrecision(3);
             } else {
                 setText(this.text_items[5], Style.netunits_gbits());
                 setText(this.menu_items[4], _('Gbit/s'));
-                setText(this.tip_unit_labels[2], _('Gbit/s'));
+                this._setTipUnit(2, _('Gbit/s'));
                 this.tip_vals[2] = (this.tip_vals[2] / 1000000).toPrecision(3);
             }
         } else {
             if (this.tip_vals[0] < 1024) {
                 setText(this.text_items[2], Style.netunits_kbytes());
                 setText(this.menu_items[1], _('KiB/s'));
-                setText(this.tip_unit_labels[0], _('KiB/s'));
+                this._setTipUnit(0, _('KiB/s'));
             } else if (this.tip_vals[0] < 1048576) {
                 setText(this.text_items[2], Style.netunits_mbytes());
                 setText(this.menu_items[1], _('MiB/s'));
-                setText(this.tip_unit_labels[0], _('MiB/s'));
+                this._setTipUnit(0, _('MiB/s'));
                 this.tip_vals[0] = (this.tip_vals[0] / 1024).toPrecision(3);
             } else {
                 setText(this.text_items[2], Style.netunits_gbytes());
                 setText(this.menu_items[1], _('GiB/s'));
-                setText(this.tip_unit_labels[0], _('GiB/s'));
+                this._setTipUnit(0, _('GiB/s'));
                 this.tip_vals[0] = (this.tip_vals[0] / 1048576).toPrecision(3);
             }
             if (this.tip_vals[2] < 1024) {
                 setText(this.text_items[5], Style.netunits_kbytes());
                 setText(this.menu_items[4], _('KiB/s'));
-                setText(this.tip_unit_labels[2], _('KiB/s'));
+                this._setTipUnit(2, _('KiB/s'));
             } else if (this.tip_vals[2] < 1048576) {
                 setText(this.text_items[5], Style.netunits_mbytes());
                 setText(this.menu_items[4], _('MiB/s'));
-                setText(this.tip_unit_labels[2], _('MiB/s'));
+                this._setTipUnit(2, _('MiB/s'));
                 this.tip_vals[2] = (this.tip_vals[2] / 1024).toPrecision(3);
             } else {
                 setText(this.text_items[5], Style.netunits_gbytes());
                 setText(this.menu_items[4], _('GiB/s'));
-                setText(this.tip_unit_labels[2], _('GiB/s'));
+                this._setTipUnit(2, _('GiB/s'));
                 this.tip_vals[2] = (this.tip_vals[2] / 1048576).toPrecision(3);
             }
         }
@@ -2993,6 +3098,7 @@ const Swap = class SystemMonitor_Swap extends ElementBase {
             color_name: ['used']
         });
         this.max = 1;
+        this.swap = 0;
         this.gtop = new GTop.glibtop_swap();
 
         GTop.glibtop_get_swap(this.gtop);
@@ -3007,7 +3113,8 @@ const Swap = class SystemMonitor_Swap extends ElementBase {
         }
 
         this.tip_format();
-        this.update();
+        if (this.actor?.visible)
+            this.update();
     }
     refresh() {
         GTop.glibtop_get_swap(this.gtop);
@@ -3134,7 +3241,8 @@ const Thermal = class SystemMonitor_Thermal extends ElementBase {
             Schema.connect('changed::' + key, this.refresh.bind(this));
         }
 
-        this.update();
+        if (this.actor?.visible)
+            this.update();
     }
     refresh() {
         if (this.sensors === undefined || Object.keys(this.sensors).length === 0) {
@@ -3210,7 +3318,7 @@ const Thermal = class SystemMonitor_Thermal extends ElementBase {
         this.tip_vals[0] = text;
         const sym = this.temperature_symbol();
         setText(this.text_items[1], sym);
-        setText(this.tip_unit_labels[0], _(sym));
+        this._setTipUnit(0, _(sym));
 
         const Schema = this.extension._Schema;
         for (let i = 0; i < 4; i++) {
@@ -3321,7 +3429,8 @@ const Fan = class SystemMonitor_Fan extends ElementBase {
         Schema.connect('changed::' + this.elt + '-sensor-label', this.refresh.bind(this));
         Schema.connect('changed::' + this.elt + '-menu-sensor-label-1', this.refresh.bind(this));
         Schema.connect('changed::' + this.elt + '-menu-sensor-label-2', this.refresh.bind(this));
-        this.update();
+        if (this.actor?.visible)
+            this.update();
     }
     refresh() {
         if (this.sensors === undefined || Object.keys(this.sensors).length === 0) {
@@ -3464,6 +3573,9 @@ const GPU_NVIDIA_RETRY_US = 10 * 1000000;
 // reports vRAM, so the glx backend is read at most this often.
 const GPU_GLX_INTERVAL_US = 30 * 1000000;
 
+let _cachedGpuBackend = undefined;
+let _cachedNvRuntimeStatus = undefined;
+
 const Gpu = class SystemMonitor_Gpu extends ElementBase {
     constructor(extension) {
         super(extension, {
@@ -3478,12 +3590,12 @@ const Gpu = class SystemMonitor_Gpu extends ElementBase {
         this.total = 0;
         // 'nvidia' | 'amdgpu' | 'glx', set by the first script run that answers.
         // undefined means probe again on the next refresh.
-        this._gpuBackend = undefined;
+        this._gpuBackend = _cachedGpuBackend;
         this._gpuRetryAt = 0;
         this.tip_format();
         // The first refresh spawns gpu_usage.sh; run it after the panel is
         // built instead of inside the unlock-time enable() burst.
-        this._firstUpdateId = GLib.idle_add(GLib.PRIORITY_DEFAULT_IDLE, () => {
+        this._firstUpdateId = GLib.idle_add(GLib.PRIORITY_LOW, () => {
             this._firstUpdateId = 0;
             if (!this._gpuDestroyed)
                 this.update();
@@ -3505,7 +3617,7 @@ const Gpu = class SystemMonitor_Gpu extends ElementBase {
             this._unitConversion *= 1024 / this._decimals;
         }
     }
-    destroy() {
+    destroy(skipActor = false) {
         this._gpuDestroyed = true;
         if (this._firstUpdateId) {
             GLib.source_remove(this._firstUpdateId);
@@ -3513,7 +3625,7 @@ const Gpu = class SystemMonitor_Gpu extends ElementBase {
         }
         this._gpuCancellable?.cancel();
         this._gpuCancellable = null;
-        super.destroy();
+        super.destroy(skipActor);
     }
     refresh() {
         // Run asynchronously, to avoid shell freeze. nvidia-smi can take
@@ -3580,14 +3692,15 @@ const Gpu = class SystemMonitor_Gpu extends ElementBase {
             this._gpuInFlight = false;
             // a missing binary would fail on every tick: probe again later instead
             this._gpuBackend = undefined;
+            _cachedGpuBackend = undefined;
             this._gpuRetryAt = GLib.get_monotonic_time() + GPU_RETRY_US;
             console.error(err.message);
         }
     }
     _nvidiaSuspended() {
         // Resolve the runtime_status file once: /sys/bus/pci/drivers/nvidia/<bdf>
-        if (this._nvRuntimeStatus === undefined) {
-            this._nvRuntimeStatus = null;
+        if (_cachedNvRuntimeStatus === undefined) {
+            _cachedNvRuntimeStatus = null;
             try {
                 const dir = Gio.File.new_for_path('/sys/bus/pci/drivers/nvidia');
                 const en = dir.enumerate_children('standard::name', Gio.FileQueryInfoFlags.NONE, null);
@@ -3597,7 +3710,7 @@ const Gpu = class SystemMonitor_Gpu extends ElementBase {
                     if (/^[0-9a-f]{4}:[0-9a-f]{2}:[0-9a-f]{2}\.[0-7]$/.test(name)) {
                         const f = dir.get_child(name).get_child('power').get_child('runtime_status');
                         if (f.query_exists(null)) {
-                            this._nvRuntimeStatus = f;
+                            _cachedNvRuntimeStatus = f;
                             break;
                         }
                     }
@@ -3607,10 +3720,10 @@ const Gpu = class SystemMonitor_Gpu extends ElementBase {
                 // no nvidia driver bound: not a hybrid NVIDIA machine
             }
         }
-        if (!this._nvRuntimeStatus)
+        if (!_cachedNvRuntimeStatus)
             return false;
         try {
-            const [, bytes] = this._nvRuntimeStatus.load_contents(null);
+            const [, bytes] = _cachedNvRuntimeStatus.load_contents(null);
             return new TextDecoder().decode(bytes).trim() === 'suspended';
         } catch (_e) {
             return false;
@@ -3631,6 +3744,7 @@ const Gpu = class SystemMonitor_Gpu extends ElementBase {
             if (!this._gpuDestroyed) {
                 console.error('gpu_usage.sh invocation failed: ' + e.message);
                 this._gpuBackend = undefined;
+                _cachedGpuBackend = undefined;
                 this._gpuRetryAt = GLib.get_monotonic_time() + GPU_RETRY_US;
             }
             return;
@@ -3650,6 +3764,7 @@ const Gpu = class SystemMonitor_Gpu extends ElementBase {
                 this._readTemperature(values.join('\n'));
             } else {
                 this._gpuBackend = undefined;
+                _cachedGpuBackend = undefined;
                 this._gpuRetryAt = GLib.get_monotonic_time() + GPU_NVIDIA_RETRY_US;
             }
             return;
@@ -3663,10 +3778,12 @@ const Gpu = class SystemMonitor_Gpu extends ElementBase {
             if (tag === 'glx' && this._gpuBackend !== 'glx')
                 this._glxNextAt = GLib.get_monotonic_time() + GPU_GLX_INTERVAL_US;
             this._gpuBackend = tag;
+            _cachedGpuBackend = tag;
         } else {
             // Nothing answered: wait before probing again, instead of running the
             // whole chain on every tick.
             this._gpuBackend = undefined;
+            _cachedGpuBackend = undefined;
             this._gpuRetryAt = GLib.get_monotonic_time() + GPU_RETRY_US;
         }
         this._readTemperature(output);
@@ -3715,12 +3832,13 @@ const Gpu = class SystemMonitor_Gpu extends ElementBase {
         if (this.useGiB) {
             unit = _('GiB');
         }
-        this.menu_items[4].text = unit;
+        setText(this.menu_items[4], unit);
     }
     _apply() {
         const Style = this.extension._Style;
         const Locale = this.extension._Locale;
-        setText(this.tip_unit_labels[1], "/ " + this.total + " " + this.menu_items[4].text);
+        const unit = this.useGiB ? _('GiB') : _('MiB');
+        this._setTipUnit(1, "/ " + this.total + " " + unit);
         if (this.total === 0) {
             this.vals = [0, 0];
             this.tip_vals = [0, 0];
@@ -3856,7 +3974,94 @@ export default class SystemMonitorExtension extends Extension {
         }
     }
 
+    // DisplayConfig PowerSaveMode is 0 while outputs are on and 1..3 in DPMS
+    // standby/suspend/off (including idle screen blank when lock is disabled).
+    _syncPowerSaveMode() {
+        const cancellable = this._powerSaveCancellable;
+        if (!cancellable || cancellable.is_cancelled())
+            return;
+        Gio.DBus.session.call(
+            'org.gnome.Mutter.DisplayConfig',
+            '/org/gnome/Mutter/DisplayConfig',
+            'org.freedesktop.DBus.Properties',
+            'Get',
+            new GLib.Variant('(ss)', ['org.gnome.Mutter.DisplayConfig', 'PowerSaveMode']),
+            null,
+            Gio.DBusCallFlags.NO_AUTO_START,
+            500,
+            cancellable,
+            (conn, res) => {
+                try {
+                    const [mode] = conn.call_finish(res).recursiveUnpack();
+                    if (!cancellable.is_cancelled())
+                        this._monitorsOff = Number(mode) !== 0;
+                } catch (e) {
+                    if (!e?.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.CANCELLED) &&
+                        !cancellable.is_cancelled())
+                        this._monitorsOff = false;
+                }
+            },
+        );
+    }
+
     enable() {
+        this._enableBegin();
+        const positionList = {};
+        positionList[this._Schema.get_int('cpu-position')] = createCpus(this);
+        positionList[this._Schema.get_int('freq-position')] = new Freq(this);
+        positionList[this._Schema.get_int('memory-position')] = new Mem(this);
+        positionList[this._Schema.get_int('swap-position')] = new Swap(this);
+        positionList[this._Schema.get_int('net-position')] = new Net(this);
+        positionList[this._Schema.get_int('disk-position')] = new Disk(this);
+        positionList[this._Schema.get_int('gpu-position')] = new Gpu(this);
+        positionList[this._Schema.get_int('thermal-position')] = new Thermal(this);
+        positionList[this._Schema.get_int('fan-position')] = new Fan(this);
+        this._enableFinish(positionList);
+    }
+
+    /**
+     * Frame-paced async enable used during suite startup/unlock: constructs
+     * elements in 3 chunks separated by painted frames so no single turn
+     * stalls the cursor or compositor.
+     * @param {Turns} turns
+     */
+    async enableAsync(turns) {
+        this._enableBegin();
+        const positionList = {};
+        const addChunk = (posKey, eltOrList) => {
+            const pos = this._Schema.get_int(posKey);
+            positionList[pos] = eltOrList;
+            // Track partially built elements immediately so disable() mid-build
+            // destroys their timers and tipmenus without leaking.
+            if (this.__sm)
+                this.__sm.elts.push(...(Array.isArray(eltOrList) ? eltOrList : [eltOrList]));
+        };
+
+        addChunk('cpu-position', createCpus(this));
+        addChunk('freq-position', new Freq(this));
+        addChunk('memory-position', new Mem(this));
+        if (turns && (!(await turns.nextFrame()) || this._disposed))
+            return;
+
+        addChunk('swap-position', new Swap(this));
+        addChunk('net-position', new Net(this));
+        addChunk('disk-position', new Disk(this));
+        if (turns && (!(await turns.nextFrame()) || this._disposed))
+            return;
+
+        addChunk('gpu-position', new Gpu(this));
+        addChunk('thermal-position', new Thermal(this));
+        addChunk('fan-position', new Fan(this));
+        if (turns && (!(await turns.nextFrame()) || this._disposed))
+            return;
+
+        this._enableFinish(positionList);
+    }
+
+    _enableBegin() {
+        this._disposed = false;
+        this._menuBuilt = false;
+
         sm_log('applet enable from ' + this.path);
 
         migrateSettings(this);
@@ -3913,6 +4118,13 @@ export default class SystemMonitorExtension extends Extension {
 
         this._menuIsOpen = false;
         this.menuTimeout = null;
+        this._monitorsOff = false;
+        this._powerSaveCancellable = new Gio.Cancellable();
+        this._monitorManager = global.backend?.get_monitor_manager?.() ?? null;
+        this._powerSaveSignalId = this._monitorManager
+            ? this._monitorManager.connect('power-save-mode-changed', () => this._syncPowerSaveMode())
+            : 0;
+        this._syncPowerSaveMode();
         // Created before the CPU and Freq items, which read through it on their
         // first update, and destroyed in disable().
         this._freqSampler = new CpuFreqSampler(cpuCount());
@@ -3931,26 +4143,14 @@ export default class SystemMonitorExtension extends Extension {
         };
         // the whole dropdown is one dark, translucent surface (see stylesheet.css)
         this.__sm.tray.menu.box.add_style_class_name('sm-main-menu');
+    }
+
+    _enableFinish(positionList) {
+        if (this._disposed || !this.__sm)
+            return;
 
         // Items to Monitor
         let tray = this.__sm.tray;
-
-        // Load the preferred position of the displays and insert them in said order.
-        const positionList = {};
-        // CPUs are inserted differently, so cpu-position is stored apart
-        const cpuPosition = this._Schema.get_int('cpu-position');
-        positionList[cpuPosition] = createCpus(this);
-        positionList[this._Schema.get_int('freq-position')] = new Freq(this);
-        positionList[this._Schema.get_int('memory-position')] = new Mem(this);
-        positionList[this._Schema.get_int('swap-position')] = new Swap(this);
-        positionList[this._Schema.get_int('net-position')] = new Net(this);
-        positionList[this._Schema.get_int('disk-position')] = new Disk(this);
-        positionList[this._Schema.get_int('gpu-position')] = new Gpu(this);
-        positionList[this._Schema.get_int('thermal-position')] = new Thermal(this);
-        positionList[this._Schema.get_int('fan-position')] = new Fan(this);
-        // See TODO inside Battery
-        // positionList[this._Schema.get_int('battery-position')] = new Battery(this);
-
 
         this._Schema.connect('changed::background', (schema, key) => {
             this._Background = color_from_string(this._Schema.get_string(key));
@@ -3977,26 +4177,10 @@ export default class SystemMonitorExtension extends Extension {
             box.add_child(elt.actor);
         }
 
-        // Build Menu Info Box Table
-        let menu_info = new PopupMenu.PopupBaseMenuItem({ reactive: false });
-        let menu_info_box = new St.BoxLayout();
-        menu_info.actor.add_child(menu_info_box);
-        this.__sm.tray.menu.addMenuItem(menu_info, 0);
-
-        build_menu_info(this);
-
-        tray.menu.addMenuItem(new PopupMenu.PopupSeparatorMenuItem());
-
-        let pie_item = this.__sm.pie;
-        pie_item.create_menu_item();
-        tray.menu.addMenuItem(pie_item.menu_item);
-
-        let bar_item = this.__sm.bar;
-        bar_item.create_menu_item();
-        tray.menu.addMenuItem(bar_item.menu_item);
-
-        change_usage(this);
-        this._Schema.connect('changed::disk-usage-style', change_usage);
+        this._Schema.connect('changed::disk-usage-style', () => {
+            if (this._menuBuilt)
+                change_usage(this);
+        });
 
         // Keys that change the layout rebuild the whole applet (~200 ms each).
         // Changing several at once, as a preferences edit does, used to queue
@@ -4036,8 +4220,14 @@ export default class SystemMonitorExtension extends Extension {
             this._Schema.connect(`changed::${k}`, restartApplet);
         }
 
-        tray.menu.addMenuItem(new PopupMenu.PopupSeparatorMenuItem());
-
+        const origOpen = tray.menu.open.bind(tray.menu);
+        tray.menu.open = animate => {
+            if (!this._menuBuilt) {
+                this._menuBuilt = true;
+                this._buildMenu();
+            }
+            return origOpen(animate);
+        };
         tray.menu.connect(
             'open-state-changed',
             (menu, isOpen) => {
@@ -4072,25 +4262,45 @@ export default class SystemMonitorExtension extends Extension {
             }
         );
 
-        let item;
-        item = new PopupMenu.PopupMenuItem(_('System Monitoring'));
+        Main.panel.menuManager.addMenu(tray.menu);
+    }
+
+    _buildMenu() {
+        const tray = this.__sm.tray;
+
+        // Build Menu Info Box Table
+        let menu_info = new PopupMenu.PopupBaseMenuItem({ reactive: false });
+        let menu_info_box = new St.BoxLayout();
+        menu_info.actor.add_child(menu_info_box);
+        tray.menu.addMenuItem(menu_info, 0);
+
+        build_menu_info(this);
+
+        tray.menu.addMenuItem(new PopupMenu.PopupSeparatorMenuItem());
+
+        let pie_item = this.__sm.pie;
+        pie_item.create_menu_item();
+        tray.menu.addMenuItem(pie_item.menu_item);
+
+        let bar_item = this.__sm.bar;
+        bar_item.create_menu_item();
+        tray.menu.addMenuItem(bar_item.menu_item);
+
+        change_usage(this);
+
+        tray.menu.addMenuItem(new PopupMenu.PopupSeparatorMenuItem());
+
+        let item = new PopupMenu.PopupMenuItem(_('System Monitoring'));
         item.label.x_expand = true;
         item.label.x_align = Clutter.ActorAlign.CENTER;
         item.connect('activate', () => {
             this.openSystemMonitor();
         });
         tray.menu.addMenuItem(item);
-
-        // item = new PopupMenu.PopupMenuItem(_('Preferences...'));
-        // item.connect('activate', () => {
-        //     this.openPreferences();
-        // });
-        // tray.menu.addMenuItem(item);
-
-        Main.panel.menuManager.addMenu(tray.menu);
     }
 
     disable() {
+        this._disposed = true;
         // the occupied flag outlives this object (module-level state), so a
         // throw anywhere below must still give the clock its place back
         try {
@@ -4104,6 +4314,18 @@ export default class SystemMonitorExtension extends Extension {
                 GLib.Source.remove(this._restartSourceId);
                 this._restartSourceId = 0;
             }
+            if (this._powerSaveCancellable) {
+                this._powerSaveCancellable.cancel();
+                this._powerSaveCancellable = null;
+            }
+            if (this._powerSaveSignalId && this._monitorManager) {
+                try {
+                    this._monitorManager.disconnect(this._powerSaveSignalId);
+                } catch (_) {}
+            }
+            this._powerSaveSignalId = 0;
+            this._monitorManager = null;
+            this._monitorsOff = false;
 
             if (this._Schema && this._schemaSignalIds) {
                 for (const id of this._schemaSignalIds) {
@@ -4123,10 +4345,11 @@ export default class SystemMonitorExtension extends Extension {
                 this._Style = null;
             }
 
+            const attached = Boolean(this.__sm?.tray?.get_parent());
             if (this.__sm) {
                 for (let eltName in this.__sm.elts) {
                     try {
-                        this.__sm.elts[eltName]?.destroy?.();
+                        this.__sm.elts[eltName]?.destroy?.(attached);
                     } catch (_) {}
                 }
                 if (this.__sm.pie) {
@@ -4138,6 +4361,10 @@ export default class SystemMonitorExtension extends Extension {
                     try {
                         this.__sm.bar?.destroy?.();
                     } catch (_) {}
+                }
+                if (!attached) {
+                    try { this.__sm.icon?.actor?.destroy?.(); } catch (_) {}
+                    try { this.__sm.tray?.destroy?.(); } catch (_) {}
                 }
             }
             // after the elements: their last reads may still be in flight

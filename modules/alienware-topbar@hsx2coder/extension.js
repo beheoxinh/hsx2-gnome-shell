@@ -22,6 +22,7 @@ import {Extension} from 'resource:///org/gnome/shell/extensions/extension.js';
 
 import {DateMenuVisibility} from '../../lib/dateMenuVisibility.js';
 import {isHeadlessSession} from '../../lib/headless.js';
+import {isLoginBuilding, isSuiteBuilding} from '../../lib/shieldFx.js';
 import {Turns} from '../../lib/turns.js';
 import {PanelHost} from './subsystems/panel/host.js';
 import {PanelExtension} from './subsystems/panel/extension.js';
@@ -54,8 +55,11 @@ export default class TopbarExtension extends Extension {
     #capsNumTouchpad = null;
     #hostUnwatch = null;
     #settingsIds = [];
+    #enableTurns = null;
+    #enabled = false;
 
     enable() {
+        this.#enabled = true;
         const shellVersion = Number.parseInt(Config.PACKAGE_VERSION.split('.')[0]);
         PanelHost.enable(shellVersion);
 
@@ -79,12 +83,28 @@ export default class TopbarExtension extends Extension {
         this.#settingsIds.push(settings.connect('changed::enable-system-monitor', () => this.#rebuildWidgets()));
         this.#settingsIds.push(settings.connect('changed::enable-indicators', () => this.#rebuildWidgets()));
 
+        if (isSuiteBuilding()) {
+            const turns = (this.#enableTurns = new Turns());
+            return (async () => {
+                if (!(await turns.nextFrame()) || !this.#enabled)
+                    return;
+                if (this.#enableTurns === turns)
+                    this.#enableTurns = null;
+                this.#rebuildWidgets();
+                if (this.#systemMonitorReady)
+                    await this.#systemMonitorReady;
+            })();
+        }
+
         this.#rebuildWidgets();
         // the suite's unlock build waits for the deferred System Monitor too
         return this.#systemMonitorReady ?? undefined;
     }
 
     disable() {
+        this.#enabled = false;
+        this.#enableTurns?.cancel();
+        this.#enableTurns = null;
         // Extension.getSettings() hands back a fresh Gio.Settings each call, so
         // disconnecting through it targets an object that never owned the ids.
         for (const id of this.#settingsIds) {
@@ -192,14 +212,14 @@ export default class TopbarExtension extends Extension {
         }
 
         if (settings.get_boolean('enable-system-monitor')) {
-            const build = () => {
+            const build = async turns => {
                 try {
                     this.#systemMonitor = new SystemMonitorExtension({
                         ...baseMeta,
                         ...this.metadata,
                         'settings-schema': SUB_SCHEMAS.systemMonitor,
                     });
-                    this.#systemMonitor.enable();
+                    await this.#systemMonitor.enableAsync(turns);
                 } catch (e) {
                     logError(e, '[alienware-topbar] systemMonitor enable failed');
                 }
@@ -263,22 +283,30 @@ export default class TopbarExtension extends Extension {
         // modules' staged steps
         const turns = new Turns();
 
+        let cancel = null;
         const run = async () => {
             await scanned; // never rejects
             if (cancelled)
                 return;
-            turns.run(() => {
-                this.#systemMonitorWait = null;
-                build();
-                if (!this.#systemMonitor)   // construction failed: hand the clock back
-                    DateMenuVisibility.setOccupied(false);
-                const tray = this.#systemMonitor?.__sm?.tray;
-                // on unlock the lock dialog still covers the bar
-                if (tray && atLogin) {
-                    tray.opacity = 0;
-                    tray.ease({opacity: 255, duration: 250, mode: Clutter.AnimationMode.EASE_OUT_QUAD});
+            turns.run(async () => {
+                try {
+                    await build(turns);
+                } finally {
+                    if (this.#systemMonitorWait === cancel)
+                        this.#systemMonitorWait = null;
+                    if (!cancelled) {
+                        if (!this.#systemMonitor)   // construction failed: hand the clock back
+                            DateMenuVisibility.setOccupied(false);
+                        const tray = this.#systemMonitor?.__sm?.tray;
+                        // on unlock the lock dialog still covers the bar; on cold login
+                        // the whole panelBox fades in once settled
+                        if (tray && atLogin && !isLoginBuilding()) {
+                            tray.opacity = 0;
+                            tray.ease({opacity: 255, duration: 250, mode: Clutter.AnimationMode.EASE_OUT_QUAD});
+                        }
+                    }
+                    resolve();
                 }
-                resolve();
             });
         };
 
@@ -291,7 +319,7 @@ export default class TopbarExtension extends Extension {
         } else {
             run();
         }
-        return () => {
+        cancel = () => {
             cancelled = true;
             scan.cancel();
             turns.cancel();
@@ -300,5 +328,6 @@ export default class TopbarExtension extends Extension {
             startupId = 0;
             resolve(); // never leave the unlock build waiting on a cancelled build
         };
+        return cancel;
     }
 }

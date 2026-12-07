@@ -364,9 +364,13 @@ export const getTransformedAllocation = function (actor) {
 }
 
 export const setClip = function (actor, x, y, width, height, offsetX, offsetY) {
+  if (!actor || !Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0)
+    return
   actor.set_clip(offsetX || 0, offsetY || 0, width, height)
-  actor.set_position(x, y)
-  actor.set_size(width, height)
+  if (actor.x !== x || actor.y !== y)
+    actor.set_position(x, y)
+  if (actor.width !== width || actor.height !== height)
+    actor.set_size(width, height)
 }
 
 export const addKeybinding = function (key, settings, handler, modes) {

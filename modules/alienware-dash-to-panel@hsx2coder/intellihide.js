@@ -134,6 +134,8 @@ export const Intellihide = class {
           () => this._hidePanel(true),
         ])
       else this._queueUpdatePanelPosition()
+    } else if (!Main.layoutManager._startingUp) {
+      this._queueUpdatePanelPosition()
     } else
       // -1 means that the option to persist hold isn't activated, so normal start
       this._timeoutsHandler.add([
@@ -154,7 +156,7 @@ export const Intellihide = class {
     this._setTrackPanel(false)
     this._removeRevealMechanism()
 
-    this._revealPanel(!reset)
+    if (!Main.sessionMode?.isLocked) this._revealPanel(!reset)
 
     this._signalsHandler.destroy()
     this._timeoutsHandler.destroy()

@@ -43,22 +43,37 @@ export class PanelExtension {
     }
 
     applyAll() {
-        for (const [key, apply] of this.#table()) {
-            try {
-                apply(this.#settings, false);
-            } catch (e) {
-                logError(e, `[alienware-topbar] apply ${key} failed`);
+        PanelHost.api?.beginBatch?.();
+        try {
+            for (const [key, apply] of this.#table()) {
+                // panel-visible already calls #applyPanelVisibility() for both keys
+                if (key === 'panel-in-overview')
+                    continue;
+                try {
+                    apply(this.#settings, false);
+                } catch (e) {
+                    logError(e, `[alienware-topbar] apply ${key} failed`);
+                }
             }
+        } finally {
+            PanelHost.api?.endBatch?.();
         }
     }
 
     revertAll() {
-        for (const [, , revert] of this.#table()) {
-            try {
-                revert(this.#settings, true);
-            } catch (e) {
-                logError(e, `[alienware-topbar] revert failed`);
+        PanelHost.api?.beginBatch?.();
+        try {
+            for (const [key, , revert] of this.#table()) {
+                if (key === 'panel-in-overview')
+                    continue;
+                try {
+                    revert(this.#settings, true);
+                } catch (e) {
+                    logError(e, `[alienware-topbar] revert failed`);
+                }
             }
+        } finally {
+            PanelHost.api?.endBatch?.();
         }
     }
 

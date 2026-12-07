@@ -120,7 +120,13 @@ export class API
      */
     open()
     {
-        this.UIStyleClassAdd(this.#getAPIClassname('shell-version'));
+        const classname = this.#getAPIClassname('shell-version');
+        const ug = this._main.layoutManager.uiGroup;
+        const refs = (ug._jpClassRefs ??= new Map());
+        const count = refs.get(classname) ?? 0;
+        refs.set(classname, count + 1);
+        if (count === 0)
+            this.UIStyleClassAdd(classname);
     }
 
     /**
@@ -135,7 +141,20 @@ export class API
      */
     close()
     {
-        this.UIStyleClassRemove(this.#getAPIClassname('shell-version'));
+        const classname = this.#getAPIClassname('shell-version');
+        const ug = this._main.layoutManager.uiGroup;
+        const refs = ug._jpClassRefs;
+        if (refs && refs.has(classname)) {
+            const next = Math.max(0, refs.get(classname) - 1);
+            if (next === 0) {
+                refs.delete(classname);
+                this.UIStyleClassRemove(classname);
+            } else {
+                refs.set(classname, next);
+            }
+        } else {
+            this.UIStyleClassRemove(classname);
+        }
         this.windowMaximizedOnCreateDisable();
         this.windowDemandsAttentionFocusDisable();
         this.#computeWorkspacesBoxForStateSetDefault();
@@ -1212,6 +1231,8 @@ export class API
             this.#originals['osdWindowYAlign'] === undefined
         ) {
             let osdWindows = this._main.osdWindowManager._osdWindows;
+            if (!osdWindows?.length)
+                return;
             this.#originals['osdWindowXAlign'] = osdWindows[0].x_align;
             this.#originals['osdWindowYAlign'] = osdWindows[0].y_align;
         }

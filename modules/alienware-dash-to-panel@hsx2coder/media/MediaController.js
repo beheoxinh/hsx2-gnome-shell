@@ -253,8 +253,10 @@ export default class MediaController {
         this._injectionManager.clear();
         this._injectionManager = null;
       }
-      if (mediaSection) mediaSection._onProxyReady?.();
-      if (qsMedia) qsMedia._onProxyReady?.();
+      if (!Main.sessionMode?.isLocked) {
+        if (mediaSection) mediaSection._onProxyReady?.();
+        if (qsMedia) qsMedia._onProxyReady?.();
+      }
       return;
     }
 

@@ -52,6 +52,8 @@ export const MODULES = [
     },
 ];
 
+const _metaCache = new Map();
+
 export function buildSubMetadata(suiteExtension, moduleDef) {
     const moduleDir = suiteExtension.dir
         .get_child('modules')
@@ -60,11 +62,14 @@ export function buildSubMetadata(suiteExtension, moduleDef) {
 
     // A missing or broken metadata.json must name the module, not surface as
     // a bare "Unexpected end of JSON input" from JSON.parse.
-    let original;
-    try {
-        original = JSON.parse(_readText(moduleDir.get_child('metadata.json')));
-    } catch (e) {
-        throw new Error(`${moduleDef.uuid}: metadata.json is missing or invalid (${e.message})`);
+    let original = _metaCache.get(modulePath);
+    if (!original) {
+        try {
+            original = JSON.parse(_readText(moduleDir.get_child('metadata.json')));
+            _metaCache.set(modulePath, original);
+        } catch (e) {
+            throw new Error(`${moduleDef.uuid}: metadata.json is missing or invalid (${e.message})`);
+        }
     }
 
     return {

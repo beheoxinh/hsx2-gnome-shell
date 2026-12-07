@@ -115,7 +115,7 @@ export const Tonearm = GObject.registerClass(
       const startAngle = this._angle;
       const angleDiff = targetAngle - startAngle;
 
-      if (Math.abs(angleDiff) < 0.1) {
+      if (!this.is_mapped() || Math.abs(angleDiff) < 0.1) {
         this._angle = targetAngle;
         this.queue_repaint();
         return;

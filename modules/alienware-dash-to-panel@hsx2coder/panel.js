@@ -160,10 +160,19 @@ export const Panel = GObject.registerClass(
           Main.panel._onMenuSet.call(this, indicator)
         }
 
+        const panelPositions = PanelSettings.getPanelElementPositions(
+          SETTINGS,
+          this.monitor.index,
+        )
+        const isElemVisible = (el) =>
+          panelPositions.some((p) => p.element === el && p.visible)
+
         // Weather + Bluetooth in own containers — DTP positions via WEATHER + LEFT_BOX
         this._weatherBox = new St.BoxLayout({ name: 'weatherBox' })
-        this._weatherStatus = new WeatherStatus()
-        this._weatherBox.add_child(this._weatherStatus)
+        if (isElemVisible(Pos.WEATHER)) {
+          this._weatherStatus = new WeatherStatus()
+          this._weatherBox.add_child(this._weatherStatus)
+        }
         this.panel.add_child(this._weatherBox)
 
         // DTP boxes — kept for compatibility
@@ -177,24 +186,31 @@ export const Panel = GObject.registerClass(
           name: 'panelCenter',
         })
 
-        this._btStatus = new BluetoothStatus()
-        this._leftBox.add_child(this._btStatus)
-
+        if (isElemVisible(Pos.LEFT_BOX)) {
+          this._btStatus = new BluetoothStatus()
+          this._leftBox.add_child(this._btStatus)
+        }
 
         this.menuManager = this.panel.menuManager =
           new PopupMenu.PopupMenuManager(this.panel)
 
-        this._setPanelMenu(
-          systemMenuInfo.name,
-          systemMenuInfo.constructor,
-          this.panel,
-        )
-        this._setPanelMenu('dateMenu', DateMenu.DateMenuButton, this.panel)
-        this._setPanelMenu(
-          'activities',
-          Main.panel.statusArea.activities.constructor,
-          this.panel,
-        )
+        if (isElemVisible(Pos.SYSTEM_MENU)) {
+          this._setPanelMenu(
+            systemMenuInfo.name,
+            systemMenuInfo.constructor,
+            this.panel,
+          )
+        }
+        if (isElemVisible(Pos.DATE_MENU)) {
+          this._setPanelMenu('dateMenu', DateMenu.DateMenuButton, this.panel)
+        }
+        if (isElemVisible(Pos.ACTIVITIES_BTN)) {
+          this._setPanelMenu(
+            'activities',
+            Main.panel.statusArea.activities.constructor,
+            this.panel,
+          )
+        }
 
         this.panel.add_child(this._leftBox)
         this.panel.add_child(this._centerBox)
@@ -389,6 +405,21 @@ export const Panel = GObject.registerClass(
           },
         ],
         [
+          this._centerBox,
+          'child-added',
+          () => this._onBoxActorAdded(this._centerBox),
+        ],
+        [
+          this._rightBox,
+          'child-added',
+          () => this._onBoxActorAdded(this._rightBox),
+        ],
+        [this.panel, 'scroll-event', this._onPanelMouseScroll.bind(this)],
+        [Main.layoutManager, 'startup-complete', () => this._resetGeometry(false)],
+      )
+
+      if (this.statusArea.activities) {
+        this._signalsHandler.add([
           this.statusArea.activities,
           'captured-event',
           (actor, e) => {
@@ -400,20 +431,8 @@ export const Panel = GObject.registerClass(
               this.panelManager.setFocusedMonitor(this.monitor)
             }
           },
-        ],
-        [
-          this._centerBox,
-          'child-added',
-          () => this._onBoxActorAdded(this._centerBox),
-        ],
-        [
-          this._rightBox,
-          'child-added',
-          () => this._onBoxActorAdded(this._rightBox),
-        ],
-        [this.panel, 'scroll-event', this._onPanelMouseScroll.bind(this)],
-        [Main.layoutManager, 'startup-complete', () => this._resetGeometry()],
-      )
+        ])
+      }
 
       this._bindSettingsChanges()
 
@@ -446,12 +465,14 @@ export const Panel = GObject.registerClass(
       // This saves significant CPU when repainting the screen.
       this.set_offscreen_redirect(Clutter.OffscreenRedirect.ALWAYS)
 
+      this._lastResetGeomSig = this._computeGeomSignature()
+
       // a staged build (PanelManager.enableStaged) gives each panel's reset a
       // main loop turn of its own instead
       if (!Main.layoutManager._startingUp && !this.panelManager._stagedResets)
         this._waitResetGeomId = GLib.idle_add(GLib.PRIORITY_LOW, () => {
           this._waitResetGeomId = 0
-          this._resetGeometry()
+          this._resetGeometry(false)
 
           return GLib.SOURCE_REMOVE
         })
@@ -625,8 +646,71 @@ export const Panel = GObject.registerClass(
 
       this._updateGroupedElements(panelPositions)
 
-      this.panel.hide()
-      this.panel.show()
+      if (this.panel.mapped && !this.panelManager?._stagedResets) {
+        this.panel.hide()
+        this.panel.show()
+      }
+    }
+
+    _ensureStandaloneElement(element) {
+      if (!this.isStandalone) return
+      const systemMenuInfo = Utils.getSystemMenuInfo()
+      if (element === Pos.WEATHER && !this._weatherStatus) {
+        this._weatherStatus = new WeatherStatus()
+        this._weatherBox?.add_child(this._weatherStatus)
+      } else if (element === Pos.LEFT_BOX && !this._btStatus) {
+        this._btStatus = new BluetoothStatus()
+        this._leftBox?.add_child(this._btStatus)
+      } else if (element === Pos.SYSTEM_MENU && !this.statusArea[systemMenuInfo.name]) {
+        this._setPanelMenu(systemMenuInfo.name, systemMenuInfo.constructor, this.panel)
+        const sm = this.statusArea[systemMenuInfo.name]
+        if (sm) {
+          if (this.allocationMap?.[Pos.SYSTEM_MENU])
+            this.allocationMap[Pos.SYSTEM_MENU].actor = sm.container
+          if (sm._volumeOutput)
+            Utils.getIndicators(sm._volumeOutput)._dtpIgnoreScroll = 1
+          if (this.statusArea.quickSettings?.menu) {
+            this.statusArea.quickSettings.menu._arrowSide = this.geom.position
+            this.statusArea.quickSettings.menu._arrowAlignment = 0.5
+          }
+          this.panelManager?._adjustPanelMenuButton(sm, this.monitor, this.geom.position)
+        }
+      } else if (element === Pos.DATE_MENU && !this.statusArea.dateMenu) {
+        this._setPanelMenu('dateMenu', DateMenu.DateMenuButton, this.panel)
+        const dm = this.statusArea.dateMenu
+        if (dm) {
+          if (this.allocationMap?.[Pos.DATE_MENU])
+            this.allocationMap[Pos.DATE_MENU].actor = dm.container
+          if (!DateMenu.IndicatorPad) {
+            const indicatorPad = dm.get_first_child()?.get_first_child?.()
+            if (indicatorPad && !this._dateMenuIndicatorPadContraints) {
+              this._dateMenuIndicatorPadContraints = indicatorPad.get_constraints()
+              indicatorPad.clear_constraints()
+            }
+          }
+          this.panelManager?._adjustPanelMenuButton(dm, this.monitor, this.geom.position)
+        }
+      } else if (element === Pos.ACTIVITIES_BTN && !this.statusArea.activities && Main.panel.statusArea.activities) {
+        this._setPanelMenu('activities', Main.panel.statusArea.activities.constructor, this.panel)
+        const act = this.statusArea.activities
+        if (act) {
+          if (this.allocationMap?.[Pos.ACTIVITIES_BTN])
+            this.allocationMap[Pos.ACTIVITIES_BTN].actor = act.container
+          this._signalsHandler.add([
+            act,
+            'captured-event',
+            (_actor, e) => {
+              if (
+                e.type() == Clutter.EventType.BUTTON_PRESS ||
+                e.type() == Clutter.EventType.TOUCH_BEGIN
+              ) {
+                this.panelManager.setFocusedMonitor(this.monitor)
+              }
+            },
+          ])
+          this.panelManager?._adjustPanelMenuButton(act, this.monitor, this.geom.position)
+        }
+      }
     }
 
     _updateGroupedElements(panelPositions) {
@@ -637,6 +721,8 @@ export const Panel = GObject.registerClass(
       this._elementGroups = []
 
       panelPositions.forEach((pos) => {
+        if (this.isStandalone && pos.visible)
+          this._ensureStandaloneElement(pos.element)
         let allocationMap = this.allocationMap[pos.element]
         if (!allocationMap || !allocationMap.actor) return
 
@@ -804,15 +890,26 @@ export const Panel = GObject.registerClass(
       this.panelBox[isShown ? 'show' : 'hide']()
     }
 
-    _resetGeometry() {
+    _computeGeomSignature(geom = this.geom) {
+      const m = this.monitor
+      return `${m?.index}:${m?.width}x${m?.height}@${m?.geometry_scale}:${Utils.getScaleFactor()}|` +
+        `${geom?.position}:${geom?.x},${geom?.y}:${geom?.w}x${geom?.h}:` +
+        `${geom?.outerSize}:${geom?.innerSize}:${geom?.iconSize}:${geom?.dynamic}:${geom?.dockMode}`
+    }
+
+    _resetGeometry(forceIconReset = true) {
       this._setPanelBoxStyle()
       this.geom = this.getGeometry()
+      const nextSig = this._computeGeomSignature(this.geom)
+      const iconsNeedReset = forceIconReset || this._lastResetGeomSig !== nextSig
+      this._lastResetGeomSig = nextSig
       this._maybeSetDockCss()
       this._setPanelPosition()
-      this.taskbar.resetAppIcons(true)
+      if (iconsNeedReset)
+        this.taskbar.resetAppIcons(true)
       this.dynamicTransparency.updateExternalStyle()
 
-      if (this.intellihide?.enabled) this.intellihide.reset()
+      if (this.intellihide?.enabled && iconsNeedReset) this.intellihide.reset()
 
       if (this.geom.vertical) {
         this.showAppsIconWrapper.realShowAppsIcon.toggleButton.set_width(
@@ -968,10 +1065,12 @@ export const Panel = GObject.registerClass(
       setMap(Pos.LEFT_BOX, this._leftBox)
       setMap(Pos.TASKBAR, this.taskbar.actor)
       setMap(Pos.CENTER_BOX, this._centerBox)
-      setMap(Pos.DATE_MENU, this.statusArea.dateMenu.container)
+      setMap(Pos.DATE_MENU, this.statusArea.dateMenu ? this.statusArea.dateMenu.container : 0)
       setMap(
         Pos.SYSTEM_MENU,
-        this.statusArea[Utils.getSystemMenuInfo().name].container,
+        this.statusArea[Utils.getSystemMenuInfo().name]
+          ? this.statusArea[Utils.getSystemMenuInfo().name].container
+          : 0,
       )
       setMap(Pos.RIGHT_BOX, this._rightBox)
       setMap(Pos.DESKTOP_BTN, this._showDesktopButton)
@@ -1250,6 +1349,8 @@ export const Panel = GObject.registerClass(
     _setPanelPosition() {
       this.set_size(this.geom.w, this.geom.h)
       this.clipContainer.set_position(this.geom.x, this.geom.y)
+      if (this.clipContainer.width <= 0 || this.clipContainer.height <= 0)
+        this.clipContainer.set_size(this.geom.w, this.geom.h)
 
       this._setVertical(this.panel, this.geom.vertical)
 
@@ -1284,8 +1385,8 @@ export const Panel = GObject.registerClass(
             this.clipContainer,
             this.clipContainer.x,
             this.clipContainer.y,
-            this.panelBox.width,
-            this.panelBox.height,
+            this.panelBox.width > 0 ? this.panelBox.width : this.geom.w,
+            this.panelBox.height > 0 ? this.panelBox.height : this.geom.h,
             0,
             this.geom.topOffset,
           ),

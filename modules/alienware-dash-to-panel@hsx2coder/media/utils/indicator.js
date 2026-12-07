@@ -1,3 +1,4 @@
+import Clutter from "gi://Clutter";
 import GObject from "gi://GObject";
 import GLib from "gi://GLib";
 import * as Main from "resource:///org/gnome/shell/ui/main.js";
@@ -132,20 +133,31 @@ export const MediaIndicator = GObject.registerClass(
 
       this.hide();
 
-      this._applyHideSourceId = GLib.idle_add(
-        GLib.PRIORITY_DEFAULT_IDLE,
-        () => {
-          this._applyHideSourceId = null;
-          this._applyHideDefaultPlayer();
-          return GLib.SOURCE_REMOVE;
-        },
-      );
-
-      this._initSourceId = GLib.timeout_add(GLib.PRIORITY_DEFAULT, 200, () => {
+      this._initSourceId = GLib.idle_add(GLib.PRIORITY_LOW, () => {
         this._initSourceId = null;
         this._state.safeExecute(() => this._initManager());
         return GLib.SOURCE_REMOVE;
       });
+    }
+
+    show() {
+      const wasVisible = this.visible;
+      super.show();
+      if (!wasVisible && this._state?._managerInitialized) {
+        this.remove_transition("opacity");
+        this.opacity = 0;
+        this.ease({
+          opacity: 255,
+          duration: 220,
+          mode: Clutter.AnimationMode.EASE_OUT_QUAD,
+        });
+      }
+    }
+
+    hide() {
+      this.remove_transition("opacity");
+      this.opacity = 255;
+      super.hide();
     }
 
     _applyHideDefaultPlayer() {
@@ -382,11 +394,6 @@ export const MediaIndicator = GObject.registerClass(
       this._state._sessionChanging = true;
       this._state._safetyLock = true;
       this._state._preventLogout = true;
-
-      if (this._applyHideSourceId) {
-        GLib.Source.remove(this._applyHideSourceId);
-        this._applyHideSourceId = null;
-      }
 
       if (this._initSourceId) {
         GLib.Source.remove(this._initSourceId);

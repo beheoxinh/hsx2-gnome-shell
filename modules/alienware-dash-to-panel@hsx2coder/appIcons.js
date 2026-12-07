@@ -216,7 +216,7 @@ export const TaskbarAppIcon = GObject.registerClass(
         this._stateChangedId = 0
       }
 
-      this._onAnimateAppiconHoverChanged()
+      this._onAnimateAppiconHoverChanged(true)
       this._onAppIconHoverHighlightChanged()
       this._setAppIconPadding()
       this._setAppIconStyle()
@@ -318,7 +318,7 @@ export const TaskbarAppIcon = GObject.registerClass(
           SETTINGS,
           'changed::animate-appicon-hover',
           () => {
-            this._onAnimateAppiconHoverChanged()
+            this._onAnimateAppiconHoverChanged(false)
             this._onAppIconHoverHighlightChanged()
           },
         ],
@@ -517,7 +517,35 @@ export const TaskbarAppIcon = GObject.registerClass(
       })
     }
 
-    _onAnimateAppiconHoverChanged() {
+    _createIcon(iconSize) {
+      return this.app.create_icon_texture(
+        SETTINGS.get_boolean('animate-appicon-hover') ? 2 * iconSize : iconSize,
+      )
+    }
+
+    _syncScaledIconChildSize() {
+      const child = this.icon?._iconBin?.child
+      if (!child) return
+      if (child._dtpMappedSizeId) {
+        child.disconnect(child._dtpMappedSizeId)
+        child._dtpMappedSizeId = 0
+      }
+      if (child.mapped) {
+        const size = this.icon.iconSize * Utils.getScaleFactor()
+        child.set_size(size, size)
+      } else {
+        child._dtpMappedSizeId = child.connect('notify::mapped', () => {
+          if (!child.mapped || !this.icon) return
+          const id = child._dtpMappedSizeId
+          child._dtpMappedSizeId = 0
+          if (id) child.disconnect(id)
+          const size = this.icon.iconSize * Utils.getScaleFactor()
+          child.set_size(size, size)
+        })
+      }
+    }
+
+    _onAnimateAppiconHoverChanged(initial = false) {
       if (SETTINGS.get_boolean('animate-appicon-hover')) {
         this._container.add_style_class_name('animate-appicon-hover')
 
@@ -525,34 +553,30 @@ export const TaskbarAppIcon = GObject.registerClass(
         // It increases the "resolution" of the icon without changing the icon size.
         this.icon.createIcon = (iconSize) =>
           this.app.create_icon_texture(2 * iconSize)
+        if (this._iconIconBinActorAddedId) {
+          this.icon._iconBin.disconnect(this._iconIconBinActorAddedId)
+          this._iconIconBinActorAddedId = 0
+        }
         this._iconIconBinActorAddedId = this.icon._iconBin.connect(
           'child-added',
-          () => {
-            let size = this.icon.iconSize * Utils.getScaleFactor()
-
-            if (this.icon._iconBin.child.mapped) {
-              this.icon._iconBin.child.set_size(size, size)
-            } else {
-              let iconMappedId = this.icon._iconBin.child.connect(
-                'notify::mapped',
-                () => {
-                  this.icon._iconBin.child.set_size(size, size)
-                  this.icon._iconBin.child.disconnect(iconMappedId)
-                },
-              )
-            }
-          },
+          () => this._syncScaledIconChildSize(),
         )
-        if (this.icon._iconBin.child)
-          this.icon._createIconTexture(this.icon.iconSize)
+        if (this.icon._iconBin.child) {
+          if (initial)
+            this._syncScaledIconChildSize()
+          else
+            this.icon._createIconTexture(this.icon.iconSize)
+        }
       } else {
         this._container.remove_style_class_name('animate-appicon-hover')
 
         if (this._iconIconBinActorAddedId) {
           this.icon._iconBin.disconnect(this._iconIconBinActorAddedId)
           this._iconIconBinActorAddedId = 0
-          this.icon.createIcon = this._createIcon.bind(this)
         }
+        this.icon.createIcon = this._createIcon.bind(this)
+        if (!initial && this.icon._iconBin.child)
+          this.icon._createIconTexture(this.icon.iconSize)
       }
     }
 
@@ -1011,14 +1035,8 @@ export const TaskbarAppIcon = GObject.registerClass(
 
         isFocused = this._checkIfFocusedApp() && this._checkIfMonitorHasFocus()
 
-        this._timeoutsHandler.add([
-          T6,
-          0,
-          () => {
-            if (isFocused) this.add_style_class_name('focused')
-            else this.remove_style_class_name('focused')
-          },
-        ])
+        if (isFocused) this.add_style_class_name('focused')
+        else this.remove_style_class_name('focused')
 
         if (this._focusedIsWide) {
           newFocusedDotsSize =
@@ -1043,11 +1061,13 @@ export const TaskbarAppIcon = GObject.registerClass(
         // AND (going from a wide style to a narrow style indicator or vice-versa
         // OR going from an open app to a closed app or vice versa)
         let animate =
+          !!this._dotsInitialized &&
           SETTINGS.get_boolean('animate-app-switch') &&
           (this._focusedIsWide != this._unfocusedIsWide ||
             this._focusedDots[sizeProp] != newUnfocusedDotsSize ||
             this._unfocusedDots[sizeProp] != newFocusedDotsSize)
-        let duration = animate ? Taskbar.DASH_ANIMATION_TIME : 0.001
+        this._dotsInitialized = true
+        let duration = animate ? Taskbar.DASH_ANIMATION_TIME : 0
 
         this._animateDotDisplay(
           this._focusedDots,
@@ -1086,6 +1106,12 @@ export const TaskbarAppIcon = GObject.registerClass(
         return
 
       Utils.stopAnimations(dots)
+
+      if (duration <= 0) {
+        dots[sizeProp] = newSize
+        if (newOtherOpacity > 0) otherDots.opacity = newOtherOpacity
+        return
+      }
 
       let tweenOpts = {
         time: duration,

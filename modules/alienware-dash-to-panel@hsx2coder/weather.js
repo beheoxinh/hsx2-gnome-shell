@@ -8,6 +8,7 @@ import St from 'gi://St'
 
 import * as PopupMenu from 'resource:///org/gnome/shell/ui/popupMenu.js'
 import * as Main from 'resource:///org/gnome/shell/ui/main.js'
+import { isSuiteBuilding } from '../../lib/shieldFx.js'
 
 const TAG = '[WX]'
 const WX_POLL_SEC = 1800
@@ -81,6 +82,7 @@ export const WeatherStatus = GObject.registerClass(
       // true while _lat/_lon are the hard-coded fallback, so the next poll re-resolves
       this._coordsFallback = false
       this._timerId = 0
+      this._initQueryTimeoutId = 0
       this._geoPending = false
       this._wxPending = false
       this._updatedAt = null
@@ -115,8 +117,17 @@ export const WeatherStatus = GObject.registerClass(
         this._feelsLabel.translation_y = 4
         box.add_child(this._feelsLabel)
 
-        this._execQuery()
+        this._initQueryTimeoutId = GLib.timeout_add(
+          GLib.PRIORITY_LOW,
+          isSuiteBuilding() ? 1500 : 150,
+          () => {
+            this._initQueryTimeoutId = 0
+            if (this._cancellable) this._execQuery()
+            return GLib.SOURCE_REMOVE
+          },
+        )
 
+        this._menuBuilt = false
         this._deferredMenuIdleId = GLib.idle_add(GLib.PRIORITY_DEFAULT_IDLE, () => {
           this._deferredMenuIdleId = null
           if (!this._cancellable) return GLib.SOURCE_REMOVE
@@ -124,10 +135,21 @@ export const WeatherStatus = GObject.registerClass(
           try { Main.uiGroup.add_child(this.menu.actor); this.menu.actor.hide() } catch (e) {console.warn('[dash-to-panel] _init: ' + ((e && e.message) ? e.message : e)) }
           this._localMgr = new PopupMenu.PopupMenuManager(this)
           this._localMgr.addMenu(this.menu)
-          this._buildMenu()
+          const origOpen = this.menu.open.bind(this.menu)
+          this.menu.open = (animate) => {
+            if (!this._menuBuilt) {
+              this._menuBuilt = true
+              try { this._buildMenu() } catch (e) {
+                logError(e, `${TAG} menu build failed`)
+              }
+            }
+            return origOpen(animate)
+          }
           this.menu.connect('open-state-changed', (_m, isOpen) => {
             if (isOpen) {
-              try { this._rebuildMenuItems() } catch (e) {
+              try {
+                this._rebuildMenuItems()
+              } catch (e) {
                 logError(e, `${TAG} menu rebuild failed`)
               }
             }
@@ -139,7 +161,15 @@ export const WeatherStatus = GObject.registerClass(
           GLib.PRIORITY_DEFAULT, WX_POLL_SEC, () => {
             if ((Main.layoutManager.monitors?.length ?? 0) === 0 || Main.sessionMode?.isLocked)
               return GLib.SOURCE_CONTINUE
-            this._execQuery()
+            this._initQueryTimeoutId = GLib.timeout_add(
+          GLib.PRIORITY_LOW,
+          isSuiteBuilding() ? 1500 : 150,
+          () => {
+            this._initQueryTimeoutId = 0
+            if (this._cancellable) this._execQuery()
+            return GLib.SOURCE_REMOVE
+          },
+        )
             return GLib.SOURCE_CONTINUE
           },
         )
@@ -569,6 +599,7 @@ export const WeatherStatus = GObject.registerClass(
         try { GLib.Source.remove(this._deferredMenuIdleId); } catch (_) {}
         this._deferredMenuIdleId = null;
       }
+      if (this._initQueryTimeoutId) { try { GLib.source_remove(this._initQueryTimeoutId); this._initQueryTimeoutId = 0 } catch (e) {} }
       if (this._timerId) { try { GLib.source_remove(this._timerId); this._timerId = 0 } catch (e) {} }
       if (this.menu) { try { this.menu.destroy(); this.menu = null } catch (e) {} }
       super.destroy()

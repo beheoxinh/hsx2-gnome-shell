@@ -39,8 +39,6 @@ export class ScreenshotBox
         this.#handleOpacities = new Map();
         this.#injectionManager = new InjectionManager();
 
-        this.#ensureDimensionLabel();
-
         this.#settings?.disconnectObject(this);
         this.#refreshRemovePreselectedBox();
         this.#refreshScreenshotOnRelease();
@@ -137,8 +135,10 @@ export class ScreenshotBox
 
     #patchWhenReady()
     {
-        const maxAttempts = 20;
+        const maxAttempts = 3;
         const attempt = () => {
+            if (this.#areaSelector)
+                return true;
             this.#attemptCount++;
 
             const areaSelector = this.#getAreaSelector();
@@ -155,7 +155,18 @@ export class ScreenshotBox
         if (attempt())
             return;
 
-        this.#retryId = GLib.timeout_add(GLib.PRIORITY_DEFAULT, 500, () => {
+        // Hook notify::visible instead of polling 20x500ms if screenshotUI exists
+        const ui = Main?.screenshotUI;
+        if (ui) {
+            ui.connectObject('notify::visible', () => {
+                if (ui.visible && !this.#areaSelector && attempt() && this.#retryId) {
+                    GLib.source_remove(this.#retryId);
+                    this.#retryId = 0;
+                }
+            }, this);
+        }
+
+        this.#retryId = GLib.timeout_add(GLib.PRIORITY_DEFAULT, 1000, () => {
             if (attempt()) {
                 this.#retryId = 0;
                 return GLib.SOURCE_REMOVE;
@@ -279,15 +290,15 @@ export class ScreenshotBox
 
     #updateDimensionLabel(areaSelector)
     {
-        if (!this.#dimensionLabel)
-            return;
-
         const [x, y, w, h] = areaSelector.getGeometry();
         if (w <= 0 || h <= 0) {
-            if (!this.#isDragging)
+            if (!this.#isDragging && this.#dimensionLabel)
                 this.#dimensionLabel.hide();
             return;
         }
+        this.#ensureDimensionLabel();
+        if (!this.#dimensionLabel)
+            return;
 
         const text = `${w} x ${h}`;
         this.#dimensionLabel.text = text;

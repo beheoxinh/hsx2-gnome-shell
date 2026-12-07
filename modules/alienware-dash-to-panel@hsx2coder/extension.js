@@ -38,7 +38,7 @@ import * as AppIcons from './appIcons.js'
 import * as Utils from './utils.js'
 import MediaControllerExtension from './media/MediaController.js'
 import { DashApi } from './lib/api.js'
-import { isUnlocking } from '../../lib/shieldFx.js'
+import { isUnlocking, isSuiteBuilding } from '../../lib/shieldFx.js'
 import { Turns } from '../../lib/turns.js'
 
 const UBUNTU_DOCK_UUID = 'ubuntu-dock@ubuntu.com'
@@ -57,6 +57,20 @@ export let EXTENSION_PATH = null
 export let tracker = null
 
 export default class DashToPanelExtension extends Extension {
+  static shouldSkipStartupOverview(moduleDir) {
+    try {
+      const schemaDir = GLib.build_filenamev([moduleDir.get_path(), 'schemas'])
+      const GioSSS = Gio.SettingsSchemaSource
+      const src = GLib.file_test(schemaDir, GLib.FileTest.IS_DIR)
+        ? GioSSS.new_from_directory(schemaDir, GioSSS.get_default(), false)
+        : GioSSS.get_default()
+      const schema = src.lookup('org.gnome.shell.extensions.dash-to-panel', true)
+      return !!schema && new Gio.Settings({ settings_schema: schema }).get_boolean('hide-overview-on-startup')
+    } catch {
+      return false
+    }
+  }
+
   constructor(metadata) {
     super(metadata)
 
@@ -77,10 +91,9 @@ export default class DashToPanelExtension extends Extension {
   async enable() {
     this._enabled = true
     const generation = ++this._enableGeneration
-    // On unlock the suite builds its modules one step per main loop turn
-    // behind the lock dialog, and waits for this promise: build the panels
-    // the same way (_enableStaged)
-    const staged = isUnlocking()
+    // On unlock or staged login, the suite builds its modules one step per
+    // main loop turn and awaits this promise: build the panels the same way.
+    const staged = isUnlocking() || isSuiteBuilding()
     DTP_EXTENSION = this
     // load settings manually so schema source is correct
     const GioSSS = Gio.SettingsSchemaSource
@@ -114,7 +127,8 @@ export default class DashToPanelExtension extends Extension {
     this._loadMcSettings()
 
     // reset to be safe
-    SETTINGS.set_boolean('prefs-opened', false)
+    if (SETTINGS.get_boolean('prefs-opened'))
+      SETTINGS.set_boolean('prefs-opened', false)
 
     try {
       await PanelSettings.init(SETTINGS)

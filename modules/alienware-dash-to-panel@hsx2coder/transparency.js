@@ -23,6 +23,9 @@ import * as Proximity from './proximity.js'
 import * as Utils from './utils.js'
 import { SETTINGS } from './extension.js'
 
+let _cachedThemeKey = null
+let _cachedThemeBg = null
+
 export const DynamicTransparency = class {
   constructor(dtpPanel) {
     this._dtpPanel = dtpPanel
@@ -139,7 +142,7 @@ export const DynamicTransparency = class {
   }
 
   _updateAllAndSet() {
-    let themeBackground = this._getThemeBackground(true)
+    let themeBackground = this._getThemeBackground(false)
 
     this._updateColor(themeBackground)
     this._updateAlpha(themeBackground)
@@ -266,7 +269,12 @@ export const DynamicTransparency = class {
   }
 
   _getThemeBackground(reload) {
-    if (reload || !this._themeBackground) {
+    const themeKey = `${Main.getThemeStylesheet()?.get_path() ?? 'default'}@${Utils.getScaleFactor()}`
+    if (!reload && _cachedThemeBg && _cachedThemeKey === themeKey) {
+      this._themeBackground = _cachedThemeBg
+      return this._themeBackground
+    }
+    if (reload || !this._themeBackground || _cachedThemeKey !== themeKey) {
       let fakePanel = new St.Bin({ name: 'panel' })
       Main.uiGroup.add_child(fakePanel)
       let fakeTheme = fakePanel.get_theme_node()
@@ -274,6 +282,9 @@ export const DynamicTransparency = class {
         this._getBackgroundImageColor(fakeTheme) ||
         fakeTheme.get_background_color()
       Main.uiGroup.remove_child(fakePanel)
+      fakePanel.destroy()
+      _cachedThemeKey = themeKey
+      _cachedThemeBg = this._themeBackground
     }
 
     return this._themeBackground

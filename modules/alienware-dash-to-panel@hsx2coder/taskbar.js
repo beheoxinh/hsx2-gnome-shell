@@ -278,8 +278,17 @@ export const Taskbar = class extends EventEmitter {
 
     this.dtpPanel = panel
 
-    // start at smallest size due to running indicator drawing area expanding but not shrinking
-    this.iconSize = 16
+    // Compute the target icon size up front so initial St.Icon textures are
+    // rasterized once at their final size instead of 16px -> ~40px.
+    const rawIconSize = panel.geom?.iconSize
+    if (rawIconSize > 0) {
+      const panelSize = rawIconSize / Utils.getScaleFactor()
+      const availSize = panelSize - SETTINGS.get_int('appicon-padding') * 2
+      const minIconSize = MIN_ICON_SIZE + (panelSize % 2)
+      this.iconSize = availSize < minIconSize ? minIconSize : availSize
+    } else {
+      this.iconSize = 16
+    }
 
     this._shownInitially = false
 
@@ -1132,19 +1141,31 @@ export const Taskbar = class extends EventEmitter {
   }
 
   getAppInfos() {
-    let hiddenApps = this._hiddenAppsSettings.get_strv('hidden-apps')
+    const hiddenSet = new Set(this._hiddenAppsSettings.get_strv('hidden-apps'))
 
     //get the user's favorite apps
     let favoriteApps = this.showFavorites
-      ? AppFavorites.getAppFavorites().getFavorites().filter(app => !hiddenApps.includes(app.get_id()))
+      ? AppFavorites.getAppFavorites()
+          .getFavorites()
+          .filter((app) => !hiddenSet.has(app.get_id()))
       : []
 
     //find the apps that should be in the taskbar: the favorites first, then add the running apps
     // When using isolation, we filter out apps that have no windows in
     // the current workspace (this check is done in AppIcons.getInterestingWindows)
-    let runningApps = this.showRunningApps
-      ? this._getRunningApps().sort(this.sortAppsCompareFunction.bind(this)).filter(app => !hiddenApps.includes(app.get_id()))
-      : []
+    let runningApps = []
+    if (this.showRunningApps) {
+      const visibleRunning = this._getRunningApps().filter(
+        (app) => !hiddenSet.has(app.get_id()),
+      )
+      const seqMap = new Map(
+        visibleRunning.map((app) => [
+          app,
+          getAppStableSequence(app, this.dtpPanel.monitor),
+        ]),
+      )
+      runningApps = visibleRunning.sort((a, b) => seqMap.get(a) - seqMap.get(b))
+    }
     let appInfos
 
     if (this.allowSplitApps) {

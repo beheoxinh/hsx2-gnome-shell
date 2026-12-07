@@ -8,6 +8,7 @@ import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 
 import {PanelHost} from '../panel/host.js';
 import {isShellClosing} from '../../../../lib/shellClosing.js';
+import {isLoginBuilding, isUnlocking} from '../../../../lib/shieldFx.js';
 import * as CtrlAltTab from 'resource:///org/gnome/shell/ui/ctrlAltTab.js';
 
 const LOG_PREFIX = '[alienware-topbar/clone] ';
@@ -24,6 +25,7 @@ export class TopbarCloneSubsystem {
         this._rebuildIdleId = 0;
         this._syncGeometryIdle = 0;
         this._sessionModeId = 0;
+        this._builtSignature = null;
     }
 
     enable() {
@@ -133,16 +135,15 @@ export class TopbarCloneSubsystem {
         this._teardown();
 
         // Never build while the session is locked or the shell is in a
-        // transition. The lock screen animates the stage away and back; adding
-        // chrome in that window makes Mutter rebuild stage views while the
-        // actors have no allocation, and the next teardown of those actors
-        // deadlocks the shell main loop.
-        if (Main.screenShield?.locked)
+        // transition, EXCEPT during our own UnlockFade where the shield holds
+        // the dialog above uiGroup until the rebuild settles.
+        if (Main.screenShield?.locked && !isUnlocking())
             return;
-        if (Main.sessionMode?.isLocked)
+        if (Main.sessionMode?.isLocked && !isUnlocking())
             return;
         if (Main.sessionMode?.currentMode &&
-            Main.sessionMode.currentMode !== 'user')
+            Main.sessionMode.currentMode !== 'user' &&
+            !isUnlocking())
             return;
 
         const monitors = Main.layoutManager.monitors || [];
@@ -153,14 +154,29 @@ export class TopbarCloneSubsystem {
                 continue;
             try {
                 const box = new ClonePanelBox(i, monitors[i], this._settings);
+                if (box.panelBox)
+                    box.panelBox._isClonePanelBox = true;
                 this._boxes.push(box);
             } catch (e) {
                 logError(e, `${LOG_PREFIX} failed to build clone for monitor ${i}`);
             }
         }
+        this._builtSignature = this._computeSignature();
+    }
+
+    _computeSignature() {
+        const lm = Main.layoutManager;
+        const mons = (lm.monitors || [])
+            .map((m, i) => `${i}:${m.width}x${m.height}+${m.x}+${m.y}`)
+            .join(',');
+        return `${lm.primaryIndex}|${mons}|` +
+            `${this._settings.get_boolean('clone-topbar')}:` +
+            `${this._settings.get_boolean('clone-show-clock')}:` +
+            `${this._settings.get_boolean('clone-show-tray')}`;
     }
 
     _teardown() {
+        this._builtSignature = null;
         while (this._boxes.length > 0) {
             const box = this._boxes.pop();
             try {
@@ -183,8 +199,12 @@ export class TopbarCloneSubsystem {
             this._rebuildIdleId = 0;
             if (isShellClosing())
                 return GLib.SOURCE_REMOVE;
-            if (Main.layoutManager.monitors.length <= 1) {
+            if (Main.layoutManager.monitors.length <= 1 ||
+                !this._settings.get_boolean('clone-topbar')) {
                 this._teardown();
+            } else if (this._boxes.length > 0 &&
+                this._builtSignature === this._computeSignature()) {
+                this._syncGeometry();
             } else {
                 this._build();
             }
@@ -486,6 +506,7 @@ class ClonePanelBox {
             vertical: true,
             clip_to_allocation: true,
             visible: true,
+            opacity: isLoginBuilding() ? 0 : 255,
         });
 
         // The caller only learns about this box once the constructor

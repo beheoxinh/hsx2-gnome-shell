@@ -252,20 +252,20 @@ export const PanelStyle = class {
     /*recurse actors */
     if (this._rightBoxOperations.length) {
       // add the system menu as we move it from the rightbox to the panel to position it independently
+      const sysContainer = this.panel.statusArea[Utils.getSystemMenuInfo().name]?.container
       let children = this.panel._rightBox
         .get_children()
-        .concat([
-          this.panel.statusArea[Utils.getSystemMenuInfo().name].container,
-        ])
+        .concat(sysContainer ? [sysContainer] : [])
       for (let i in children)
         this._recursiveApply(children[i], this._rightBoxOperations, restore)
     }
 
     if (this._centerBoxOperations.length) {
       // add the date menu as we move it from the centerbox to the panel to position it independently
+      const dmContainer = this.panel.statusArea.dateMenu?.container
       let children = this.panel._centerBox
         .get_children()
-        .concat([this.panel.statusArea.dateMenu.container])
+        .concat(dmContainer ? [dmContainer] : [])
       for (let i in children)
         this._recursiveApply(children[i], this._centerBoxOperations, restore)
     }
@@ -323,21 +323,9 @@ export const PanelStyle = class {
   }
 
   _refreshPanelButton(actor) {
-    if (actor.visible) {
-      //force gnome 3.34+ to refresh (having problem with the -natural-hpadding)
-      let parent = actor.get_parent()
-      let children = parent.get_children()
-      let actorIndex = 0
-
-      if (children.length > 1) {
-        actorIndex = children.indexOf(actor)
-      }
-
-      this._ignoreAddedChild =
-        [this.panel._centerBox, this.panel._rightBox].indexOf(parent) >= 0
-
-      parent.remove_child(actor)
-      parent.insert_child_at_index(actor, actorIndex)
+    if (actor.mapped) {
+      actor.style_changed()
+      actor.queue_relayout()
     }
   }
 }

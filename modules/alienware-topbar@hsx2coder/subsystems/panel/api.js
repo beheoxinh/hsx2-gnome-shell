@@ -56,6 +56,8 @@ export class PanelApi
     _panelHeightSignal = undefined;
     _searchActiveSignal = undefined;
     _setMenuOld = undefined;
+    _batching = false;
+    _needsStyleRefresh = false;
 
     constructor(dependencies, shellVersion = null)
     {
@@ -80,15 +82,49 @@ export class PanelApi
 
     open()
     {
-        this.UIStyleClassAdd(this.#getAPIClassname('shell-version'));
+        const classname = this.#getAPIClassname('shell-version');
+        const ug = this._main.layoutManager.uiGroup;
+        const refs = (ug._jpClassRefs ??= new Map());
+        const count = refs.get(classname) ?? 0;
+        refs.set(classname, count + 1);
+        if (count === 0)
+            this.UIStyleClassAdd(classname);
     }
 
     close()
     {
-        this.UIStyleClassRemove(this.#getAPIClassname('shell-version'));
+        const classname = this.#getAPIClassname('shell-version');
+        const ug = this._main.layoutManager.uiGroup;
+        const refs = ug._jpClassRefs;
+        if (refs && refs.has(classname)) {
+            const next = Math.max(0, refs.get(classname) - 1);
+            if (next === 0) {
+                refs.delete(classname);
+                this.UIStyleClassRemove(classname);
+            } else {
+                refs.set(classname, next);
+            }
+        } else {
+            this.UIStyleClassRemove(classname);
+        }
         this.#startSearchSignal(false);
         this.#computeWorkspacesBoxForStateSetDefault();
         this.panelSetDefaultSize();
+    }
+
+    beginBatch()
+    {
+        this._batching = true;
+        this._needsStyleRefresh = false;
+    }
+
+    endBatch()
+    {
+        this._batching = false;
+        if (this._needsStyleRefresh) {
+            this._needsStyleRefresh = false;
+            this.#emitRefreshStyles();
+        }
     }
 
     /**
@@ -129,6 +165,10 @@ export class PanelApi
      */
     #emitRefreshStyles()
     {
+        if (this._batching) {
+            this._needsStyleRefresh = true;
+            return;
+        }
         let classname = this.#getAPIClassname('refresh-styles');
 
         this.UIStyleClassAdd(classname);
@@ -458,9 +498,12 @@ export class PanelApi
 
         searchEntryParent.set_style(`margin-top: 0;`);
 
-        // hide and show can fix windows going under panel
-        panelBox.hide();
-        panelBox.show();
+        // hide and show can fix windows going under panel, but never re-map
+        // panelBox during lock teardown
+        if (!this._main.sessionMode?.isLocked) {
+            panelBox.hide();
+            panelBox.show();
+        }
     }
 
     /**
@@ -724,20 +767,28 @@ export class PanelApi
         let searchEntry = this._main.overview.searchEntry;
         let searchEntryParent = searchEntry.get_parent();
 
-        searchEntryParent.ease({
-            height: searchEntry.height,
-            opacity: 255,
-            mode: this._clutter.AnimationMode.EASE,
-            duration: 110,
-            onComplete: () => {
-                searchEntryParent.height = -1;
-                searchEntry.ease({
-                    opacity: 255,
-                    mode: this._clutter.AnimationMode.EASE,
-                    duration: 700,
-                });
-            },
-        });
+        if (this._main.sessionMode?.isLocked) {
+            searchEntryParent.remove_all_transitions();
+            searchEntry.remove_all_transitions();
+            searchEntryParent.height = -1;
+            searchEntryParent.opacity = 255;
+            searchEntry.opacity = 255;
+        } else {
+            searchEntryParent.ease({
+                height: searchEntry.height,
+                opacity: 255,
+                mode: this._clutter.AnimationMode.EASE,
+                duration: 110,
+                onComplete: () => {
+                    searchEntryParent.height = -1;
+                    searchEntry.ease({
+                        opacity: 255,
+                        mode: this._clutter.AnimationMode.EASE,
+                        duration: 700,
+                    });
+                },
+            });
+        }
 
         if (!fake) {
             this._searchEntryVisibility = true;

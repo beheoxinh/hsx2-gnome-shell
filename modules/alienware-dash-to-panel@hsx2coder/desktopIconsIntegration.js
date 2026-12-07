@@ -152,6 +152,18 @@ export class DesktopIconsUsableAreaClass {
     try { this._sendMarginsToAll() } catch (_e) {}
   }
 
+  /**
+   * Immediately flush any debounced margins update (e.g. at the end of suite build).
+   */
+  flushMarginsNow() {
+    if (this._destroyed) return
+    if (this._timedMarginsID) {
+      GLib.source_remove(this._timedMarginsID)
+      this._timedMarginsID = 0
+    }
+    this._sendMarginsToAll()
+  }
+
   _changedMargins() {
     if (this._destroyed) return
     if (this._timedMarginsID) {

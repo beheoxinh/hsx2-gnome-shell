@@ -4,7 +4,7 @@ import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
 
 import {
-    BUNDLED_HELPER_VERSION, SYSTEM_DIR, buildPayload, describeProfile, installState, isUsable,
+    SYSTEM_DIR, buildPayload, describeProfile, getBundledHelperVersion, installState, isUsable,
     parseBypass, parseProfiles, validateDohUrl, validateProfile, versionAtLeast,
 } from '../modules/alienware-gnome-customizer-manager@hsx2coder/subsystems/proxy/common.js';
 import {checkServer} from '../modules/alienware-gnome-customizer-manager@hsx2coder/subsystems/proxy/helperClient.js';
@@ -270,7 +270,7 @@ export default [
         assert(why && /connect/i.test(why), `dead server reported: ${why}`);
     }],
     ['bundled helper version matches installState expectations', () => {
-        assert(BUNDLED_HELPER_VERSION >= 1, 'version parsed from the helper');
+        assert(getBundledHelperVersion() >= 1, 'version parsed from the helper');
         assert(['no-singbox', 'no-helper', 'outdated', 'ready'].includes(installState()), 'state');
     }],
 ];

@@ -335,9 +335,7 @@ export class MprisManager {
                 this._shouldIncludePlayer(name),
             );
 
-            for (const name of players) {
-              await this._player.addPlayer(name);
-            }
+            await Promise.all(players.map((name) => this._player.addPlayer(name)));
             resolve();
           } catch (e) {
             resolve();

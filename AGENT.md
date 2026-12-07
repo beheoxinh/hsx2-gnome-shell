@@ -210,10 +210,15 @@ GNOME 45 bỏ cơ chế migration per-extension, nên:
 
 ### 5.1 Hiệu năng khi idle
 
-- Timer lặp phải bỏ qua công việc khi không ai thấy kết quả: actor không
-  `is_mapped()`, menu đóng, màn hình khóa. Ví dụ: graph system-monitor
-  (`restart_update_timer`), poll Position MPRIS (`shouldPollPosition`), tần số
-  CPU chỉ đọc khi menu mở (24 lần đọc sysfs async mỗi tick).
+- Timer lặp phải bỏ qua công việc khi không ai thấy kết quả: menu đóng, màn
+  hình tắt (`PowerSaveMode`, `screenShield.active`, 0 monitor) hoặc màn hình
+  khóa (`isLocked`/`locked`/`isLockAnimating()`). Riêng widget trên panel chính
+  (như graph `system-monitor` trong `restart_update_timer`) **không** được
+  chặn bằng `!actor.is_mapped()`, chỉ chặn bằng `!actor.visible` khi menu
+  đóng: khi chơi game fullscreen GNOME Shell ẩn `panelBox` làm actor bị unmap,
+  nên `is_mapped()` sẽ đóng băng cả `CloneTopBar` ở màn phụ lẫn lịch sử đồ thị
+  trong lúc chơi game. Ví dụ khác: poll Position MPRIS (`shouldPollPosition`),
+  tần số CPU chỉ đọc khi menu mở (24 lần đọc sysfs async mỗi tick).
 - Không gọi `set_style`/`set_width`/`text` với giá trị không đổi: các lệnh này
   vẫn tính lại CSS hoặc xếp lại layout.
 - Chuỗi đọc async (mỗi core một file) phải có cờ in-flight và try/catch, để

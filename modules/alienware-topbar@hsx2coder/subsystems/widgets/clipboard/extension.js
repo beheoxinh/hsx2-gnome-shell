@@ -58,6 +58,7 @@ let SHOW_PRIVATE_MODE         = true;
 let SHOW_SETTINGS_BUTTON      = true;
 let SHOW_CLEAR_HISTORY_BUTTON = true;
 let SHOW_DELETE_BUTTON        = true;
+let _clearedOnBoot            = false;
 let SHOW_TAG_BUTTON           = true;
 let SHOW_PIN_BUTTON           = true;
 let SHOW_EDIT_BUTTON          = true;
@@ -147,7 +148,8 @@ const ClipboardIndicator = GObject.registerClass({
         this._removeHistoryLabel();
         this._destroyNotifSource();
         this.dialogManager.destroy();
-        this.keyboard.destroy();
+        this.keyboard?.destroy();
+        this.keyboard = null;
         this._cursorActor.destroy();
         this._cursorActor = null;
 
@@ -188,7 +190,7 @@ const ClipboardIndicator = GObject.registerClass({
         this.extension = extension;
         this._destroyed = false;
         this.registry = new Registry(extension);
-        this.keyboard = new Keyboard();
+        this.keyboard = null;
         this._settingsChangedId = null;
         this._selectionOwnerChangedId = null;
         this._historyLabel = null;
@@ -227,7 +229,10 @@ const ClipboardIndicator = GObject.registerClass({
         this._createHistoryLabel();
         this._loadSettings();
 
-        if (CLEAR_ON_BOOT) this.registry.clearCacheFolder();
+        if (CLEAR_ON_BOOT && !_clearedOnBoot) {
+            _clearedOnBoot = true;
+            this.registry.clearCacheFolder();
+        }
 
         this.dialogManager = new DialogManager();
         this._buildMenu().then(() => {
@@ -236,7 +241,7 @@ const ClipboardIndicator = GObject.registerClass({
             }
             this._updateTopbarLayout();
             this._setupListener();
-            this._setupHistoryIntervalClearing();
+            this._setupHistoryIntervalClearing(true);
         });
     }
 
@@ -304,7 +309,6 @@ const ClipboardIndicator = GObject.registerClass({
             return;
         }
         let lastIdx = clipHistory.length - 1;
-        let clipItemsArr = this.clipItemsRadioGroup;
 
         /* This create the search entry, which is add to a menuItem.
         The searchEntry is connected to the function for research.
@@ -333,6 +337,8 @@ const ClipboardIndicator = GObject.registerClass({
         this._entryItem.add_child(this.searchEntry);
 
         this.menu.connect('open-state-changed', (self, open) => {
+            if (open)
+                this._ensureHistoryBuilt();
             // Only the last id is cleared on destroy, so an earlier timer
             // must not be left running unreferenced.
             if (this._setFocusOnOpenTimeout) clearTimeout(this._setFocusOnOpenTimeout);
@@ -473,11 +479,28 @@ const ClipboardIndicator = GObject.registerClass({
             x_align: Clutter.ActorAlign.CENTER
         }));
 
-        // Add cached items
-        clipHistory.forEach(entry => this._addEntry(entry));
+        // Defer creating PopupMenuItems + action buttons for cached entries until
+        // the menu opens or a live clipboard event needs them.
+        this._historyBuilt = false;
+        this._pendingHistory = clipHistory;
+        this._pendingLastIdx = lastIdx;
+        if (lastIdx >= 0 && clipHistory[lastIdx])
+            this._updateIndicatorContent(clipHistory[lastIdx]);
+    }
 
-        if (lastIdx >= 0) {
-            this._selectMenuItem(clipItemsArr[lastIdx]);
+    _ensureHistoryBuilt () {
+        if (this._historyBuilt || this._destroyed)
+            return;
+        this._historyBuilt = true;
+        const history = this._pendingHistory ?? [];
+        const lastIdx = this._pendingLastIdx ?? -1;
+        this._pendingHistory = null;
+        this._pendingLastIdx = -1;
+
+        history.forEach(entry => this._addEntry(entry));
+
+        if (lastIdx >= 0 && this.clipItemsRadioGroup[lastIdx]) {
+            this._selectMenuItem(this.clipItemsRadioGroup[lastIdx]);
         }
 
         this._showElements();
@@ -633,6 +656,12 @@ const ClipboardIndicator = GObject.registerClass({
         }
         else if (entry.isImage()) {
             this.registry.getEntryAsImage(entry).then(img => {
+                if (!img)
+                    return;
+                if (this._destroyed || !this.clipItemsRadioGroup.includes(menuItem)) {
+                    img.destroy();
+                    return;
+                }
                 img.add_style_class_name('clipboard-menu-img-preview');
                 if (menuItem.previewImage) {
                     menuItem.remove_child(menuItem.previewImage);
@@ -937,6 +966,7 @@ const ClipboardIndicator = GObject.registerClass({
     }
 
     _clearHistory (invokedAutomatically = false) {
+        this._ensureHistoryBuilt();
         // Don't remove pinned items
         this.historySection._getMenuItems().forEach(mItem => {
             if (KEEP_SELECTED_ON_CLEAR === false || !mItem.currentlySelected) {
@@ -983,6 +1013,7 @@ const ClipboardIndicator = GObject.registerClass({
     }
 
     _removeOldestEntries () {
+        this._ensureHistoryBuilt();
         let clipItemsRadioGroupNoFavorite = this.clipItemsRadioGroup.filter(
             item => item.entry.isFavorite() === false);
 
@@ -1099,6 +1130,7 @@ const ClipboardIndicator = GObject.registerClass({
             }
 
             if (result) {
+                this._ensureHistoryBuilt();
                 for (let menuItem of this.clipItemsRadioGroup) {
                     if (menuItem.entry.equals(result)) {
                         this._selectMenuItem(menuItem, false);
@@ -1167,8 +1199,9 @@ const ClipboardIndicator = GObject.registerClass({
         });
     }
 
-    _setupHistoryIntervalClearing() {
-        this._fetchSettings();
+    _setupHistoryIntervalClearing(skipFetch = false) {
+        if (!skipFetch)
+            this._fetchSettings();
 
         if (this._intervalSettingChangedId) {
             this.extension.settings.disconnect(this._intervalSettingChangedId);
@@ -1193,7 +1226,7 @@ const ClipboardIndicator = GObject.registerClass({
         );
 
         if (!CLEAR_HISTORY_ON_INTERVAL) {
-            this._updateIntervalTimer();
+            this._updateIntervalTimer(true);
             return;
         }
 
@@ -1298,8 +1331,9 @@ const ClipboardIndicator = GObject.registerClass({
         }
     }
 
-    _updateIntervalTimer() {
-        this._fetchSettings();
+    _updateIntervalTimer(skipFetch = false) {
+        if (!skipFetch)
+            this._fetchSettings();
         this.resetTimerButton.visible = CLEAR_HISTORY_ON_INTERVAL;
         this.timerLabel.visible = CLEAR_HISTORY_ON_INTERVAL;
         if (!CLEAR_HISTORY_ON_INTERVAL) return;
@@ -1430,6 +1464,7 @@ const ClipboardIndicator = GObject.registerClass({
         this.scrollViewFavoritesMenuSection.actor.visible = !PRIVATEMODE;
         // If we get out of private mode then we restore the clipboard to old state
         if (!PRIVATEMODE) {
+            this._ensureHistoryBuilt();
             let selectList = this.clipItemsRadioGroup.filter((item) => !!item.currentlySelected);
 
             if (selectList.length) {
@@ -1639,7 +1674,8 @@ const ClipboardIndicator = GObject.registerClass({
 
     _clearDelayedSelectionTimeout () {
         if (this._delayedSelectionTimeoutId) {
-            clearInterval(this._delayedSelectionTimeoutId);
+            clearTimeout(this._delayedSelectionTimeoutId);
+            this._delayedSelectionTimeoutId = null;
         }
     }
 
@@ -1654,6 +1690,7 @@ const ClipboardIndicator = GObject.registerClass({
 
     _previousEntry () {
         if (PRIVATEMODE) return;
+        this._ensureHistoryBuilt();
 
         this._clearDelayedSelectionTimeout();
 
@@ -1680,6 +1717,7 @@ const ClipboardIndicator = GObject.registerClass({
 
     _nextEntry () {
         if (PRIVATEMODE) return;
+        this._ensureHistoryBuilt();
 
         this._clearDelayedSelectionTimeout();
 
@@ -1722,6 +1760,7 @@ const ClipboardIndicator = GObject.registerClass({
         this.preventIndicatorUpdate = true;
         this._updateClipboard(menuItem.entry);
         this._pastingKeypressTimeout = setTimeout(() => {
+            this.keyboard ??= new Keyboard();
             if (this.keyboard.purpose === Clutter.InputContentPurpose.TERMINAL) {
                 this.keyboard.press(Clutter.KEY_Control_L);
                 this.keyboard.press(Clutter.KEY_Shift_L);
@@ -2003,7 +2042,10 @@ const ClipboardIndicator = GObject.registerClass({
     }
 
     _updateClipboard (entry) {
-        this.extension.clipboard.set_content(CLIPBOARD_TYPE, entry.mimetype(), entry.asBytes());
+        const bytes = entry.asBytes();
+        if (entry.isImage() && (!bytes || bytes.get_size() === 0))
+            return;
+        this.extension.clipboard.set_content(CLIPBOARD_TYPE, entry.mimetype(), bytes);
         this._updateIndicatorContent(entry);
     }
 

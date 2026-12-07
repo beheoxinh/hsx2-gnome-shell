@@ -19,6 +19,8 @@ export let StatusNotifierItem = null;
 export let StatusNotifierWatcher = null;
 export let DBusMenu = null;
 
+let _cachedXml = null;
+
 // loads a xml file into an in-memory string
 function loadInterfaceXml(extension, filename) {
     const interfacesDir = extension.dir.get_child('interfaces-xml');
@@ -26,14 +28,9 @@ function loadInterfaceXml(extension, filename) {
     const [result, contents] = GLib.file_get_contents(file.get_path());
 
     if (result) {
-        // HACK: The "" + trick is important as hell because file_get_contents returns
-        // an object (WTF?) but Gio.makeProxyWrapper requires `typeof() === "string"`
-        // Otherwise, it will try to check `instanceof XML` and fail miserably because there
-        // is no `XML` on very recent SpiderMonkey releases (or, if SpiderMonkey is old enough,
-        // will spit out a TypeError soon).
-        let nodeContents = contents;
-        if (contents instanceof Uint8Array)
-            nodeContents = imports.byteArray.toString(contents);
+        const nodeContents = contents instanceof Uint8Array
+            ? new TextDecoder().decode(contents)
+            : String(contents);
         return `<node>${nodeContents}</node>`;
     } else {
         throw new Error(`AppIndicatorSupport: Could not load file: ${filename}`);
@@ -41,9 +38,16 @@ function loadInterfaceXml(extension, filename) {
 }
 
 export function initialize(extension) {
-    StatusNotifierItem = loadInterfaceXml(extension, 'StatusNotifierItem.xml');
-    StatusNotifierWatcher = loadInterfaceXml(extension, 'StatusNotifierWatcher.xml');
-    DBusMenu = loadInterfaceXml(extension, 'DBusMenu.xml');
+    if (!_cachedXml) {
+        _cachedXml = {
+            item: loadInterfaceXml(extension, 'StatusNotifierItem.xml'),
+            watcher: loadInterfaceXml(extension, 'StatusNotifierWatcher.xml'),
+            menu: loadInterfaceXml(extension, 'DBusMenu.xml'),
+        };
+    }
+    StatusNotifierItem = _cachedXml.item;
+    StatusNotifierWatcher = _cachedXml.watcher;
+    DBusMenu = _cachedXml.menu;
 }
 
 export function destroy() {

@@ -59,6 +59,8 @@ function printUsage() {
  */
 function parseCommandLine(argv) {
     desktops = [];
+    errorFound = false;
+    lastCommand = null;
     let data;
     for (let arg of argv) {
         if (lastCommand == null) {
@@ -111,6 +113,7 @@ function parseCommandLine(argv) {
                 width: parseInt(data[2]),
                 height: parseInt(data[3]),
                 zoom: parseFloat(data[4]),
+                scaleFactor: parseFloat(data[4]),
                 marginTop: parseInt(data[5]),
                 marginBottom: parseInt(data[6]),
                 marginLeft: parseInt(data[7]),
@@ -128,7 +131,7 @@ function parseCommandLine(argv) {
         /* if no desktop list is provided, like when launching the program in stand-alone mode,
          * configure a 1280x720 desktop
          */
-        desktops.push({x: 0, y: 0, width: 1280, height: 720, zoom: 1, marginTop: 0, marginBottom: 0, marginLeft: 0, marginRight: 0, monitorIndex: 0});
+        desktops.push({x: 0, y: 0, width: 1280, height: 720, zoom: 1, scaleFactor: 1, marginTop: 0, marginBottom: 0, marginLeft: 0, marginRight: 0, monitorIndex: 0});
     }
     for (let desktop of desktops) {
         desktop.primaryMonitor = primaryIndex;

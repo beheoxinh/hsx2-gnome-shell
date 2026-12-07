@@ -17,6 +17,8 @@
 import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
 
+import * as Main from 'resource:///org/gnome/shell/ui/main.js';
+
 import * as AppIndicator from './appIndicator.js';
 import * as IndicatorStatusIcon from './indicatorStatusIcon.js';
 import * as Interfaces from './interfaces.js';
@@ -26,6 +28,7 @@ import * as DBusUtils from './dbusUtils.js';
 import * as DBusMenu from './dbusMenu.js';
 
 import {DBusProxy} from './dbusProxy.js';
+import {isLockAnimating} from '../../../../lib/shieldFx.js';
 
 Gio._promisify(Gio.Subprocess.prototype, 'wait_async');
 Gio._promisify(Gio.Subprocess.prototype, 'communicate_async');
@@ -39,6 +42,14 @@ export const WATCHER_BUS_NAME = `${KDE_PREFIX}.StatusNotifierWatcher`;
 const WATCHER_OBJECT = '/StatusNotifierWatcher';
 
 const DEFAULT_ITEM_OBJECT_PATH = '/StatusNotifierItem';
+
+// Known items parked across a screen lock so unlock re-registers them
+// immediately without waiting 2s and spawning busAnalyzer.js.
+let _parkedItems = null;
+
+export function clearParkedItems() {
+    _parkedItems = null;
+}
 
 /*
  * The StatusNotifierWatcher class implements the StatusNotifierWatcher dbus object
@@ -102,6 +113,7 @@ export class StatusNotifierWatcher {
 
         try {
             const indicator = new AppIndicator.AppIndicator(service, busName, objPath);
+            indicator._snwReg = {service, busName, objPath};
             this._items.set(id, indicator);
             indicator.connect('destroy', () => this._onIndicatorDestroyed(indicator));
 
@@ -150,6 +162,45 @@ export class StatusNotifierWatcher {
     }
 
     async _seekStatusNotifierItems() {
+        const cancellable = this._cancellable;
+        if (_parkedItems !== null) {
+            const parked = _parkedItems;
+            _parkedItems = null;
+            for (const {service, busName, objPath} of parked) {
+                if (cancellable.is_cancelled() || !this._items)
+                    return;
+                try {
+                    const hasOwner = await new Promise(resolve => {
+                        Gio.DBus.session.call(
+                            'org.freedesktop.DBus',
+                            '/org/freedesktop/DBus',
+                            'org.freedesktop.DBus',
+                            'NameHasOwner',
+                            new GLib.Variant('(s)', [busName]),
+                            new GLib.VariantType('(b)'),
+                            Gio.DBusCallFlags.NONE,
+                            1000,
+                            cancellable,
+                            (conn, res) => {
+                                try {
+                                    const [owned] = conn.call_finish(res).deepUnpack();
+                                    resolve(Boolean(owned));
+                                } catch {
+                                    resolve(false);
+                                }
+                            });
+                    });
+                    if (!hasOwner || cancellable.is_cancelled() || !this._items)
+                        continue;
+                    await this._registerItem(service, busName, objPath);
+                } catch (e) {
+                    if (!e?.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.CANCELLED))
+                        Util.Logger.debug(`Parked StatusNotifierItem ${service} skipped: ${e.message}`);
+                }
+            }
+            return;
+        }
+
         // Some indicators (*coff*, dropbox, *coff*) do not re-register again
         // when the plugin is enabled/disabled, thus we need to manually look
         // for the objects in the session bus that implements the
@@ -157,7 +208,6 @@ export class StatusNotifierWatcher {
         // priority timeout, and using an external process so that it won't
         // affect startup or memory (as it seems that gjs is not great at
         // handling the memory of the bus analyzer async code).
-        const cancellable = this._cancellable;
         await new PromiseUtils.TimeoutSecondsPromise(2, GLib.PRIORITY_LOW, cancellable);
         // Resolved next to this module, not under extension.path: in the
         // suite that is the topbar module root, which does not ship it.
@@ -314,6 +364,14 @@ export class StatusNotifierWatcher {
         if (this._isDestroyed)
             return;
 
+        if (Main.sessionMode?.isLocked || Main.screenShield?.locked || isLockAnimating()) {
+            _parkedItems = Array.from(this._items?.values() ?? [])
+                .map(i => i._snwReg)
+                .filter(Boolean);
+        } else {
+            _parkedItems = null;
+        }
+
         // this doesn't do any sync operation and doesn't allow us to hook up
         // the event of being finished which results in our unholy debounce hack
         // (see extension.js)
@@ -344,7 +402,8 @@ export class StatusNotifierWatcher {
         DBusMenu.DBusClient.destroy();
         AppIndicator.AppIndicatorProxy.destroy();
         DBusProxy.destroy();
-        Util.destroyDefaultTheme();
+        if (!_parkedItems)
+            Util.destroyDefaultTheme();
 
         this._dbusImpl.run_dispose();
         delete this._dbusImpl;

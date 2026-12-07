@@ -137,9 +137,9 @@ const CapsNumIndicator = GObject.registerClass(
             this._keymap = seat.get_keymap();
             this.reactive = false;
 
-            this._keymapStateChangedId = this._keymap.connect('state-changed', this._syncState.bind(this));
+            this._keymapStateChangedId = this._keymap.connect('state-changed', () => this._syncState(true));
             this._settingsChangedId = this._settings.connect('changed', this._onSettingsChanged.bind(this));
-            this._syncState();
+            this._syncState(false);
         }
 
         _setupWidgets() {
@@ -162,10 +162,10 @@ const CapsNumIndicator = GObject.registerClass(
         _onSettingsChanged() {
             this._setupWidgets();
             this._lastSyncKey = null;
-            this._syncState();
+            this._syncState(false);
         }
 
-        _syncState() {
+        _syncState(animate = true) {
             const capsState = this._keymap.get_caps_lock_state();
             const numState = this._keymap.get_num_lock_state();
             const showCaps = this._settings.get_boolean('show-caps-lock');
@@ -187,18 +187,38 @@ const CapsNumIndicator = GObject.registerClass(
                         widget.icon_name = onIcon;
                         widget.remove_style_class_name('capsnum-indicator-off');
                         widget.add_style_class_name('capsnum-indicator-on');
-                        widget.ease({ opacity: 255, duration: 200, mode: Clutter.AnimationMode.EASE_OUT_QUAD });
+                        if (animate) {
+                            widget.ease({ opacity: 255, duration: 200, mode: Clutter.AnimationMode.EASE_OUT_QUAD });
+                        } else {
+                            widget.remove_all_transitions();
+                            widget.opacity = 255;
+                        }
                     } else if (hideWhenOff) {
-                        widget.ease({
-                            opacity: 0, duration: 200, mode: Clutter.AnimationMode.EASE_IN_QUAD,
-                            onComplete: () => widget.hide(),
-                        });
+                        if (animate) {
+                            widget.ease({
+                                opacity: 0, duration: 200, mode: Clutter.AnimationMode.EASE_IN_QUAD,
+                                onComplete: () => {
+                                    widget.hide();
+                                    if (!this._capsWidget?.visible && !this._numWidget?.visible)
+                                        this.hide();
+                                },
+                            });
+                        } else {
+                            widget.remove_all_transitions();
+                            widget.opacity = 0;
+                            widget.hide();
+                        }
                     } else {
                         widget.show();
                         widget.icon_name = offIcon;
                         widget.remove_style_class_name('capsnum-indicator-on');
                         widget.add_style_class_name('capsnum-indicator-off');
-                        widget.ease({ opacity: 255, duration: 200, mode: Clutter.AnimationMode.EASE_OUT_QUAD });
+                        if (animate) {
+                            widget.ease({ opacity: 255, duration: 200, mode: Clutter.AnimationMode.EASE_OUT_QUAD });
+                        } else {
+                            widget.remove_all_transitions();
+                            widget.opacity = 255;
+                        }
                     }
                 } else {
                     widget.hide();

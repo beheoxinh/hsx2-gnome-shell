@@ -161,7 +161,9 @@ class ProxyManager {
                             console.error(error, `Error creating proxy, ${this._programNeeded[2]} (${this._interfaceName}); relaunching.\n`);
                             this.makeNewProxy(1000);
                         }
-                    }
+                    },
+                    null,
+                    this._inSystemBus ? Gio.DBusProxyFlags.NONE : Gio.DBusProxyFlags.DO_NOT_AUTO_START_AT_CONSTRUCTION
                 );
             } catch (e) {
                 console.error(e, `Error creating proxy, ${this._programNeeded[0]}`);
@@ -221,34 +223,39 @@ class DBusManager {
         this._signalTimerID = 0;
         this._availabilityGeneration = 0;
 
-        let interfaceXML = this.getInterface(
-            'org.freedesktop.DBus',
-            '/org/freedesktop/DBus',
-            'org.freedesktop.DBus',
-            Enums.DBusBus.SYSTEM, // system bus
-            true); // use DBus Introspection
-        this._dbusSystemProxy = new Gio.DBusProxy.makeProxyWrapper(interfaceXML)(
+        const FREEDESKTOP_DBUS_XML = `
+<node>
+  <interface name="org.freedesktop.DBus">
+    <method name="ListNames">
+      <arg type="as" direction="out"/>
+    </method>
+    <method name="ListActivatableNames">
+      <arg type="as" direction="out"/>
+    </method>
+    <signal name="NameOwnerChanged">
+      <arg type="s"/>
+      <arg type="s"/>
+      <arg type="s"/>
+    </signal>
+    <signal name="ActivatableServicesChanged"/>
+  </interface>
+</node>`;
+        const dbusProxyFactory = Gio.DBusProxy.makeProxyWrapper(FREEDESKTOP_DBUS_XML);
+        this._dbusSystemProxy = dbusProxyFactory(
             Gio.DBus.system,
             'org.freedesktop.DBus',
             '/org/freedesktop/DBus',
             null
         );
-        let ASCinSystemBus = interfaceXML.includes('ActivatableServicesChanged');
+        const ASCinSystemBus = true;
 
-        // Don't presume that both system and local have the same interface (just in case)
-        interfaceXML = this.getInterface(
-            'org.freedesktop.DBus',
-            '/org/freedesktop/DBus',
-            'org.freedesktop.DBus',
-            Enums.DBusBus.SESSION,
-            true); // use DBus Introspection
-        this._dbusLocalProxy = new Gio.DBusProxy.makeProxyWrapper(interfaceXML)(
+        this._dbusLocalProxy = dbusProxyFactory(
             Gio.DBus.session,
             'org.freedesktop.DBus',
             '/org/freedesktop/DBus',
             null
         );
-        let ASCinLocalBus = interfaceXML.includes('ActivatableServicesChanged');
+        const ASCinLocalBus = true;
 
         this._updateAllAvailabilities();
         this._dbusLocalProxy.connectSignal('NameOwnerChanged', () => {
@@ -268,18 +275,7 @@ class DBusManager {
             });
         }
 
-        interfaceXML = this.getInterface(
-            'org.freedesktop.Notifications',
-            '/org/freedesktop/Notifications',
-            'org.freedesktop.Notifications',
-            Enums.DBusBus.SESSION,
-            false); // get interface from local code
-        this._notifyProxy = new Gio.DBusProxy.makeProxyWrapper(interfaceXML)(
-            Gio.DBus.session,
-            'org.freedesktop.Notifications',
-            '/org/freedesktop/Notifications',
-            null
-        );
+        this._notifyProxy = null;
     }
 
     _emitChangedSignal(localDBus) {
@@ -360,16 +356,14 @@ class DBusManager {
         // We read both the well-known names actually running and those available as activatables,
         // and generate a single list with both. Thus a service will be "enabled" if it is running
         // or if it is activatable.
-        let availableNames = [];
-        for (let n of [...runningNames, ...activatableNames]) {
-            if (n.startsWith(':')) {
-                continue;
-            }
-            if (!availableNames.includes(n)) {
-                availableNames.push(n);
+        const seen = new Set();
+        for (const list of [runningNames, activatableNames]) {
+            for (const n of list) {
+                if (!n.startsWith(':'))
+                    seen.add(n);
             }
         }
-        return availableNames;
+        return [...seen];
     }
 
     _updateAvailability(proxy) {
@@ -486,6 +480,20 @@ class DBusManager {
          * The notification interface in GLib.Application requires a .desktop file, which
          * we can't have, so we must use directly the Notification DBus interface
          */
+        if (!this._notifyProxy) {
+            const interfaceXML = this.getInterface(
+                'org.freedesktop.Notifications',
+                '/org/freedesktop/Notifications',
+                'org.freedesktop.Notifications',
+                Enums.DBusBus.SESSION,
+                false);
+            this._notifyProxy = new Gio.DBusProxy.makeProxyWrapper(interfaceXML)(
+                Gio.DBus.session,
+                'org.freedesktop.Notifications',
+                '/org/freedesktop/Notifications',
+                null
+            );
+        }
         this._notifyProxy.NotifyRemote('Desktop Icons', 0, '', header, text, [], {}, -1, () => {});
     }
 }
@@ -803,165 +811,12 @@ class RemoteFileOperationsManager extends DbusOperationsManager {
         );
     }
 
-    UndoStatus() {
-        return this.fileOperationsManager.proxy.UndoStatus;
-    }
-}
-
-
-class LegacyRemoteFileOperationsManager extends DbusOperationsManager {
-    constructor(fileOperationsManager, freeDesktopFileManager, gnomeNautilusPreview, gnomeArchiveManager) {
-        super(freeDesktopFileManager, gnomeNautilusPreview, gnomeArchiveManager);
-        this.fileOperationsManager = fileOperationsManager;
-    }
-
-    MoveURIsRemote(fileList, uri, callback) {
-        if (!this.fileOperationsManager.proxy) {
-            this._sendNoProxyError(callback);
-            return;
-        }
-        this.fileOperationsManager.proxy.MoveURIsRemote(
-            fileList,
-            uri,
-            (result, error) => {
-                if (callback) {
-                    callback(result, error);
-                }
-                if (error) {
-                    console.log(`Error moving files: ${error.message}`);
-                }
-            }
-        );
-    }
-
-    CopyURIsRemote(fileList, uri, callback) {
-        if (!this.fileOperationsManager.proxy) {
-            this._sendNoProxyError(callback);
-            return;
-        }
-        this.fileOperationsManager.proxy.CopyURIsRemote(
-            fileList,
-            uri,
-            (result, error) => {
-                if (callback) {
-                    callback(result, error);
-                }
-                if (error) {
-                    console.log(`Error copying files: ${error.message}`);
-                }
-            }
-        );
-    }
-
-    RenameURIRemote(fileList, uri, callback) {
-        if (!this.fileOperationsManager.proxy) {
-            this._sendNoProxyError(callback);
-            return;
-        }
-        this.fileOperationsManager.proxy.RenameFileRemote(
-            fileList,
-            uri,
-            (result, error) => {
-                if (callback) {
-                    callback(result, error);
-                }
-                if (error) {
-                    console.log(`Error renaming files: ${error.message}`);
-                }
-            }
-        );
-    }
-
-    TrashURIsRemote(fileList, callback) {
-        if (!this.fileOperationsManager.proxy) {
-            this._sendNoProxyError(callback);
-            return;
-        }
-        this.fileOperationsManager.proxy.TrashFilesRemote(
-            fileList,
-            (result, error) => {
-                if (callback) {
-                    callback(result, error);
-                }
-                if (error) {
-                    console.log(`Error moving files: ${error.message}`);
-                }
-            }
-        );
-    }
-
-    DeleteURIsRemote(fileList, callback) {
-        if (!this.fileOperationsManager.proxy) {
-            this._sendNoProxyError(callback);
-            return;
-        }
-        this.fileOperationsManager.proxy.TrashFilesRemote(
-            fileList,
-            (source, error) => {
-                this.EmptyTrashRemote();
-                if (callback) {
-                    callback(source, error);
-                }
-                if (error) {
-                    console.log(`Error deleting files on the desktop: ${error.message}`);
-                }
-            }
-        );
-    }
-
-    EmptyTrashRemote(callback) {
-        if (!this.fileOperationsManager.proxy) {
-            this._sendNoProxyError(callback);
-            return;
-        }
-        this.fileOperationsManager.proxy.EmptyTrashRemote(
-            (source, error) => {
-                if (callback) {
-                    callback(source, error);
-                }
-                if (error) {
-                    console.log(`Error trashing files on the desktop: ${error.message}`);
-                }
-            }
-        );
-    }
-
-    UndoRemote(callback) {
-        if (!this.fileOperationsManager.proxy) {
-            this._sendNoProxyError(callback);
-            return;
-        }
-        this.fileOperationsManager.proxy.UndoRemote(
-            (result, error) => {
-                if (callback) {
-                    callback(result, error);
-                }
-                if (error) {
-                    console.log(`Error performing undo: ${error.message}`);
-                }
-            }
-        );
-    }
-
-    RedoRemote(callback) {
-        if (!this.fileOperationsManager.proxy) {
-            this._sendNoProxyError(callback);
-            return;
-        }
-        this.fileOperationsManager.proxy.RedoRemote(
-            (result, error) => {
-                if (callback) {
-                    callback(result, error);
-                }
-                if (error) {
-                    console.log(`Error performing redo: ${error.message}`);
-                }
-            }
-        );
+    get isAvailable() {
+        return this.fileOperationsManager.isAvailable;
     }
 
     UndoStatus() {
-        return this.fileOperationsManager.proxy.UndoStatus;
+        return this.fileOperationsManager.proxyNoCheck?.UndoStatus ?? Enums.UndoStatus.NONE;
     }
 }
 
@@ -972,33 +827,14 @@ class LegacyRemoteFileOperationsManager extends DbusOperationsManager {
 function init() {
     dbusManagerObject = new DBusManager();
 
-    let data = dbusManagerObject.getIntrospectionData(
+    NautilusFileOperations2 = new ProxyManager(
+        dbusManagerObject,
         'org.gnome.Nautilus',
         '/org/gnome/Nautilus/FileOperations2',
-        Enums.DBusBus.SESSION);
-
-    if (data) {
-        // NautilusFileOperations2
-        NautilusFileOperations2 = new ProxyManager(
-            dbusManagerObject,
-            'org.gnome.Nautilus',
-            '/org/gnome/Nautilus/FileOperations2',
-            'org.gnome.Nautilus.FileOperations2',
-            Enums.DBusBus.SESSION,
-            'Nautilus'
-        );
-    } else {
-        print('Emulating NautilusFileOperations2 with the old NautilusFileOperations interface');
-        // Emulate NautilusFileOperations2 with the old interface
-        NautilusFileOperations2 = new ProxyManager(
-            dbusManagerObject,
-            'org.gnome.Nautilus',
-            '/org/gnome/Nautilus',
-            'org.gnome.Nautilus.FileOperations',
-            Enums.DBusBus.SESSION,
-            'Nautilus'
-        );
-    }
+        'org.gnome.Nautilus.FileOperations2',
+        Enums.DBusBus.SESSION,
+        'Nautilus'
+    );
 
     FreeDesktopFileManager = new ProxyManager(
         dbusManagerObject,
@@ -1049,11 +885,7 @@ function init() {
         discreteGpuAvailable = newStatus;
     });
 
-    if (data) {
-        RemoteFileOperations = new RemoteFileOperationsManager(NautilusFileOperations2, FreeDesktopFileManager, GnomeNautilusPreview, GnomeArchiveManager);
-    } else {
-        RemoteFileOperations = new LegacyRemoteFileOperationsManager(NautilusFileOperations2, FreeDesktopFileManager, GnomeNautilusPreview, GnomeArchiveManager);
-    }
+    RemoteFileOperations = new RemoteFileOperationsManager(NautilusFileOperations2, FreeDesktopFileManager, GnomeNautilusPreview, GnomeArchiveManager);
 
     extensionControl = Gio.DBusActionGroup.get(
         Gio.DBus.session,

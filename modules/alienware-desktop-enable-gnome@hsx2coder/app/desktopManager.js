@@ -79,7 +79,7 @@ var DesktopManager = class {
         this._popupCounter = 0;
 
         this.dbusManager = dbusManager;
-        this.autoAr = new AutoAr.AutoAr(this);
+        this._autoAr = null;
         this.fileProgress = new FileProgressManager.FileProgressManager(this);
 
         this.templatesMonitor = new TemplatesScriptsManager.TemplatesScriptsManager(
@@ -89,7 +89,7 @@ var DesktopManager = class {
         );
 
         this._primaryIndex = primaryIndex;
-        if (primaryIndex < desktopList.length) {
+        if (primaryIndex >= 0 && primaryIndex < desktopList.length) {
             this._primaryScreen = desktopList[primaryIndex];
         } else {
             this._primaryScreen = null;
@@ -116,7 +116,7 @@ var DesktopManager = class {
             if (!e.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.EXISTS))
                 throw e;
         }
-        this.desktopFsId = this._desktopDir.query_info('id::filesystem', Gio.FileQueryInfoFlags.NONE, null).get_attribute_string('id::filesystem');
+        this._desktopFsId = undefined;
         this._updateWritableByOthers();
         this._monitorDesktopDir = this._desktopDir.monitor_directory(Gio.FileMonitorFlags.WATCH_MOVES, null);
         this._monitorDesktopDir.set_rate_limit(1000);
@@ -272,10 +272,8 @@ var DesktopManager = class {
         this.ignoreKeys = [Gdk.KEY_space, Gdk.KEY_Shift_L, Gdk.KEY_Shift_R, Gdk.KEY_Control_L, Gdk.KEY_Control_R, Gdk.KEY_Caps_Lock, Gdk.KEY_Shift_Lock, Gdk.KEY_Meta_L, Gdk.KEY_Meta_R, Gdk.KEY_Alt_L, Gdk.KEY_Alt_R, Gdk.KEY_Super_L, Gdk.KEY_Super_R, Gdk.KEY_ISO_Level3_Shift, Gdk.KEY_ISO_Level5_Shift];
 
 
-        // Check if Nautilus is available
-        try {
-            DesktopIconsUtil.trySpawn(null, ['nautilus', '--version']);
-        } catch (e) {
+        // Check if Nautilus is available without spawning a subprocess
+        if (!GLib.find_program_in_path('nautilus')) {
             this._errorWindow = new ShowErrorPopup.ShowErrorPopup(_('Nautilus File Manager not found'),
                 _('The Nautilus File Manager is mandatory to work with Desktop Icons NG.'),
                 true);
@@ -306,6 +304,29 @@ var DesktopManager = class {
         let changeDesktopIconSettings = Gio.SimpleAction.new('changeDesktopIconSettings', null);
         changeDesktopIconSettings.connect('activate', () => Prefs.showPreferences());
         this.mainApp.add_action(changeDesktopIconSettings);
+    }
+
+    get autoAr() {
+        return (this._autoAr ??= new AutoAr.AutoAr(this));
+    }
+
+    get desktopFsId() {
+        if (this._desktopFsId === undefined)
+            this._desktopFsId = this._desktopDir.query_info('id::filesystem', Gio.FileQueryInfoFlags.NONE, null).get_attribute_string('id::filesystem');
+        return this._desktopFsId;
+    }
+
+    _queryInfoAsync(file, attributes, cancellable = null) {
+        return new Promise((resolve, reject) => {
+            file.query_info_async(attributes, Gio.FileQueryInfoFlags.NONE,
+                GLib.PRIORITY_DEFAULT, cancellable, (obj, res) => {
+                    try {
+                        resolve(obj.query_info_finish(res));
+                    } catch (e) {
+                        reject(e);
+                    }
+                });
+        });
     }
 
     _metadataChanged(proxy, nameOwner, args) {
@@ -354,7 +375,7 @@ var DesktopManager = class {
         if (newdesktoplist.length != this._desktopList.length) {
             this._fileList.forEach(x => x.removeFromGrid(false));
             this._desktopList = newdesktoplist;
-            if (this._primaryIndex < this._desktopList.length) {
+            if (this._primaryIndex >= 0 && this._primaryIndex < this._desktopList.length) {
                 this._primaryScreen = this._desktopList[this._primaryIndex];
             } else {
                 this._primaryScreen = null;
@@ -401,7 +422,7 @@ var DesktopManager = class {
             this._desktopList = newdesktoplist;
             this._placeAllFilesOnGrids(true);
         }
-        if (this._primaryIndex < this._desktopList.length) {
+        if (this._primaryIndex >= 0 && this._primaryIndex < this._desktopList.length) {
             this._primaryScreen = this._desktopList[this._primaryIndex];
         } else {
             this._primaryScreen = null;
@@ -1714,10 +1735,7 @@ var DesktopManager = class {
                 Gio.FileQueryInfoFlags.NONE,
                 GLib.PRIORITY_DEFAULT,
                 enumerateCancellable,
-                (source, result) => {
-                    // A newer read may already own the field: only clear our own.
-                    if (this._desktopEnumerateCancellable === enumerateCancellable)
-                        this._desktopEnumerateCancellable = null;
+                async (source, result) => {
                     let fileEnum = null;
                     let fileList = [];
                     try {
@@ -1731,57 +1749,70 @@ var DesktopManager = class {
                             try {
                                 fileList.push(new FileItem.FileItem(this,
                                     newFolder,
-                                    newFolder.query_info(Enums.DEFAULT_ATTRIBUTES, Gio.FileQueryInfoFlags.NONE, null),
+                                    await this._queryInfoAsync(newFolder, Enums.DEFAULT_ATTRIBUTES, enumerateCancellable),
                                     extras,
                                     null));
                             } catch (e) {
+                                if (e?.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.CANCELLED))
+                                    throw e;
                                 print(`Failed with ${e.message} while adding extra folder ${newFolder.get_uri()}\n${e.stack}`);
                             }
                         }
-                        let info;
-                        while ((info = fileEnum.next_file(null))) {
-                            if (!this._showHidden && (info.get_is_hidden() || info.get_is_backup())) {
-                                /* Hidden and not shown: skip it before a FileItem is built,
-                                   which loads its icon, queues a thumbnail and creates GTK
-                                   widgets only to destroy them again on every desktop reload.
-                                   Its saved coordinates are still dropped, so that if the user
-                                   enables showing hidden files they won't fight with other
-                                   icons for the same place. */
-                                if (info.get_attribute_string('metadata::nautilus-icon-position')) {
-                                    try {
-                                        const clear = new Gio.FileInfo();
-                                        clear.set_attribute_string('metadata::nautilus-icon-position', '');
-                                        fileEnum.get_child(info).set_attributes_from_info(clear,
-                                            Gio.FileQueryInfoFlags.NONE, null);
-                                    } catch (e) {
-                                        print(`Failed to clear the coordinates of hidden ${info.get_name()}: ${e.message}`);
+                        while (true) {
+                            if (this._desktopFilesChanged && !this._forceDraw) {
+                                fileEnum.close(null);
+                                this._discardFileItems(fileList);
+                                resolve(null);
+                                return;
+                            }
+                            const infos = await fileEnum.next_files_async_promise(
+                                32, GLib.PRIORITY_DEFAULT, enumerateCancellable);
+                            if (!infos || infos.length === 0)
+                                break;
+                            for (let info of infos) {
+                                if (!this._showHidden && (info.get_is_hidden() || info.get_is_backup())) {
+                                    /* Hidden and not shown: skip it before a FileItem is built,
+                                       which loads its icon, queues a thumbnail and creates GTK
+                                       widgets only to destroy them again on every desktop reload.
+                                       Its saved coordinates are still dropped, so that if the user
+                                       enables showing hidden files they won't fight with other
+                                       icons for the same place. */
+                                    if (info.get_attribute_string('metadata::nautilus-icon-position')) {
+                                        try {
+                                            const clear = new Gio.FileInfo();
+                                            clear.set_attribute_string('metadata::nautilus-icon-position', '');
+                                            fileEnum.get_child(info).set_attributes_from_info(clear,
+                                                Gio.FileQueryInfoFlags.NONE, null);
+                                        } catch (e) {
+                                            print(`Failed to clear the coordinates of hidden ${info.get_name()}: ${e.message}`);
+                                        }
                                     }
+                                    continue;
                                 }
-                                continue;
-                            }
-                            let fileItem = new FileItem.FileItem(this,
-                                fileEnum.get_child(info),
-                                info,
-                                Enums.FileType.NONE,
-                                null);
-                            if (fileItem.isHidden && !this._showHidden) {
-                                /* if there are hidden files in the desktop and the user doesn't want to
-                                    show them, remove the coordinates. This ensures that if the user enables
-                                    showing them, they won't fight with other icons for the same place
-                                */
-                                if (fileItem.savedCoordinates) {
-                                    // only overwrite them if needed
-                                    fileItem.savedCoordinates = null;
+                                let fileItem = new FileItem.FileItem(this,
+                                    fileEnum.get_child(info),
+                                    info,
+                                    Enums.FileType.NONE,
+                                    null);
+                                if (fileItem.isHidden && !this._showHidden) {
+                                    /* if there are hidden files in the desktop and the user doesn't want to
+                                        show them, remove the coordinates. This ensures that if the user enables
+                                        showing them, they won't fight with other icons for the same place
+                                    */
+                                    if (fileItem.savedCoordinates) {
+                                        // only overwrite them if needed
+                                        fileItem.savedCoordinates = null;
+                                    }
+                                    fileItem.removeFromGrid(true);
+                                    continue;
                                 }
-                                fileItem.removeFromGrid(true);
-                                continue;
-                            }
-                            fileList.push(fileItem);
-                            if (fileItem.dropCoordinates == null) {
-                                let basename = fileItem.file.get_basename();
-                                if (basename in this._pendingDropFiles) {
-                                    fileItem.dropCoordinates = this._pendingDropFiles[basename];
-                                    delete this._pendingDropFiles[basename];
+                                fileList.push(fileItem);
+                                if (fileItem.dropCoordinates == null) {
+                                    let basename = fileItem.file.get_basename();
+                                    if (basename in this._pendingDropFiles) {
+                                        fileItem.dropCoordinates = this._pendingDropFiles[basename];
+                                        delete this._pendingDropFiles[basename];
+                                    }
                                 }
                             }
                         }
@@ -1789,10 +1820,12 @@ var DesktopManager = class {
                             try {
                                 fileList.push(new FileItem.FileItem(this,
                                     newFolder,
-                                    newFolder.query_info(Enums.DEFAULT_ATTRIBUTES, Gio.FileQueryInfoFlags.NONE, null),
+                                    await this._queryInfoAsync(newFolder, Enums.DEFAULT_ATTRIBUTES, enumerateCancellable),
                                     extras,
                                     volume));
                             } catch (e) {
+                                if (e?.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.CANCELLED))
+                                    throw e;
                                 print(`Failed with ${e} while adding volume ${newFolder}`);
                             }
                         }
@@ -1808,6 +1841,9 @@ var DesktopManager = class {
                             fileEnum?.close(null);
                         } catch (_closeError) {}
                         resolve(null);
+                    } finally {
+                        if (this._desktopEnumerateCancellable === enumerateCancellable)
+                            this._desktopEnumerateCancellable = null;
                     }
                 }
             );

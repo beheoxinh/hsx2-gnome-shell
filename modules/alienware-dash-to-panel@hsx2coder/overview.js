@@ -25,6 +25,7 @@ import * as Utils from './utils.js'
 
 import Clutter from 'gi://Clutter'
 import Gio from 'gi://Gio'
+import GLib from 'gi://GLib'
 import Shell from 'gi://Shell'
 import St from 'gi://St'
 import * as Main from 'resource:///org/gnome/shell/ui/main.js'
@@ -146,7 +147,12 @@ export const Overview = class {
     this.toggleDash(true)
 
     // Remove key bindings
+    if (this._hotKeysIdleId) {
+      GLib.source_remove(this._hotKeysIdleId)
+      this._hotKeysIdleId = 0
+    }
     this._disableHotKeys()
+    this._gsKeybindingsSettings = null
     this._disableExtraShortcut()
     this._disableClickToExit()
   }
@@ -338,12 +344,24 @@ export const Overview = class {
 
   _optionalHotKeys() {
     this._hotKeysEnabled = false
-    if (SETTINGS.get_boolean('hot-keys')) this._enableHotKeys()
+    this._hotKeysIdleId = 0
+    this._registeredHotkeys = []
+    if (SETTINGS.get_boolean('hot-keys')) {
+      this._hotKeysIdleId = GLib.idle_add(GLib.PRIORITY_LOW, () => {
+        this._hotKeysIdleId = 0
+        if (SETTINGS.get_boolean('hot-keys')) this._enableHotKeys()
+        return GLib.SOURCE_REMOVE
+      })
+    }
 
     this._signalsHandler.add([
       SETTINGS,
       'changed::hot-keys',
       () => {
+        if (this._hotKeysIdleId) {
+          GLib.source_remove(this._hotKeysIdleId)
+          this._hotKeysIdleId = 0
+        }
         if (SETTINGS.get_boolean('hot-keys')) this._enableHotKeys()
         else this._disableHotKeys()
       },
@@ -352,7 +370,7 @@ export const Overview = class {
 
   _resetHotkeys() {
     this._disableHotKeys()
-    this._enableHotKeys()
+    if (SETTINGS.get_boolean('hot-keys')) this._enableHotKeys()
   }
 
   _enableHotKeys() {
@@ -362,6 +380,7 @@ export const Overview = class {
     let shortcutNumKeys = SETTINGS.get_string('shortcut-num-keys')
     let bothNumKeys = shortcutNumKeys == 'BOTH'
     let numRowKeys = shortcutNumKeys == 'NUM_ROW'
+    this._removedOpenHotkeys = Boolean(bothNumKeys || numRowKeys)
     let keys = []
     let prefixModifiers = Clutter.ModifierType.SUPER_MASK
 
@@ -386,6 +405,7 @@ export const Overview = class {
       keys.push('app-hotkey-kp-', 'app-shift-hotkey-kp-', 'app-ctrl-hotkey-kp-') // Key-pad numbers
     }
 
+    this._registeredHotkeys = []
     keys.forEach(function (key) {
       let modifiers = prefixModifiers
 
@@ -398,10 +418,12 @@ export const Overview = class {
 
       for (let i = 0; i < this._numHotkeys; i++) {
         let appNum = i
+        let name = key + (i + 1)
 
-        Utils.addKeybinding(key + (i + 1), SETTINGS, () =>
+        Utils.addKeybinding(name, SETTINGS, () =>
           this._activateApp(appNum, modifiers),
         )
+        this._registeredHotkeys.push(name)
       }
     }, this)
 
@@ -412,28 +434,23 @@ export const Overview = class {
   }
 
   _disableHotKeys() {
+    if (this._hotKeysIdleId) {
+      GLib.source_remove(this._hotKeysIdleId)
+      this._hotKeysIdleId = 0
+    }
     if (!this._hotKeysEnabled) return
 
-    let shortcutNumKeys = SETTINGS.get_string('shortcut-num-keys')
-    let keys = [
-      'app-hotkey-',
-      'app-shift-hotkey-',
-      'app-ctrl-hotkey-', // Regular numbers
-      'app-hotkey-kp-',
-      'app-shift-hotkey-kp-',
-      'app-ctrl-hotkey-kp-', // Key-pad numbers
-    ]
-
-    keys.forEach(function (key) {
-      for (let i = 0; i < this._numHotkeys; i++) {
-        Utils.removeKeybinding(key + (i + 1))
-      }
-    }, this)
+    const restoreOpen = this._removedOpenHotkeys
+    this._removedOpenHotkeys = false
+    for (const name of this._registeredHotkeys ?? []) {
+      Utils.removeKeybinding(name)
+    }
+    this._registeredHotkeys = []
 
     if (Main.wm._switchToApplication) {
-      let gsSettings = new Gio.Settings({
+      let gsSettings = (this._gsKeybindingsSettings ??= new Gio.Settings({
         schema_id: WindowManager.SHELL_KEYBINDINGS_SCHEMA,
-      })
+      }))
 
       for (let i = 1; i < 10; ++i) {
         Utils.addKeybinding(
@@ -442,7 +459,7 @@ export const Overview = class {
           Main.wm._switchToApplication.bind(Main.wm),
         )
 
-        if (shortcutNumKeys == 'BOTH' || shortcutNumKeys == 'NUM_ROW')
+        if (restoreOpen)
           Utils.addKeybinding(
             GS_OPEN_HOTKEYS_KEY + i,
             gsSettings,

@@ -15,7 +15,16 @@ const CommandMenuPopup = GObject.registerClass(
       super._init(0.5);
       this.commands = cmds;
       this.commandMenuSettings = settings;
+      this._itemsPopulated = false;
       this.redrawMenu();
+      const origOpen = this.menu.open.bind(this.menu);
+      this.menu.open = animate => {
+        if (!this._itemsPopulated) {
+          this._itemsPopulated = true;
+          this.populateMenuItems(this.menu, this.commands.menu, 0);
+        }
+        return origOpen(animate);
+      };
     }
 
     loadIcon(icon, style_class) {
@@ -132,7 +141,6 @@ const CommandMenuPopup = GObject.registerClass(
           command: "gnome-extensions prefs alienware-topbar@hsx2coder"
         }];
       }
-      this.populateMenuItems(this.menu, this.commands.menu, 0);
     }
   });
 
@@ -142,15 +150,19 @@ export default class CommandMenuExtension extends Extension {
     this.cmdMenus = [];
     this._settings = null;
     this._settingsIds = [];
+    this._cancellable = null;
   }
 
   reloadExtension() {
+    this._cancellable?.cancel();
+    this._cancellable = new Gio.Cancellable();
     this.cmdMenus.forEach(m => m.destroy());
     this.cmdMenus = [];
     this._loadMenus();
   }
 
   enable() {
+    this._cancellable = new Gio.Cancellable();
     this._settings = this.getSettings();
     this._settingsIds.push(this._settings.connect('changed::restart-counter', () => {
       this.reloadExtension();
@@ -162,6 +174,8 @@ export default class CommandMenuExtension extends Extension {
   }
 
   disable() {
+    this._cancellable?.cancel();
+    this._cancellable = null;
     this._settingsIds.forEach(s => this._settings.disconnect(s));
     this._settingsIds = [];
     this.cmdMenus.forEach(m => m.destroy());
@@ -173,42 +187,9 @@ export default class CommandMenuExtension extends Extension {
     let filePath = this._settings.get_string('config-filepath');
     if (filePath.startsWith('~/')) filePath = GLib.build_filenamev([GLib.get_home_dir(), filePath.substring(2)]);
     const file = Gio.file_new_for_path(filePath);
-    const menus = [];
-    try {
-      let [ok, contents, _] = file.load_contents(null);
-      if (!ok) throw Error();
-      const decoder = new TextDecoder();
-      const json = JSON.parse(decoder.decode(contents));
-      if (json instanceof Array && json.length && (json[0] instanceof Array || (json[0] instanceof Object && json[0]['menu'] instanceof Array))) {
-        json.forEach(j => menus.push(parseMenu(j)));
-      } else {
-        menus.push(parseMenu(json));
-      }
-    } catch (err) {
-      // A missing config file is the normal "no command menus configured"
-      // case: stay silent. Only a file that exists but fails to parse is a
-      // real error worth logging.
-      if (file.query_exists(null)) {
-        logError(err, `${this.uuid}: failed to parse command menu`);
-      }
-      menus.push({ menu: [] });
-    }
+    const cancellable = this._cancellable;
 
-    menus.forEach((menu, i) => {
-      const role = `commandMenu2_${i}`;
-      if (Main.panel.statusArea[role]) {
-        try { Main.panel.statusArea[role].destroy(); } catch (_) {}
-        delete Main.panel.statusArea[role];
-      }
-      const popup = new CommandMenuPopup(menu, this._settings);
-      // null/undefined index means "Auto" (same rule as the prefs UI); fall back to 1
-      const index = (menu.index !== undefined && menu.index !== null && Number.isInteger(+menu.index)) ? +menu.index : 1;
-      const pos = ['left', 'center', 'right'].includes(menu.position) ? menu.position : 'left';
-      Main.panel.addToStatusArea(role, popup, index, pos);
-      this.cmdMenus.push(popup);
-    });
-
-    function parseMenu(obj) {
+    const parseMenu = obj => {
       if (obj instanceof Object && obj.menu instanceof Array) {
         return { ...obj, menu: [...obj.menu] };
       } else if (obj instanceof Array) {
@@ -216,6 +197,47 @@ export default class CommandMenuExtension extends Extension {
       } else {
         return { menu: [] };
       }
-    }
+    };
+
+    const applyMenus = menus => {
+      if (cancellable?.is_cancelled() || !this._settings)
+        return;
+      menus.forEach((menu, i) => {
+        const role = `commandMenu2_${i}`;
+        if (Main.panel.statusArea[role]) {
+          try { Main.panel.statusArea[role].destroy(); } catch (_) {}
+          delete Main.panel.statusArea[role];
+        }
+        const popup = new CommandMenuPopup(menu, this._settings);
+        // null/undefined index means "Auto" (same rule as the prefs UI); fall back to 1
+        const index = (menu.index !== undefined && menu.index !== null && Number.isInteger(+menu.index)) ? +menu.index : 1;
+        const pos = ['left', 'center', 'right'].includes(menu.position) ? menu.position : 'left';
+        Main.panel.addToStatusArea(role, popup, index, pos);
+        this.cmdMenus.push(popup);
+      });
+    };
+
+    file.load_contents_async(cancellable, (_f, res) => {
+      if (cancellable?.is_cancelled() || !this._settings)
+        return;
+      const menus = [];
+      try {
+        const [ok, contents] = file.load_contents_finish(res);
+        if (!ok) throw new Error('empty');
+        const json = JSON.parse(new TextDecoder().decode(contents));
+        if (json instanceof Array && json.length && (json[0] instanceof Array || (json[0] instanceof Object && json[0]['menu'] instanceof Array))) {
+          json.forEach(j => menus.push(parseMenu(j)));
+        } else {
+          menus.push(parseMenu(json));
+        }
+      } catch (err) {
+        if (!err?.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.NOT_FOUND) &&
+            !err?.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.CANCELLED)) {
+          logError(err, `${this.uuid}: failed to parse command menu`);
+        }
+        menus.push({ menu: [] });
+      }
+      applyMenus(menus);
+    });
   }
 }

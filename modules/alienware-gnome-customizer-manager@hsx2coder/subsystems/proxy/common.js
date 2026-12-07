@@ -269,9 +269,14 @@ export function helperVersion(path) {
     return m ? Number(m[1]) : 0;
 }
 
-/** Version of the helper shipped next to this file. */
-export const BUNDLED_HELPER_VERSION = helperVersion(
-    GLib.build_filenamev([SYSTEM_DIR, 'alienware-proxy-helper']));
+let _bundledHelperVersion = null;
+export function getBundledHelperVersion() {
+    if (_bundledHelperVersion === null) {
+        _bundledHelperVersion = helperVersion(
+            GLib.build_filenamev([SYSTEM_DIR, 'alienware-proxy-helper']));
+    }
+    return _bundledHelperVersion;
+}
 
 /** @returns {string|null} path of the installed sing-box */
 export function findSingBox() {
@@ -285,18 +290,40 @@ export function findSingBox() {
  *               updates it
  * 'ready'
  *
- * Plain stat()s and one small read: cheap enough to call on every click.
+ * Plain stat()s and one small read: cached for 60s across lock/unlock cycles.
  */
+let _installStateCache = null;
+let _installStateCacheAt = 0;
+const INSTALL_STATE_TTL_US = 60 * 1000000;
+
+export function invalidateInstallStateCache() {
+    _installStateCache = null;
+    _installStateCacheAt = 0;
+}
+
 export function installState() {
+    const now = GLib.get_monotonic_time();
+    if (_installStateCache !== null && (now - _installStateCacheAt) < INSTALL_STATE_TTL_US)
+        return _installStateCache;
+
+    let state = 'ready';
     if (!findSingBox())
-        return 'no-singbox';
-    if (!GLib.file_test(HELPER, GLib.FileTest.IS_EXECUTABLE) ||
+        state = 'no-singbox';
+    else if (!GLib.file_test(HELPER, GLib.FileTest.IS_EXECUTABLE) ||
         !GLib.file_test(UNIT_FILE, GLib.FileTest.EXISTS) ||
         !GLib.file_test(POLICY_FILE, GLib.FileTest.EXISTS))
-        return 'no-helper';
-    if (helperVersion(HELPER) < BUNDLED_HELPER_VERSION)
-        return 'outdated';
-    return 'ready';
+        state = 'no-helper';
+    else if (helperVersion(HELPER) < getBundledHelperVersion())
+        state = 'outdated';
+
+    if (state === 'ready') {
+        _installStateCache = state;
+        _installStateCacheAt = now;
+    } else {
+        _installStateCache = null;
+        _installStateCacheAt = 0;
+    }
+    return state;
 }
 
 /**

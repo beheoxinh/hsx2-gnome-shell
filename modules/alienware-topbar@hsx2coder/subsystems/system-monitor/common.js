@@ -263,4 +263,31 @@ function* scan_sensors(sensor_type) {
         Object.entries(sensors).sort(([a], [b]) => byNumericName(a, b)));
 }
 
-export { parse_bytearray, check_sensors, prefetch_sensors };
+// Fullscreen games hide Main.layoutManager.panelBox (unmapping the primary
+// bar) while actor.visible stays true; gating on actorVisible instead of
+// is_mapped() keeps CloneTopBar live on secondary monitors and preserves
+// in-game graph history, while still parking updates when outputs are off,
+// the session is blanked/locked, or the metric itself is turned off.
+function shouldSkipElementUpdate({
+    monitorsCount = 0,
+    monitorsOff = false,
+    isLocked = false,
+    shieldLocked = false,
+    shieldActive = false,
+    lockAnimating = false,
+    menuOpen = false,
+    actorVisible = false,
+} = {}) {
+    if (monitorsCount <= 0 ||
+        monitorsOff ||
+        isLocked ||
+        shieldLocked ||
+        shieldActive ||
+        lockAnimating)
+        return true;
+    if (!menuOpen && !actorVisible)
+        return true;
+    return false;
+}
+
+export { parse_bytearray, check_sensors, prefetch_sensors, shouldSkipElementUpdate };

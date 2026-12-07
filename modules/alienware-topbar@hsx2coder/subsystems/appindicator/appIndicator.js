@@ -57,36 +57,56 @@ const PIXMAPS_FORMAT = Cogl.PixelFormat.ARGB_8888;
 const GENERIC_EXECUTABLES =
     /^(python[\d.]*|node(js)?|electron\d*|java|sh|bash|dash|zsh|perl|ruby|gjs|mono|wine.*|bwrap|flatpak(-spawn)?|env|nohup|setsid)$/;
 
-function readProcFile(pid, name) {
-    try {
-        return new TextDecoder().decode(GLib.file_get_contents(`/proc/${pid}/${name}`)[1]);
-    } catch {
-        return ''; // the process is gone or not ours to inspect
-    }
+const _pidAppCache = new Map();
+const MAX_PID_APP_CACHE = 128;
+
+function readProcFileAsync(pid, name, cancellable) {
+    return new Promise(resolve => {
+        const file = Gio.File.new_for_path(`/proc/${pid}/${name}`);
+        file.load_contents_async(cancellable ?? null, (_f, res) => {
+            try {
+                const [ok, bytes] = file.load_contents_finish(res);
+                resolve(ok ? new TextDecoder().decode(bytes) : '');
+            } catch {
+                resolve(''); // process gone, cancelled, or not ours to inspect
+            }
+        });
+    });
 }
 
-function exeName(pid) {
-    try {
-        // an updated app still runs the replaced binary: "<path> (deleted)"
-        return GLib.path_get_basename(GLib.file_read_link(`/proc/${pid}/exe`))
-            .replace(/ \(deleted\)$/, '');
-    } catch {
-        return '';
-    }
+function exeNameAsync(pid, cancellable) {
+    return new Promise(resolve => {
+        const file = Gio.File.new_for_path(`/proc/${pid}/exe`);
+        file.query_info_async('standard::symlink-target',
+            Gio.FileQueryInfoFlags.NOFOLLOW_SYMLINKS,
+            GLib.PRIORITY_DEFAULT, cancellable ?? null, (_f, res) => {
+                try {
+                    const info = file.query_info_finish(res);
+                    const target = info.get_symlink_target() ?? '';
+                    resolve(target
+                        ? GLib.path_get_basename(target).replace(/ \(deleted\)$/, '')
+                        : '');
+                } catch {
+                    resolve('');
+                }
+            });
+    });
 }
 
 // Whether the process is the one its app unit was started for, not one
 // that app started (a terminal's shell, an IDE's or an assistant's
 // commands): above it inside the unit there are only wrappers (sh, env…).
-function isUnitMainProcess(pid, unit) {
-    let parent = parentPidFromStat(readProcFile(pid, 'stat'));
+async function isUnitMainProcess(pid, unit, cancellable) {
+    let parent = parentPidFromStat(await readProcFileAsync(pid, 'stat', cancellable));
     for (let depth = 0; parent > 1 && depth < 32; depth++) {
-        const path = cgroupPath(readProcFile(parent, 'cgroup'));
+        if (cancellable?.is_cancelled())
+            return false;
+        const path = cgroupPath(await readProcFileAsync(parent, 'cgroup', cancellable));
         if (path !== unit && !path.startsWith(`${unit}/`))
             return true;
-        if (!GENERIC_EXECUTABLES.test(exeName(parent)))
+        if (!GENERIC_EXECUTABLES.test(await exeNameAsync(parent, cancellable)))
             return false;
-        parent = parentPidFromStat(readProcFile(parent, 'stat'));
+        parent = parentPidFromStat(await readProcFileAsync(parent, 'stat', cancellable));
     }
     return true;
 }
@@ -587,16 +607,26 @@ export class AppIndicator extends Signals.EventEmitter {
         const pid = await DBusUtils.getProcessId(this.busName, this._cancellable);
         if (this._destroyed)
             return null;
+        const cacheKey = pid ? `${pid}:${this.busName}:${this._id ?? ''}` : null;
+        if (cacheKey && _pidAppCache.has(cacheKey))
+            return _pidAppCache.get(cacheKey);
+        const cacheAndReturn = app => {
+            if (cacheKey && app) {
+                if (_pidAppCache.size >= MAX_PID_APP_CACHE)
+                    _pidAppCache.delete(_pidAppCache.keys().next().value);
+                _pidAppCache.set(cacheKey, app);
+            }
+            return app;
+        };
         const tracked = pid
             ? Shell.WindowTracker.get_default().get_app_from_pid(pid) : null;
         if (tracked)
-            return tracked;
+            return cacheAndReturn(tracked);
 
-        // A tray-only app has no window to match: try its executable, then
-        // the item's Title and Id, as a desktop file's (Startup)WMClass or
-        // name.
         const names = [];
-        const exe = pid ? exeName(pid) : '';
+        const exe = pid ? await exeNameAsync(pid, this._cancellable) : '';
+        if (this._destroyed)
+            return null;
         if (exe && !GENERIC_EXECUTABLES.test(exe))
             names.push(exe);
         names.push(this.title, this.id);
@@ -607,20 +637,20 @@ export class AppIndicator extends Signals.EventEmitter {
                 appSystem.lookup_desktop_wmclass(name) ??
                 appSystem.lookup_app(`${name}.desktop`);
             if (app)
-                return app;
+                return cacheAndReturn(app);
         }
 
         // Last, the systemd unit the app was launched in, named after its
         // desktop file. The unit also holds whatever the app started (a
         // terminal's shell, an IDE's run), which must not get its icon.
-        const unit = pid ? appUnitPath(cgroupPath(readProcFile(pid, 'cgroup'))) : '';
-        if (!unit || !isUnitMainProcess(pid, unit))
+        const unit = pid ? appUnitPath(cgroupPath(await readProcFileAsync(pid, 'cgroup', this._cancellable))) : '';
+        if (this._destroyed || !unit || !(await isUnitMainProcess(pid, unit, this._cancellable)))
             return null;
         for (const appId of appIdsFromUnit(unit)) {
             const app = appSystem.lookup_app(`${appId}.desktop`);
             const categories = app?.get_app_info()?.get_categories() ?? '';
             if (app && !categories.split(';').includes('TerminalEmulator'))
-                return app;
+                return cacheAndReturn(app);
         }
         return null;
     }

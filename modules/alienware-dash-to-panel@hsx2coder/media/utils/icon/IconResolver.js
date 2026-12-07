@@ -423,5 +423,4 @@ export function resolveDisplayName(playerName, manager) {
 export function clearIconCache() {
   _iconCache.clear();
   _monoCache.clear();
-  _invalidateAppList();
 }

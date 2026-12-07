@@ -389,7 +389,7 @@ class LockScreenStyle {
         zoom.set_pivot_point(0.5, 0.5);
         holder.add_child(zoom);
 
-        const file = this._customFile();
+        const file = this._heldFile ?? this._customFile();
         let background = null;
         if (file) {
             background = new Meta.Background({meta_display: global.display});
@@ -807,7 +807,28 @@ class LockScreenStyle {
         line.add_child(base);
         line.add_child(fill);
         line.add_child(sweep);
-        line.connect('notify::width', () => (sweep.width = Math.round(line.width * 0.28)));
+        let sweepLaterId = 0;
+        line.connect('notify::width', () => {
+            const targetW = Math.round(line.width * 0.28);
+            if (targetW === sweep.width || sweepLaterId)
+                return;
+            // Defer width mutation out of allocation so Mutter does not warn
+            // "needs an allocation" on the AuthPrompt ancestor chain.
+            sweepLaterId = global.compositor.get_laters().add(
+                Meta.LaterType.BEFORE_REDRAW, () => {
+                    sweepLaterId = 0;
+                    const w = Math.round(line.width * 0.28);
+                    if (w !== sweep.width)
+                        sweep.width = w;
+                    return GLib.SOURCE_REMOVE;
+                });
+        });
+        line.connect('destroy', () => {
+            if (sweepLaterId) {
+                global.compositor.get_laters().remove(sweepLaterId);
+                sweepLaterId = 0;
+            }
+        });
         const idx = prompt._inputWell.get_children().indexOf(prompt._mainBox);
         prompt._inputWell.insert_child_at_index(line, idx + 1);
         prompt._hsx2Line = {line, fill, sweep};

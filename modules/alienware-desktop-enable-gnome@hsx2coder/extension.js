@@ -43,6 +43,7 @@ function is_wayland_compositor() {
 
 // Once per shell process; see the constructor.
 let _oldProcessesKilled = false;
+let _nautilusSyncedOnce = false;
 
 // Respawn backoff for the desktop helper process.
 const RESPAWN_HEALTHY_US = 30 * 1000000;
@@ -112,9 +113,9 @@ function _destroyLockHandoff() {
         _releaseControlBus(handoff.bus);
 }
 
-function _parkForLock(process, bus) {
+function _parkForLock(process, bus, geometrySig = null) {
     _destroyLockHandoff();
-    const handoff = {process, bus, lockSignalId: 0, graceTimerId: 0};
+    const handoff = {process, bus, geometrySig, lockSignalId: 0, graceTimerId: 0};
     _lockHandoff = handoff;
     if (!Main.screenShield)
         return;
@@ -137,6 +138,7 @@ export default class DING extends Extension {
         this.data = {};
         this.data.isEnabled = false;
         this._geomIdleId = 0;
+        this._lastGeometrySig = null;
         this.data.launchDesktopId = 0;
         this.data.currentProcess = null;
         this.data.dbusTimeoutId = 0;
@@ -205,7 +207,7 @@ export default class DING extends Extension {
         // Locked: the helper and its D-Bus name outlive this instance and are
         // adopted by the next enable(). Unlocked: a real disable, nothing survives.
         if (bus?.connection && _isScreenLocked()) {
-            _parkForLock(proc, bus);
+            _parkForLock(proc, bus, this._lastGeometrySig);
         } else {
             if (proc)
                 _terminateDesktopProcess(proc);
@@ -280,10 +282,11 @@ export default class DING extends Extension {
      * Prefs does the install/remove itself when the switch is flipped.
      */
     _scheduleNautilusSync() {
-        if (this.data.nautilusSyncId)
+        if (_nautilusSyncedOnce || this.data.nautilusSyncId)
             return;
         this.data.nautilusSyncId = GLib.timeout_add_seconds(GLib.PRIORITY_LOW, 5, () => {
             this.data.nautilusSyncId = 0;
+            _nautilusSyncedOnce = true;
             try {
                 const result = NautilusSync.syncIfEnabled(Gio.File.new_for_path(this.path));
                 if (!result)
@@ -400,6 +403,7 @@ export default class DING extends Extension {
         if (handoff?.bus) {
             // Same D-Bus name and exported actions as before the lock; only the
             // handlers belong to this instance now.
+            this._lastGeometrySig = handoff.geometrySig ?? null;
             this.data.dbusConnectionId = handoff.bus.nameId;
             this._attachControlBus(handoff.bus);
             // Monitors and the usable area may have changed while locked.
@@ -474,7 +478,7 @@ export default class DING extends Extension {
             try {
                 // Force refresh margins from usable area and update desktop geometry
                 this.data.visibleArea._refreshMargins();
-                this.updateDesktopGeometry();
+                this.updateDesktopGeometry(true);
                 // Also trigger dash-to-panel sync if available
                 const dtpModule = Main.extensionManager?.lookup?.('alienware-hsx2coder-gnome@hsx2coder.github.com')?.stateObj?._loaded?.get('alienware-dash-to-panel@hsx2coder');
                 if (dtpModule?.panelManager?._setDesktopIconsMargins) {
@@ -613,7 +617,7 @@ export default class DING extends Extension {
     /**
      *
      */
-    updateDesktopGeometry() {
+    updateDesktopGeometry(force = false) {
         // the shell emits monitors/workareas-changed while tearing down,
         // after panelBox is disposed and without calling disable()
         if (isShellClosing())
@@ -622,13 +626,19 @@ export default class DING extends Extension {
         if (this._geomIdleId) {
             GLib.source_remove(this._geomIdleId);
         }
+        if (force)
+            this._lastGeometrySig = null;
         this._geomIdleId = GLib.idle_add(GLib.PRIORITY_DEFAULT_IDLE, () => {
             this._geomIdleId = 0;
             if (isShellClosing())
                 return GLib.SOURCE_REMOVE;
             if (this.data.actionGroup && (Main.layoutManager.monitors.length != 0)) {
-                this.data.actionGroup.change_action_state('desktopGeometry', this.getDesktopGeometry());
-                this.data.x11Manager.refreshWindowsPosition();
+                const {variant, sig} = this._buildDesktopGeometry();
+                if (sig !== this._lastGeometrySig) {
+                    this._lastGeometrySig = sig;
+                    this.data.actionGroup.change_action_state('desktopGeometry', variant);
+                    this.data.x11Manager.refreshWindowsPosition();
+                }
             }
             return GLib.SOURCE_REMOVE;
         });
@@ -637,12 +647,7 @@ export default class DING extends Extension {
         }
     }
 
-    /**
-     *
-     */
-    getDesktopGeometry() {
-
-        try {
+    _buildDesktopGeometry() {
         let desktopVariantList = [];
         let desktopList = [];
         const ws = global.workspace_manager.get_active_workspace();
@@ -667,8 +672,20 @@ export default class DING extends Extension {
             desktopList.push(monitorData);
         }
         this.data.x11Manager.setMonitorData(desktopList);
-        return new GLib.Variant('av', desktopVariantList);
-            } catch (e) {
+        return {
+            variant: new GLib.Variant('av', desktopVariantList),
+            sig: JSON.stringify(desktopList),
+            list: desktopList,
+        };
+    }
+
+    /**
+     *
+     */
+    getDesktopGeometry() {
+        try {
+            return this._buildDesktopGeometry().variant;
+        } catch (e) {
             logError(e, 'DING');
         }
     }
@@ -685,33 +702,45 @@ export default class DING extends Extension {
      *
      */
     doKillAllOldDesktopProcesses() {
-        let procFolder = Gio.File.new_for_path('/proc');
-        if (!procFolder.query_exists(null)) {
-            return;
-        }
-
-        let entries = [];
-        let fileEnum = null;
-        try {
-            // Only the name is needed; '*' made Gio stat every /proc entry.
-            fileEnum = procFolder.enumerate_children('standard::name', Gio.FileQueryInfoFlags.NONE, null);
-            let info;
-            while ((info = fileEnum.next_file(null))) {
-                let filename = info.get_name();
-                // Only pid directories can hold a process cmdline.
-                if (filename && /^[0-9]+$/.test(filename)) {
-                    entries.push(filename);
+        const procFolder = Gio.File.new_for_path('/proc');
+        const entries = [];
+        procFolder.enumerate_children_async(
+            'standard::name',
+            Gio.FileQueryInfoFlags.NONE,
+            GLib.PRIORITY_LOW,
+            null,
+            (_f, res) => {
+                let fileEnum = null;
+                try {
+                    fileEnum = procFolder.enumerate_children_finish(res);
+                } catch {
+                    return;
                 }
-            }
-        } catch (e) {
-            logError(e, 'DING /proc scan');
-        } finally {
-            try {
-                fileEnum?.close(null);
-            } catch (e) {}
-        }
-
-        this._killOldDesktopProcesses(entries);
+                const readBatch = () => {
+                    fileEnum.next_files_async(64, GLib.PRIORITY_LOW, null, (_e, batchRes) => {
+                        try {
+                            const files = fileEnum.next_files_finish(batchRes);
+                            if (!files || files.length === 0) {
+                                try { fileEnum.close(null); } catch (_) {}
+                                this._killOldDesktopProcesses(entries);
+                                return;
+                            }
+                            for (const info of files) {
+                                const filename = info.get_name();
+                                if (filename && /^[0-9]+$/.test(filename))
+                                    entries.push(filename);
+                            }
+                            readBatch();
+                        } catch (e) {
+                            try { fileEnum.close(null); } catch (_) {}
+                            logError(e, 'DING /proc scan');
+                            this._killOldDesktopProcesses(entries);
+                        }
+                    });
+                };
+                readBatch();
+            },
+        );
     }
 
     /**
@@ -826,6 +855,19 @@ export default class DING extends Extension {
         // The path. Allows the program to find translations, settings and modules.
         argv.push('-P');
         argv.push(GLib.build_filenamev([this.path, 'app']));
+        if (Main.layoutManager.monitors.length > 0) {
+            const {variant, sig, list} = this._buildDesktopGeometry();
+            this._lastGeometrySig = sig;
+            this.data.actionGroup?.change_action_state('desktopGeometry', variant);
+            argv.push('-M', `${Main.layoutManager.primaryIndex}`);
+            for (const d of list) {
+                argv.push(
+                    '-D',
+                    `${d.x}:${d.y}:${d.width}:${d.height}:${d.scaleFactor}:` +
+                    `${d.marginTop}:${d.marginBottom}:${d.marginLeft}:${d.marginRight}:${d.monitorIndex}`
+                );
+            }
+        }
 
         this.data.currentProcess = new LaunchSubprocess(0, 'DING');
         this.data.currentProcess.set_cwd(GLib.get_home_dir());

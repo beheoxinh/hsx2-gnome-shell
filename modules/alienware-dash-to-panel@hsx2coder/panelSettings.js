@@ -429,7 +429,8 @@ export function adjustMonitorSettings(settings) {
       updatedSettings[key] = monitorSettings[initialKey]
     })
 
-    setSettingsJson(settings, settingName, updatedSettings)
+    if (JSON.stringify(updatedSettings) !== JSON.stringify(monitorSettings))
+      setSettingsJson(settings, settingName, updatedSettings)
   }
 
   PANEL_MONITOR_SETTINGS.forEach(updateSettings)

@@ -14,6 +14,7 @@
 // along with this program; if not, write to the Free Software
 // Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
 
+import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import * as Extension from 'resource:///org/gnome/shell/extensions/extension.js';
 
 import * as StatusNotifierWatcher from './statusNotifierWatcher.js';
@@ -22,6 +23,7 @@ import * as TrayIconsManager from './trayIconsManager.js';
 import * as Util from './util.js';
 import {Logger} from './logger.js';
 import {SettingsManager} from './settingsManager.js';
+import {isLockAnimating} from '../../../../lib/shieldFx.js';
 
 export default class AppIndicatorExtension extends Extension.Extension {
     constructor(...args) {
@@ -32,8 +34,8 @@ export default class AppIndicatorExtension extends Extension.Extension {
 
         this._isEnabled = false;
         this._statusNotifierWatcher = null;
-        this._watchDog = new Util.NameWatcher(StatusNotifierWatcher.WATCHER_BUS_NAME);
-        this._watchDogVanishedId = this._watchDog.connect('vanished', () => this._maybeEnableAfterNameAvailable());
+        this._watchDog = null;
+        this._watchDogVanishedId = 0;
 
         // HACK: we want to leave the watchdog alive when disabling the extension,
         // but if we are being reloaded, we destroy it since it could be considered
@@ -44,7 +46,10 @@ export default class AppIndicatorExtension extends Extension.Extension {
 
         global['--appindicator-extension-on-reload'] = () => {
             Logger.debug('Reload detected, destroying old watchdog');
-            this._watchDog.destroy();
+            if (this._watchDogVanishedId && this._watchDog)
+                this._watchDog.disconnect(this._watchDogVanishedId);
+            this._watchDogVanishedId = 0;
+            this._watchDog?.destroy();
             this._watchDog = null;
         };
         /* eslint-enable no-undef */
@@ -52,6 +57,11 @@ export default class AppIndicatorExtension extends Extension.Extension {
 
     enable() {
         this._isEnabled = true;
+        if (!this._watchDog) {
+            this._watchDog = new Util.NameWatcher(StatusNotifierWatcher.WATCHER_BUS_NAME);
+            this._watchDogVanishedId = this._watchDog.connect('vanished',
+                () => this._maybeEnableAfterNameAvailable());
+        }
         SettingsManager.initialize(this);
         Util.tryCleanupOldIndicators();
         this._maybeEnableAfterNameAvailable();
@@ -65,6 +75,18 @@ export default class AppIndicatorExtension extends Extension.Extension {
         if (this._statusNotifierWatcher !== null) {
             this._statusNotifierWatcher.destroy();
             this._statusNotifierWatcher = null;
+        }
+        if (!(Main.sessionMode?.isLocked || Main.screenShield?.locked || isLockAnimating())) {
+            StatusNotifierWatcher.clearParkedItems();
+            Util.destroyDefaultTheme();
+        }
+
+        if (this._watchDog) {
+            if (this._watchDogVanishedId)
+                this._watchDog.disconnect(this._watchDogVanishedId);
+            this._watchDogVanishedId = 0;
+            this._watchDog.destroy();
+            this._watchDog = null;
         }
 
         SettingsManager.destroy();

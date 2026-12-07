@@ -9,6 +9,7 @@ import * as PopupMenu from 'resource:///org/gnome/shell/ui/popupMenu.js'
 import * as Main from 'resource:///org/gnome/shell/ui/main.js'
 
 import { SETTINGS } from './extension.js'
+import { isSuiteBuilding } from '../../lib/shieldFx.js'
 
 const TAG = '[BT]'
 const BLUEZ_SERVICE = 'org.bluez'
@@ -105,6 +106,7 @@ export const BluetoothStatus = GObject.registerClass(
       this._bluezSubId = 0
       this._debounceId = 0
       this._initIdleId = 0
+      this._pollDelayId = 0
       this._cancellable = new Gio.Cancellable()
       this._connecting = false
       this._connectFailLogged = false
@@ -168,6 +170,7 @@ export const BluetoothStatus = GObject.registerClass(
       }
 
       try {
+        this._menuBuilt = false
         this._deferredMenuIdleId = GLib.idle_add(GLib.PRIORITY_DEFAULT_IDLE, () => {
           this._deferredMenuIdleId = null
           if (this._isDestroyed) return GLib.SOURCE_REMOVE
@@ -175,10 +178,21 @@ export const BluetoothStatus = GObject.registerClass(
           try { Main.uiGroup.add_child(this.menu.actor); this.menu.actor.hide() } catch (e) {console.warn('[dash-to-panel] _init: ' + ((e && e.message) ? e.message : e)) }
           this._localMgr = new PopupMenu.PopupMenuManager(this)
           this._localMgr.addMenu(this.menu)
-          this._buildMenu()
+          const origOpen = this.menu.open.bind(this.menu)
+          this.menu.open = (animate) => {
+            if (!this._menuBuilt) {
+              this._menuBuilt = true
+              try { this._buildMenu() } catch (e) {
+                logError(e, `${TAG} menu build failed`)
+              }
+            }
+            return origOpen(animate)
+          }
           this.menu.connect('open-state-changed', (_menu, isOpen) => {
             if (isOpen) {
-              try { this._rebuildMenuItems() } catch (e) {
+              try {
+                this._rebuildMenuItems()
+              } catch (e) {
                 logError(e, `${TAG} menu rebuild failed`)
               }
             }
@@ -192,11 +206,24 @@ export const BluetoothStatus = GObject.registerClass(
       try {
         this._initIdleId = GLib.idle_add(GLib.PRIORITY_DEFAULT_IDLE, () => {
           this._initIdleId = 0
-          try { this._connectAndPoll() } catch (e) {
-            logError(e, `${TAG} init poll failed`)
-          }
+          if (this._isDestroyed) return GLib.SOURCE_REMOVE
           try { this._attachToDTP() } catch (e) {
             logError(e, `${TAG} attach failed`)
+          }
+          if (isSuiteBuilding()) {
+            this._pollDelayId = GLib.timeout_add(GLib.PRIORITY_LOW, 1000, () => {
+              this._pollDelayId = 0
+              if (!this._isDestroyed) {
+                try { this._connectAndPoll() } catch (e) {
+                  logError(e, `${TAG} init poll failed`)
+                }
+              }
+              return GLib.SOURCE_REMOVE
+            })
+          } else {
+            try { this._connectAndPoll() } catch (e) {
+              logError(e, `${TAG} init poll failed`)
+            }
           }
           return GLib.SOURCE_REMOVE
         })
@@ -652,6 +679,7 @@ export const BluetoothStatus = GObject.registerClass(
     }
 
     _rebuildMenuItems() {
+      if (!this._deviceSection) return
       const hidden = this._getHiddenDevices()
       this._updateTitle()
       this._rowRefs = new Map()
@@ -798,6 +826,7 @@ export const BluetoothStatus = GObject.registerClass(
       }
       if (this._debounceId) { try { GLib.source_remove(this._debounceId) } catch (_) {} this._debounceId = 0 }
       if (this._initIdleId) { try { GLib.source_remove(this._initIdleId) } catch (_) {} this._initIdleId = 0 }
+      if (this._pollDelayId) { try { GLib.source_remove(this._pollDelayId) } catch (_) {} this._pollDelayId = 0 }
       if (this._panelsCreatedId) { try { global.dashToPanel?.disconnect(this._panelsCreatedId) } catch (_) {} this._panelsCreatedId = 0 }
       this._omProxy = null
       if (this._deferredMenuIdleId) {

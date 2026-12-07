@@ -5,6 +5,7 @@ import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import { getThemeDirs, getModeThemeDirs, lookupThemeSchema } from './util.js';
 
 const SETTINGS_KEY = 'name';
+let _resolvedThemeCache = {name: null, path: null};
 
 export class UserShellThemeSubsystem {
     _settings = null;
@@ -83,6 +84,10 @@ export class UserShellThemeSubsystem {
 
         let stylesheet = null;
         const themeName = this._settings.get_string(SETTINGS_KEY);
+        const currentPath = Main.getThemeStylesheet()?.get_path() ?? null;
+        if (themeName && _resolvedThemeCache.name === themeName &&
+            _resolvedThemeCache.path && currentPath === _resolvedThemeCache.path)
+            return;
         try {
             if (!themeName) {
                 // '' means "Default". Returning early here left the previous
@@ -125,7 +130,9 @@ export class UserShellThemeSubsystem {
             // rebuilding stage views), and at login the User Themes extension,
             // which reads the same key, has usually loaded it already.
             const current = Main.getThemeStylesheet()?.get_path() ?? null;
-            if (current === Gio.File.new_for_path(stylesheet).get_path())
+            const resolvedPath = Gio.File.new_for_path(stylesheet).get_path();
+            _resolvedThemeCache = {name: themeName, path: resolvedPath};
+            if (current === resolvedPath)
                 return;
 
             log(`[UserShellTheme] loading user theme: ${stylesheet}`);

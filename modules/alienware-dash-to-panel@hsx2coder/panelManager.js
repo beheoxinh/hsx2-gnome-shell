@@ -56,6 +56,7 @@ import {
   WorkspacesView,
 } from 'resource:///org/gnome/shell/ui/workspacesView.js'
 import { isShellClosing } from '../../lib/shellClosing.js'
+import { isLoginBuilding } from '../../lib/shieldFx.js'
 
 // vfunc overrides go through Gi.hook_up_vfunc, and GJS keeps every function
 // it ever hooked up for the life of the shell, restore or not. A function
@@ -125,7 +126,7 @@ export const PanelManager = class {
    * @returns {Promise<boolean>} false when cancelled before the end
    */
   async enableStaged(turns) {
-    if (!(await turns.next())) return false
+    if (!(await turns.nextFrame())) return false
 
     const plan = this._beginEnable()
     // the layout the plan was made for, see _onMonitorsChanged
@@ -139,7 +140,7 @@ export const PanelManager = class {
     // Panel.enable() leaves its geometry reset to the turns below
     this._stagedResets = true
     for (const [i, entry] of plan.entries()) {
-      if (i > 0 && !(await turns.next())) return false
+      if (i > 0 && !(await turns.nextFrame())) return false
       // Panel.vfunc_allocate() only allocates the elements grouped by
       // updateElementPositions(), which enable() runs before the first frame
       // (_panelsCreated). Frames come between these turns: without it a new
@@ -148,8 +149,8 @@ export const PanelManager = class {
     }
     this._stagedResets = false
 
-    if (!(await turns.next())) return false
-    this._panelsCreated(signature)
+    if (!(await turns.nextFrame())) return false
+    this._panelsCreated(signature, true)
     this._enableGlobals()
 
     // The monitors-changed handlers were only connected just now: a change
@@ -161,9 +162,9 @@ export const PanelManager = class {
       this._onMonitorsChanged()
 
     for (const panel of [...this.allPanels]) {
-      if (!(await turns.next())) return false
+      if (!(await turns.nextFrame())) return false
       // a reset meanwhile rebuilt the panels; the new ones reset themselves
-      if (this.allPanels.includes(panel)) panel._resetGeometry()
+      if (this.allPanels.includes(panel)) panel._resetGeometry(false)
     }
 
     return true
@@ -231,14 +232,15 @@ export const PanelManager = class {
   }
 
   // signature: the monitor layout these panels were built for
-  _panelsCreated(signature) {
+  _panelsCreated(signature, skipElementPositions = false) {
     global.dashToPanel.panels = this.allPanels
     global.dashToPanel.emit('panels-created')
 
     this._setDesktopIconsMargins()
     this._lastMarginsSignature = null
 
-    this._updatePanelElementPositions()
+    if (!skipElementPositions)
+      this._updatePanelElementPositions()
 
     // see _onMonitorsChanged
     this._layoutSignature = signature
@@ -519,6 +521,7 @@ export const PanelManager = class {
         delete p.panelBox._dtpIndex
 
         p.clipContainer.remove_child(p.panelBox)
+        p.destroy()
         Utils.addChrome(p.panelBox, {
           affectsStruts: true,
           trackFullscreen: true,
@@ -526,6 +529,7 @@ export const PanelManager = class {
       }
 
       Main.layoutManager.removeChrome(p.clipContainer)
+      p.clipContainer.destroy()
     })
 
     if (Main.layoutManager.primaryMonitor) {
@@ -620,7 +624,7 @@ export const PanelManager = class {
       .join('|')
   }
 
-  _setDesktopIconsMargins() {
+  _setDesktopIconsMargins(immediate = false) {
     this._desktopIconsUsableArea?.resetMargins()
     this.allPanels.forEach((p) => {
       switch (p.geom.position) {
@@ -662,6 +666,14 @@ export const PanelManager = class {
           break
       }
     })
+    if (immediate) {
+      this._desktopIconsUsableArea?.flushMarginsNow()
+      const uuid = this._desktopIconsUsableArea?._UUID
+      this._lastMarginsTarget = uuid
+        ? Main.extensionManager.lookup(uuid)?.stateObj?.DesktopIconsUsableArea ?? null
+        : null
+      this._lastMarginsSignature = this._getMarginsSignature()
+    }
   }
 
   setFocusedMonitor(monitor) {
@@ -863,7 +875,7 @@ export const PanelManager = class {
   _createPanel(monitor, isStandalone) {
     let panelBox
     let panel
-    let clipContainer = new Clutter.Actor()
+    let clipContainer = new Clutter.Actor({ name: 'dtp-clip-container' })
 
     if (isStandalone) {
       panelBox = new Utils.createBoxLayout({ name: 'panelBox' })
@@ -873,6 +885,8 @@ export const PanelManager = class {
       panelBox.remove_child(Main.panel)
       Main.layoutManager.removeChrome(panelBox)
     }
+
+    if (isLoginBuilding()) panelBox.opacity = 0
 
     Utils.addChrome(clipContainer, { affectsInputRegion: false })
     clipContainer.add_child(panelBox)

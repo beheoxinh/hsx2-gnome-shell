@@ -12,6 +12,8 @@
  */
 
 import Clutter from 'gi://Clutter';
+import Gio from 'gi://Gio';
+import GLib from 'gi://GLib';
 import GObject from 'gi://GObject';
 import Meta from 'gi://Meta';
 import St from 'gi://St';
@@ -28,6 +30,8 @@ import * as Util from 'resource:///org/gnome/shell/misc/util.js';
 import * as Config from 'resource:///org/gnome/shell/misc/config.js';
 
 import {Extension} from 'resource:///org/gnome/shell/extensions/extension.js';
+import {isSuiteBuilding} from '../../lib/shieldFx.js';
+import {Turns} from '../../lib/turns.js';
 import {API} from './lib/API.js';
 import {ScreenshotBox} from './lib/ScreenshotBox.js';
 import {WorkspaceControl} from './subsystems/workspace-control.js';
@@ -46,6 +50,20 @@ import {ProxyController} from './subsystems/proxy/indicator.js';
 const ANIMATION_FACTORS = [0.01, 0.2, 0.6, 0.8, 1.3, 1.6, 2.8];
 
 export default class GnomeCustomizerManagerExtension extends Extension {
+    static shouldSkipStartupOverview(moduleDir) {
+        try {
+            const schemaDir = GLib.build_filenamev([moduleDir.get_path(), 'schemas']);
+            const GioSSS = Gio.SettingsSchemaSource;
+            const src = GLib.file_test(schemaDir, GLib.FileTest.IS_DIR)
+                ? GioSSS.new_from_directory(schemaDir, GioSSS.get_default(), false)
+                : GioSSS.get_default();
+            const schema = src.lookup('org.gnome.shell.extensions.gnome-customizer-manager', true);
+            return !!schema && new Gio.Settings({settings_schema: schema}).get_int('startup-status') === 0;
+        } catch {
+            return false;
+        }
+    }
+
     #api = null;
     #manager = null;
     #notifications = null;
@@ -54,8 +72,13 @@ export default class GnomeCustomizerManagerExtension extends Extension {
     #proxy = null;
     #dateMenu = null;
     #lockScreen = null;
+    #enabled = false;
+    #enableGen = 0;
+    #turns = null;
 
     enable() {
+        this.#enabled = true;
+        const gen = ++this.#enableGen;
         const shellVersion = Number.parseInt(
             Config.PACKAGE_VERSION.split('.')[0]
         );
@@ -81,6 +104,31 @@ export default class GnomeCustomizerManagerExtension extends Extension {
         this.#api.open();
 
         const settings = this.getSettings();
+
+        if (!isSuiteBuilding()) {
+            this.#startStep1(settings, shellVersion);
+            this.#startStep2(settings, shellVersion);
+            this.#startStep3();
+            log('[gnome-customizer-manager] API engine active');
+            return;
+        }
+
+        const turns = (this.#turns = new Turns());
+        return (async () => {
+            this.#startStep1(settings, shellVersion);
+            if (!(await turns.nextFrame()) || !this.#enabled || gen !== this.#enableGen)
+                return;
+            this.#startStep2(settings, shellVersion);
+            if (!(await turns.nextFrame()) || !this.#enabled || gen !== this.#enableGen)
+                return;
+            if (this.#turns === turns)
+                this.#turns = null;
+            this.#startStep3();
+            log('[gnome-customizer-manager] API engine active');
+        })();
+    }
+
+    #startStep1(settings, shellVersion) {
         this.#manager = new CustomizerManager(settings, this.#api);
         this.#manager.start();
 
@@ -99,6 +147,9 @@ export default class GnomeCustomizerManagerExtension extends Extension {
         } catch (e) {
             logError(e, '[GCM] proxy toggle start failed');
         }
+    }
+
+    #startStep2(settings, shellVersion) {
         try {
             this.#dateMenu = new DateMenuCustomizer(settings, this.#api, shellVersion);
             this.#dateMenu.start();
@@ -112,7 +163,9 @@ export default class GnomeCustomizerManagerExtension extends Extension {
         } catch (e) {
             logError(e, '[GCM] lock screen start failed');
         }
+    }
 
+    #startStep3() {
         try {
             const notifSettings = this.getSettings('org.gnome.shell.extensions.notification-configurator');
             this.#notifications = new NotificationConfiguratorSubsystem(notifSettings);
@@ -129,11 +182,13 @@ export default class GnomeCustomizerManagerExtension extends Extension {
         } catch (e) {
             logError(e, '[GCM] deferred style class flush failed');
         }
-
-        log('[gnome-customizer-manager] API engine active');
     }
 
     disable() {
+        this.#enabled = false;
+        this.#enableGen++;
+        this.#turns?.cancel();
+        this.#turns = null;
         // Each part stops on its own: a throw in one must not skip the rest.
         // A skipped #api.close() left GNOME's patched workspace layout and its
         // refcount behind, and lock/unlock runs disable() every time.

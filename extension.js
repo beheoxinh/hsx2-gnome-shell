@@ -4,6 +4,7 @@
 // patched function.
 import {guardClass} from './lib/guard.js';
 
+import Clutter from 'gi://Clutter';
 import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
 import Meta from 'gi://Meta';
@@ -22,10 +23,15 @@ import GnomeCustomizerManagerExtension from './modules/alienware-gnome-customize
 import {MODULES, buildSubMetadata} from './modules.js';
 import {runMigrations} from './migrations.js';
 import {
-    LockChromeFade, beginSuiteBuild, endSuiteBuild, installShieldFx,
-    isLockAnimating, isUnlocking, setSuiteActive, uninstallShieldFx,
+    LockChromeFade, WARMUP_OPACITY, afterNextFrame, beginSuiteBuild,
+    endSuiteBuild, installShieldFx, isLockAnimating, isLoginBuilding,
+    isUnlocking, setLoginBuilding, setSuiteActive, uninstallShieldFx,
+    whenSettled,
 } from './lib/shieldFx.js';
+import {prefetch_sensors} from './modules/alienware-topbar@hsx2coder/subsystems/system-monitor/common.js';
 import {Turns} from './lib/turns.js';
+
+const LOGIN_REVEAL_DEADLINE = 2500;
 
 const CLASS_REGISTRY = {
     'alienware-topbar@hsx2coder': TopbarExtension,
@@ -81,26 +87,26 @@ function withChromeUnmapped(fn) {
     }
 }
 
+let _uiBatchState = null;
+let _parkedStylesheets = null;
+
+function _splitClassNames(names) {
+    return String(names ?? '').split(/\s+/).filter(Boolean);
+}
+
 /**
- * Run `fn` with uiGroup's style class changes batched into one.
- *
- * The modules toggle dozens of marker classes on uiGroup while they start and
- * stop (63 per lock/unlock cycle with all modules on), and St restyles the
- * whole tree under uiGroup on every single add/remove: 8-30 ms each, over
- * 200 ms per cycle in total. While `fn` runs, add/remove/has on uiGroup work
- * on a pending list instead; afterwards the list is replayed onto the classes
- * uiGroup has at that moment (so a change made behind our back is kept) and
- * written in one go, which restyles once.
- *
- * Only JS callers that go through the uiGroup instance are batched, which is
- * every caller in the suite (lib/API.js, panel/api.js, alt-tab's api.js).
+ * Begin a refcounted uiGroup style-class batch. Nested calls share the outer
+ * pending list and flush once when the outermost batch closes.
  */
-function withBatchedUiClasses(fn) {
+function beginUiClassBatch() {
     const ug = Main.layoutManager.uiGroup;
+    if (_uiBatchState && _uiBatchState.ug === ug) {
+        _uiBatchState.depth++;
+        return;
+    }
     const ops = [];
-    const split = names => String(names ?? '').split(/\s+/).filter(Boolean);
     const current = () => {
-        const set = new Set(split(ug.get_style_class_name()));
+        const set = new Set(_splitClassNames(ug.get_style_class_name()));
         for (const [add, name] of ops) {
             if (add)
                 set.add(name);
@@ -109,28 +115,55 @@ function withBatchedUiClasses(fn) {
         }
         return set;
     };
+    const state = {ug, ops, current, depth: 1, forceRefresh: false};
+    _uiBatchState = state;
     ug.add_style_class_name = names => {
-        for (const name of split(names))
+        for (const name of _splitClassNames(names)) {
+            if (name === 'just-perfection-api-refresh-styles')
+                state.forceRefresh = true;
             ops.push([true, name]);
+        }
     };
     ug.remove_style_class_name = names => {
-        for (const name of split(names))
+        for (const name of _splitClassNames(names)) {
+            if (name === 'just-perfection-api-refresh-styles')
+                state.forceRefresh = true;
             ops.push([false, name]);
+        }
     };
     ug.has_style_class_name = name => current().has(name);
+}
+
+function endUiClassBatch() {
+    const state = _uiBatchState;
+    if (!state)
+        return;
+    state.depth--;
+    if (state.depth > 0)
+        return;
+    _uiBatchState = null;
+    const {ug, current, forceRefresh} = state;
+    const wanted = current();
+    delete ug.add_style_class_name;
+    delete ug.remove_style_class_name;
+    delete ug.has_style_class_name;
+    const now = new Set(_splitClassNames(ug.get_style_class_name()));
+    const same = now.size === wanted.size && [...wanted].every(c => now.has(c));
+    if (!same)
+        ug.set_style_class_name([...wanted].join(' ') || null);
+    else if (forceRefresh)
+        ug.style_changed();
+}
+
+/**
+ * Run `fn` with uiGroup's style class changes batched into one.
+ */
+function withBatchedUiClasses(fn) {
+    beginUiClassBatch();
     try {
         fn();
     } finally {
-        const wanted = current();
-        delete ug.add_style_class_name;
-        delete ug.remove_style_class_name;
-        delete ug.has_style_class_name;
-        const now = new Set(split(ug.get_style_class_name()));
-        const same = now.size === wanted.size && [...wanted].every(c => now.has(c));
-        if (!same)
-            ug.set_style_class_name([...wanted].join(' ') || null);
-        else if (ops.length > 0)
-            ug.style_changed(); // an add+remove pair is used to force a restyle
+        endUiClassBatch();
     }
 }
 
@@ -148,9 +181,19 @@ export default class AlienwareSuiteExtension extends Extension {
         this._togglesWatched = false;
         this._validEnableKeys = null;
         this._lockFade = null;      // LockChromeFade with the teardown pending
-        this._building = false;     // an unlock fade is waiting on our rebuild
+        this._building = false;     // an unlock or login build is in flight
         this._buildToken = null;    // identifies the build in flight
         this._keyBaseline = null;   // Main.wm keybinding modes before the build
+        this._startupCompleteId = 0;
+        this._heldStartupOverview = false;
+        this._loginPanelHidden = false;
+        this._pendingLoginBuild = false;
+        this._loginPrefetchCancel = null;
+        this._cancelLoginReveal = null;
+        this._loginChildAddedId = 0;
+        this._holdingUiBatch = false;
+        this._loadedTheme = null;
+        this._themeChangedId = 0;
     }
 
     enable() {
@@ -164,10 +207,17 @@ export default class AlienwareSuiteExtension extends Extension {
         const fade = this._lockFade;
         this._lockFade = null;
 
-        // An unlock loads them as the first step of the staged build instead:
-        // this enable() runs inside popMode, on top of the shell's own work.
-        if (!fade && !isUnlocking())
-            this._loadStylesheetsUnmapped();
+        // An unlock (and cold login) adopts/loads them as the first step of the
+        // staged build instead: this enable() runs inside popMode or _startingUp,
+        // on top of the shell's own work.
+        const coldLogin = !fade && !!Main.layoutManager._startingUp;
+        const currentTheme = St.ThemeContext.get_for_stage(global.stage)?.get_theme() ?? null;
+        if ((!fade && !isUnlocking() && !coldLogin) || (fade && this._loadedTheme !== currentTheme))
+            this._ensureStylesheetsLoaded();
+        if (!this._themeChangedId) {
+            const ctx = St.ThemeContext.get_for_stage(global.stage);
+            this._themeChangedId = ctx.connect('changed', () => this._onThemeContextChanged());
+        }
         this._suiteSettings = this.getSettings();
 
         // before any module reads its schema, so a returning user keeps the
@@ -197,6 +247,58 @@ export default class AlienwareSuiteExtension extends Extension {
             });
         }
 
+        // Defer login module build until GNOME's startup animation finishes so
+        // the shell doesn't stutter during its opening transition, while still
+        // applying the startup-overview preference before _prepareStartupAnimation().
+        if (!fade && Main.layoutManager._startingUp) {
+            const skipOverview = this._shouldSkipStartupOverview();
+            let hideOverviewOnComplete = false;
+            if (skipOverview) {
+                if (!Main.overview?.visible) {
+                    Main.sessionMode.hasOverview = false;
+                    Main.layoutManager.startInOverview = false;
+                    this._heldStartupOverview = true;
+                } else {
+                    // runStartupAnimation() is already in flight (awaiting
+                    // ensureAllocation); hiding overviewGroup now would hang
+                    // _doStartupAnimation(). Hide cleanly on startup-complete.
+                    hideOverviewOnComplete = true;
+                }
+            }
+            setLoginBuilding(true);
+            if (Main.layoutManager.panelBox) {
+                Main.layoutManager.panelBox.opacity = 0;
+                this._loginPanelHidden = true;
+            }
+            if (this._validEnableKeys.has('enable-topbar') &&
+                this._suiteSettings.get_boolean('enable-topbar')) {
+                this._loginPrefetchCancel?.cancel();
+                this._loginPrefetchCancel = new Gio.Cancellable();
+                prefetch_sensors(['temp', 'fan'], this._loginPrefetchCancel).catch(() => {});
+            }
+            this._startupCompleteId = Main.layoutManager.connect('startup-complete', () => {
+                Main.layoutManager.disconnect(this._startupCompleteId);
+                this._startupCompleteId = 0;
+                this._pendingLoginBuild = false;
+                if (this._heldStartupOverview) {
+                    Main.sessionMode.hasOverview = true;
+                    this._heldStartupOverview = false;
+                }
+                if (hideOverviewOnComplete && Main.overview?.visible)
+                    Main.overview.hide();
+                if (!this._suiteSettings)
+                    return;
+                if (!this._isSessionSettled()) {
+                    this._pendingLoginBuild = true;
+                    this._waitForSettledSession();
+                    return;
+                }
+                this._beginBuild();
+                this._enableModules({isLogin: true});
+            });
+            return;
+        }
+
         // The shell enables an extension as soon as its session mode matches.
         // During a lock/unlock the mode can flip back and forth, so building
         // every module (topbar clones, desktop icons, dash) inside that window
@@ -215,6 +317,36 @@ export default class AlienwareSuiteExtension extends Extension {
         }
 
         this._enableModules();
+    }
+
+    _shouldSkipStartupOverview() {
+        const valid = this._validEnableKeys;
+        const s = this._suiteSettings;
+        if (!valid || !s)
+            return false;
+        const modulesDir = this.dir.get_child('modules');
+        for (const def of MODULES) {
+            if (!valid.has(def.enableKey) || !s.get_boolean(def.enableKey))
+                continue;
+            const Klass = CLASS_REGISTRY[def.uuid];
+            if (Klass?.shouldSkipStartupOverview?.(modulesDir.get_child(def.uuid)))
+                return true;
+        }
+        return false;
+    }
+
+    _acquireUiBatch() {
+        if (this._holdingUiBatch)
+            return;
+        this._holdingUiBatch = true;
+        beginUiClassBatch();
+    }
+
+    _releaseUiBatch() {
+        if (!this._holdingUiBatch)
+            return;
+        this._holdingUiBatch = false;
+        endUiClassBatch();
     }
 
     _beginBuild() {
@@ -260,9 +392,13 @@ export default class AlienwareSuiteExtension extends Extension {
             // before actors are added to the stage.
             this._deferredEnableId = GLib.idle_add(GLib.PRIORITY_DEFAULT_IDLE, () => {
                 this._deferredEnableId = 0;
-                if (this._suiteSettings && this._isSessionSettled())
-                    this._enableModules();
-                else if (this._suiteSettings)
+                if (this._suiteSettings && this._isSessionSettled()) {
+                    const isLogin = this._pendingLoginBuild;
+                    this._pendingLoginBuild = false;
+                    if (isLogin)
+                        this._beginBuild();
+                    this._enableModules({isLogin});
+                } else if (this._suiteSettings)
                     this._waitForSettledSession();
                 return GLib.SOURCE_REMOVE;
             });
@@ -317,7 +453,7 @@ export default class AlienwareSuiteExtension extends Extension {
         return true;
     }
 
-    _enableModules() {
+    _enableModules(opts = {}) {
         const validKeys = this._validEnableKeys ?? new Set();
         // what Main.wm allowed before the modules added their keybindings;
         // the lock fade switches off everything added on top of it
@@ -330,7 +466,7 @@ export default class AlienwareSuiteExtension extends Extension {
             !!this._suiteSettings?.get_boolean(def.enableKey);
 
         if (this._building) {
-            this._buildStaged(wanted);
+            this._buildSequential(wanted, opts);
         } else {
             withBatchedUiClasses(() => {
                 for (const def of MODULES) {
@@ -355,64 +491,224 @@ export default class AlienwareSuiteExtension extends Extension {
         }
     }
 
-    /**
-     * The unlock rebuild, one step per main loop turn: the stylesheets, then
-     * one module per step. Done in one go it held the main loop for 700-800 ms
-     * on the headless testbed (230 ms in the longest single stretch), and
-     * every frame and pointer update waited behind it while the lock dialog
-     * sat frozen. Between steps the shell draws the frames that are due and
-     * handles input; the dialog stays up until the last step has settled
-     * (endSuiteBuild, then the settle probe in lib/shieldFx.js).
-     *
-     * The steps go through the suite's shared turn queue (lib/turns.js),
-     * with the staged work of the modules (dash-to-panel's panels and
-     * geometry resets, System Monitor's build): one job per main loop
-     * iteration. Separate PRIORITY_LOW idles ran in one batch with no frame
-     * between them. Steps one or two priorities lower were measured too: they
-     * were pushed back onto dash-to-panel's own bursts, and both the stalls
-     * and the build time got worse.
-     */
-    _buildStaged(wanted) {
-        // a disable()+enable() before this build ends starts a new build;
-        // only this build's steps and promises may continue or end it
-        const token = this._buildToken;
-        const pending = [];
-        const queue = MODULES.map(def => () => {
-            if (!wanted(def))
-                return;
-            withBatchedUiClasses(() => {
-                const result = this._enableModule(def);
-                if (result)
-                    pending.push(result); // dash-to-panel's and the topbar's async tail
-            });
-        });
-        if (!this._loadedStylesheets)
-            queue.unshift(() => this._loadStylesheetsUnmapped());
+    _collectPanelActors() {
+        const actors = new Set();
+        if (Main.layoutManager.panelBox)
+            actors.add(Main.layoutManager.panelBox);
+        for (const p of global.dashToPanel?.panels ?? []) {
+            if (p?.panelBox)
+                actors.add(p.panelBox);
+        }
+        for (const child of Main.layoutManager.uiGroup.get_children()) {
+            if (child.name === 'panelBox' || child._isClonePanelBox)
+                actors.add(child);
+        }
+        return actors;
+    }
 
-        const turns = this._turns = new Turns();
-        const step = () => {
-            if (this._buildToken !== token)
+    _installLoginHideWatcher() {
+        if (this._loginChildAddedId)
+            return;
+        const ug = Main.layoutManager.uiGroup;
+        if (!ug)
+            return;
+        this._loginChildAddedId = ug.connect('child-added', (_ug, child) => {
+            if (!isLoginBuilding())
                 return;
-            try {
-                queue.shift()();
-            } catch (e) {
-                logError(e, '[alienware-suite] unlock build step');
+            if (child?.name === 'panelBox' || child?._isClonePanelBox) {
+                child.opacity = 0;
+                return;
             }
-            if (queue.length > 0) {
-                turns.run(step);
-            } else {
-                Promise.allSettled(pending).then(() => {
-                    if (this._buildToken === token)
-                        this._endBuild();
-                });
+            const first = child?.get_first_child?.();
+            if (first?.name === 'panelBox')
+                first.opacity = 0;
+        });
+    }
+
+    _removeLoginHideWatcher() {
+        if (this._loginChildAddedId) {
+            try {
+                Main.layoutManager.uiGroup?.disconnect(this._loginChildAddedId);
+            } catch {}
+            this._loginChildAddedId = 0;
+        }
+    }
+
+    _startLoginReveal(token) {
+        this._cancelLoginReveal?.();
+        this._cancelLoginReveal = null;
+
+        let deadlineId = 0;
+        let cancelSettle = null;
+        let cancelFrame = null;
+        let done = false;
+
+        const stop = () => {
+            done = true;
+            if (deadlineId) {
+                GLib.source_remove(deadlineId);
+                deadlineId = 0;
+            }
+            cancelSettle?.();
+            cancelSettle = null;
+            cancelFrame?.();
+            cancelFrame = null;
+            if (this._cancelLoginReveal === cancel)
+                this._cancelLoginReveal = null;
+        };
+
+        const revealNow = () => {
+            if (done)
+                return;
+            stop();
+            this._removeLoginHideWatcher();
+            setLoginBuilding(false);
+            this._loginPanelHidden = false;
+            const animate = St.Settings.get().enable_animations;
+            const mode = Clutter.AnimationMode.EASE_OUT_QUAD;
+            for (const actor of this._collectPanelActors()) {
+                if (actor.opacity >= 255)
+                    continue;
+                actor.remove_transition('opacity');
+                if (animate)
+                    actor.ease({opacity: 255, duration: 320, mode});
+                else
+                    actor.opacity = 255;
             }
         };
-        // already inside the idle that follows the settled session
-        step();
+
+        const cancel = () => {
+            stop();
+        };
+        this._cancelLoginReveal = cancel;
+
+        deadlineId = GLib.timeout_add(GLib.PRIORITY_DEFAULT, LOGIN_REVEAL_DEADLINE, () => {
+            deadlineId = 0;
+            revealNow();
+            return GLib.SOURCE_REMOVE;
+        });
+
+        cancelSettle = whenSettled(() => {
+            cancelSettle = null;
+            if (done || (this._buildToken !== null && this._buildToken !== token))
+                return;
+            this._removeLoginHideWatcher();
+            setLoginBuilding(false);
+            for (const actor of this._collectPanelActors()) {
+                if (actor.opacity === 0)
+                    actor.opacity = WARMUP_OPACITY;
+            }
+            cancelFrame = afterNextFrame(() => {
+                cancelFrame = null;
+                revealNow();
+            }, 150);
+        }, 900);
+    }
+
+    /**
+     * Strictly sequential, frame-paced build for both unlock and login.
+     * Awaits each module's async enable() (and a painted compositor frame)
+     * before starting the next module, while holding a single uiGroup class
+     * batch so the stage restyles once at the end.
+     */
+    _buildSequential(wanted, {isLogin = false} = {}) {
+        const token = this._buildToken;
+        const turns = this._turns = new Turns();
+        this._acquireUiBatch();
+
+        const hideLoginPanels = () => {
+            for (const actor of this._collectPanelActors())
+                actor.opacity = 0;
+        };
+
+        if (isLogin) {
+            setLoginBuilding(true);
+            this._installLoginHideWatcher();
+            hideLoginPanels();
+        }
+
+        (async () => {
+            try {
+                if (!this._loadedStylesheets) {
+                    await this._ensureStylesheetsLoadedStaged(turns, () => this._buildToken !== token);
+                    if (this._buildToken !== token)
+                        return;
+                }
+
+                for (const def of MODULES) {
+                    if (this._buildToken !== token)
+                        return;
+                    if (!wanted(def))
+                        continue;
+
+                    const pending = this._enableModule(def);
+                    if (pending && typeof pending.then === 'function')
+                        await pending;
+
+                    if (this._buildToken !== token)
+                        return;
+                    if (isLogin)
+                        hideLoginPanels();
+                    if (!(await turns.nextFrame()) || this._buildToken !== token)
+                        return;
+                }
+
+                if (this._buildToken === token) {
+                    // Push panel margins to DING immediately instead of waiting
+                    // for PanelManager's 3s safety timer.
+                    const dtp = this._loaded.get('alienware-dash-to-panel@hsx2coder');
+                    dtp?.panelManager?._setDesktopIconsMargins?.(true);
+
+                    this._releaseUiBatch();
+                    if (isLogin)
+                        this._startLoginReveal(token);
+                    this._endBuild();
+                }
+            } catch (e) {
+                logError(e, '[alienware-suite] sequential build failed');
+                if (this._buildToken === token) {
+                    this._releaseUiBatch();
+                    if (isLogin)
+                        this._startLoginReveal(token);
+                    this._endBuild();
+                } else if (isLogin) {
+                    this._removeLoginHideWatcher();
+                    setLoginBuilding(false);
+                }
+            }
+        })();
     }
 
     disable() {
         this._stopWaitingForSession();
+        if (this._themeChangedId) {
+            try {
+                St.ThemeContext.get_for_stage(global.stage)?.disconnect(this._themeChangedId);
+            } catch {}
+            this._themeChangedId = 0;
+        }
+        if (this._startupCompleteId) {
+            Main.layoutManager.disconnect(this._startupCompleteId);
+            this._startupCompleteId = 0;
+        }
+        this._pendingLoginBuild = false;
+        this._loginPrefetchCancel?.cancel();
+        this._loginPrefetchCancel = null;
+        this._cancelLoginReveal?.();
+        this._cancelLoginReveal = null;
+        this._removeLoginHideWatcher();
+        setLoginBuilding(false);
+        if (this._heldStartupOverview) {
+            Main.sessionMode.hasOverview = true;
+            this._heldStartupOverview = false;
+        }
+        if (this._loginPanelHidden) {
+            for (const actor of this._collectPanelActors()) {
+                actor.remove_transition('opacity');
+                actor.opacity = 255;
+            }
+            this._loginPanelHidden = false;
+        }
         if (this._deferredEnableId) {
             GLib.source_remove(this._deferredEnableId);
             this._deferredEnableId = 0;
@@ -428,11 +724,15 @@ export default class AlienwareSuiteExtension extends Extension {
 
         this._lockFade?.teardownNow(); // never two pending teardowns
         const teardown = () =>
-            withChromeUnmapped(() => withBatchedUiClasses(() => this._teardown()));
+            withChromeUnmapped(() => withBatchedUiClasses(() => {
+                this._releaseUiBatch();
+                this._teardown();
+            }));
 
         // isLockAnimating() spans the extension system's whole disable loop;
         // the locked check keeps a user disable racing a lock out of it
         if (isLockAnimating() && this._isLockedState() && this._loaded.size > 0) {
+            withChromeUnmapped(() => this._releaseUiBatch());
             // Animated lock: the shell calls this inside pushMode, before the
             // lock dialog has drawn a single frame. Tearing down here is what
             // made the chrome vanish ahead of the lock screen (and stalled its
@@ -455,28 +755,91 @@ export default class AlienwareSuiteExtension extends Extension {
             uninstallShieldFx();
     }
 
-    /** Disable every module, then drop the suite and module stylesheets. */
+    /** Disable every module, then park (on lock) or unload stylesheets. */
     _teardown() {
-        for (const def of [...MODULES].reverse()) {
-            if (this._loaded.has(def.uuid))
-                this._disableModule(def);
+        withBatchedUiClasses(() => {
+            for (const def of [...MODULES].reverse()) {
+                if (this._loaded.has(def.uuid))
+                    this._disableModule(def);
+            }
+        });
+
+        if (this._isLockedState() && this._loadedStylesheets?.length) {
+            _parkedStylesheets = {
+                uris: this._loadedStylesheets,
+                theme: this._loadedTheme,
+            };
+            this._loadedStylesheets = null;
+            this._loadedTheme = null;
+            return;
         }
 
-        if (this._loadedStylesheets) {
+        const urisToUnload = new Set([
+            ...(this._loadedStylesheets ?? []),
+            ...(_parkedStylesheets?.uris ?? []),
+        ]);
+        if (urisToUnload.size > 0) {
             const theme = St.ThemeContext.get_for_stage(global.stage)?.get_theme();
             if (theme) {
-                for (const uri of this._loadedStylesheets) {
+                for (const uri of urisToUnload) {
                     try {
                         theme.unload_stylesheet(Gio.File.new_for_uri(uri));
                     } catch (e) {
-                        // A hash lookup miss in st_theme_unload_stylesheet() is a
-                        // silent no-op, so a stale entry is harmless here.
                         logError(e, `[alienware-suite] could not unload ${uri}`);
                     }
                 }
             }
-            this._loadedStylesheets = null;
         }
+        this._loadedStylesheets = null;
+        this._loadedTheme = null;
+        _parkedStylesheets = null;
+    }
+
+    /**
+     * Reuse parked stylesheets if St.Theme did not change across lock/unlock
+     * (0 ms, no CSS reparse or screenShieldGroup restyle); otherwise load fresh.
+     * @returns {boolean} true if stylesheets had to be loaded from disk
+     */
+    _ensureStylesheetsLoaded() {
+        const theme = St.ThemeContext.get_for_stage(global.stage)?.get_theme() ?? null;
+        if (this._loadedStylesheets && this._loadedTheme === theme)
+            return false;
+        if (_parkedStylesheets && _parkedStylesheets.theme === theme && theme) {
+            this._loadedStylesheets = _parkedStylesheets.uris;
+            this._loadedTheme = theme;
+            _parkedStylesheets = null;
+            return false;
+        }
+        _parkedStylesheets = null;
+        this._loadStylesheetsUnmapped();
+        return true;
+    }
+
+    /**
+     * If Main.loadTheme() replaced the St.Theme object (e.g. User Themes),
+     * re-attach the suite/module stylesheets so custom themes don't wipe them.
+     */
+    _onThemeContextChanged() {
+        if (!this._suiteSettings || !this._loadedStylesheets?.length)
+            return;
+        const theme = St.ThemeContext.get_for_stage(global.stage)?.get_theme() ?? null;
+        if (!theme || theme === this._loadedTheme)
+            return;
+        this._loadedTheme = theme;
+        const alreadyLoaded = new Set(
+            (theme.get_custom_stylesheets?.() ?? []).map(f => f.get_uri()));
+        const missing = this._loadedStylesheets.filter(uri => !alreadyLoaded.has(uri));
+        if (missing.length === 0)
+            return;
+        withChromeUnmapped(() => {
+            for (const uri of missing) {
+                try {
+                    theme.load_stylesheet(Gio.File.new_for_uri(uri));
+                } catch (e) {
+                    logError(e, `[alienware-suite] could not reload ${uri}`);
+                }
+            }
+        });
     }
 
     /**
@@ -508,14 +871,56 @@ export default class AlienwareSuiteExtension extends Extension {
      * and restyles got slower the longer the session ran. Owning the load
      * fixes both; suite.css goes first, where the shell used to put it.
      */
-    _loadStylesheets() {
-        const files = [];
+    /**
+     * Staged stylesheet loader for sequential builds: loads one stylesheet per
+     * frame turn so 90 KB of CSS never stalls a single frame.
+     * @returns {Promise<boolean>} true if any stylesheet was loaded from disk
+     */
+    async _ensureStylesheetsLoadedStaged(turns, isCancelled) {
+        const theme = St.ThemeContext.get_for_stage(global.stage)?.get_theme() ?? null;
+        if (this._loadedStylesheets && this._loadedTheme === theme)
+            return false;
+        if (_parkedStylesheets && _parkedStylesheets.theme === theme && theme) {
+            this._loadedStylesheets = _parkedStylesheets.uris;
+            this._loadedTheme = theme;
+            _parkedStylesheets = null;
+            return false;
+        }
+        _parkedStylesheets = null;
+        const files = this._discoverStylesheetFiles();
+        this._loadedStylesheets = [];
+        this._loadedTheme = theme;
+        if (!theme || files.length === 0) {
+            log(`[alienware-suite] 0/${files.length} stylesheet(s) registered`);
+            return false;
+        }
+        let loaded = 0;
+        for (let i = 0; i < files.length; i++) {
+            if (isCancelled?.())
+                return loaded > 0;
+            const file = files[i];
+            withChromeUnmapped(() => {
+                try {
+                    theme.load_stylesheet(file);
+                    this._loadedStylesheets.push(file.get_uri());
+                    loaded++;
+                } catch (e) {
+                    logError(e, `[alienware-suite] could not load ${file.get_path()}`);
+                }
+            });
+            if (i + 1 < files.length && (!(await turns.nextFrame()) || isCancelled?.()))
+                return loaded > 0;
+        }
+        log(`[alienware-suite] ${loaded}/${files.length} stylesheet(s) registered`);
+        return loaded > 0;
+    }
+
+    _discoverStylesheetFiles() {
+        const candidates = [];
         const own = this.dir.get_child('suite.css');
         if (own.query_exists(null))
-            files.push(own);
+            candidates.push(own);
         const modulesDir = this.dir.get_child('modules');
-        // Runs on every unlock: an enumerator left open is a file descriptor
-        // held until GC, and a throw here must not skip the suite's own sheet.
         let names = null;
         try {
             names = modulesDir.enumerate_children('standard::name', Gio.DIRECTORY_QUERY_FLAGS_NONE, null);
@@ -526,7 +931,7 @@ export default class AlienwareSuiteExtension extends Extension {
                     continue;
                 const css = child.get_child('stylesheet.css');
                 if (css.query_exists(null))
-                    files.push(css);
+                    candidates.push(css);
             }
         } catch (e) {
             logError(e, '[alienware-suite] listing module stylesheets');
@@ -536,27 +941,34 @@ export default class AlienwareSuiteExtension extends Extension {
             } catch {}
         }
 
+        const valid = [];
+        for (const file of candidates) {
+            let info;
+            try {
+                info = file.query_info('standard::type,standard::size',
+                    Gio.FileQueryInfoFlags.NONE, null);
+            } catch (e) {
+                logError(e, `[alienware-suite] could not stat ${file.get_path()}`);
+                continue;
+            }
+            if (info.get_file_type() !== Gio.FileType.REGULAR ||
+                info.get_size() === 0) {
+                log(`[alienware-suite] skipped ${file.get_path()}`);
+                continue;
+            }
+            valid.push(file);
+        }
+        return valid;
+    }
+
+    _loadStylesheets() {
+        const files = this._discoverStylesheetFiles();
         let loaded = 0;
         this._loadedStylesheets = [];
         try {
             const theme = St.ThemeContext.get_for_stage(global.stage).get_theme();
+            this._loadedTheme = theme;
             for (const file of files) {
-                // Guard the trust boundary: only existing, readable regular files
-                // reach the shell, so a missing stylesheet in any module can never
-                // corrupt the theme's custom stylesheet list.
-                let info;
-                try {
-                    info = file.query_info('standard::type,standard::size',
-                        Gio.FileQueryInfoFlags.NONE, null);
-                } catch (e) {
-                    logError(e, `[alienware-suite] could not stat ${file.get_path()}`);
-                    continue;
-                }
-                if (info.get_file_type() !== Gio.FileType.REGULAR ||
-                    info.get_size() === 0) {
-                    log(`[alienware-suite] skipped ${file.get_path()}`);
-                    continue;
-                }
                 try {
                     theme.load_stylesheet(file);
                     // Store the URI, never the GFile: a GFile captured from one
