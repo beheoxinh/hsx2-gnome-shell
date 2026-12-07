@@ -20,6 +20,11 @@ slowkeys-enable
 stickykeys-enable
 text-scaling-factor
 
+# ── org.gnome.desktop.background ──────────────────────────────────────────
+primary-color
+secondary-color
+color-shading-type
+
 # ── org.gnome.shell (not re-declared here) ────────────────────────────────
 current-workspace-only
 disabled-extensions

@@ -214,5 +214,98 @@
         <summary>Editor opened by "Edit Desktop"</summary>
         <description>"builtin" opens the suite's launcher editor. "text-editor" opens the .desktop file in the default text editor; system launchers are first copied to ~/.local/share/applications so the editor can save them.</description>
     </key>
+    <key type="b" name="background-enabled">
+        <default>false</default>
+        <summary>Enable Custom Background Manager</summary>
+        <description>Use the built-in multi-monitor and auto-slideshow background manager instead of the static GNOME wallpaper.</description>
+    </key>
+    <key type="s" name="background-folder">
+        <default>''</default>
+        <summary>Default wallpaper folder</summary>
+        <description>Folder containing background images used for automatic slideshow or fallback when a monitor has no custom folder.</description>
+    </key>
+    <key type="b" name="background-include-subfolders">
+        <default>false</default>
+        <summary>Include subfolders</summary>
+        <description>Scan nested subdirectories inside configured background folders.</description>
+    </key>
+    <key type="b" name="background-multi-monitor">
+        <default>false</default>
+        <summary>Different background per monitor</summary>
+        <description>Display an independent wallpaper on each connected monitor.</description>
+    </key>
+    <key type="b" name="background-per-monitor-folders">
+        <default>false</default>
+        <summary>Use per-monitor folders</summary>
+        <description>Allow configuring a dedicated wallpaper folder for each monitor connector.</description>
+    </key>
+    <key type="s" name="background-monitor-folders">
+        <default>'{}'</default>
+        <summary>Per-monitor folder mapping</summary>
+        <description>JSON map from monitor connector name to folder path.</description>
+    </key>
+    <key type="b" name="background-auto-change">
+        <default>true</default>
+        <summary>Automatically change background</summary>
+        <description>Advance wallpapers automatically on the configured interval.</description>
+    </key>
+    <key type="b" name="background-paused">
+        <default>false</default>
+        <summary>Pause slideshow</summary>
+        <description>Temporarily pause automatic background transitions while keeping manual Next background active.</description>
+    </key>
+    <key type="i" name="background-interval-seconds">
+        <range min="10" max="86400"/>
+        <default>300</default>
+        <summary>Slideshow interval in seconds</summary>
+        <description>Time between automatic background changes (10 to 86400 seconds).</description>
+    </key>
+    <key type="s" name="background-order">
+        <choices>
+            <choice value="shuffle"/>
+            <choice value="name-asc"/>
+            <choice value="name-desc"/>
+            <choice value="mtime-desc"/>
+        </choices>
+        <default>'shuffle'</default>
+        <summary>Background playback order</summary>
+        <description>Order in which wallpapers are selected: shuffle, name-asc, name-desc, or mtime-desc.</description>
+    </key>
+    <key type="s" name="background-style">
+        <choices>
+            <choice value="zoom"/>
+            <choice value="scaled"/>
+            <choice value="stretched"/>
+            <choice value="centered"/>
+            <choice value="wallpaper"/>
+        </choices>
+        <default>'zoom'</default>
+        <summary>Background fit style</summary>
+        <description>How wallpaper images are fitted to each monitor.</description>
+    </key>
+    <key type="b" name="background-pause-fullscreen">
+        <default>true</default>
+        <summary>Skip transitions while fullscreen</summary>
+        <description>Defer automatic background changes while any monitor has a fullscreen window.</description>
+    </key>
+    <key type="b" name="background-change-on-startup">
+        <default>false</default>
+        <summary>Change background on startup</summary>
+        <description>Pick a new wallpaper on session startup instead of restoring the last displayed one.</description>
+    </key>
+    <key type="s" name="background-next-scope">
+        <choices>
+            <choice value="current-monitor"/>
+            <choice value="all-monitors"/>
+        </choices>
+        <default>'current-monitor'</default>
+        <summary>Next background scope</summary>
+        <description>Whether the desktop "Next background" context menu action advances only the clicked monitor or all monitors.</description>
+    </key>
+    <key type="b" name="context-next-background">
+        <default>true</default>
+        <summary>Show Next background in desktop context menu</summary>
+        <description>Show or hide the "Next background" entry in the desktop right-click menu.</description>
+    </key>
     </schema>
 </schemalist>

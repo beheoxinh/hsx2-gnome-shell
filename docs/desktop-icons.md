@@ -89,6 +89,26 @@ Mỗi key bật/tắt một mục ở **cả hai nơi cùng lúc**: menu desktop
 |-----|------|---------|-------|
 | `unstackedtypes` | as | ['text/x-ms-regedit', ...] | MIME types that should NOT be stacked |
 
+### 2.6 Background Manager & Context Menu Toggle
+
+| Key | Type | Default | Mô tả |
+|-----|------|---------|-------|
+| `background-enabled` | b | false | Bật/tắt Custom Background Manager (tắt sẽ trả lại hình nền gốc GNOME) |
+| `background-folder` | s | `''` | Thư mục ảnh mặc định (hỗ trợ `~/`) |
+| `background-include-subfolders` | b | false | Quét đệ quy thư mục con (tối đa 4 cấp, 5000 ảnh) |
+| `background-multi-monitor` | b | false | Mỗi màn hình hiển thị 1 hình nền riêng |
+| `background-per-monitor-folders` | b | false | Dùng thư mục riêng theo connector từng màn hình |
+| `background-monitor-folders` | s | `'{}'` | JSON map `{ "<connector>": "<folderPath>" }` |
+| `background-auto-change` | b | true | Tự động chuyển ảnh theo chu kỳ |
+| `background-paused` | b | false | Tạm dừng chuyển tự động (`Next background` vẫn hoạt động) |
+| `background-interval-seconds` | i | 300 | Chu kỳ đổi ảnh (10–86400 giây) |
+| `background-order` | s | `'shuffle'` | `shuffle`, `name-asc`, `name-desc`, `mtime-desc` |
+| `background-style` | s | `'zoom'` | `zoom`, `scaled`, `stretched`, `centered`, `wallpaper` |
+| `background-pause-fullscreen` | b | true | Hoãn chuyển ảnh tự động khi đang có cửa sổ fullscreen |
+| `background-change-on-startup` | b | false | Đổi ảnh mới khi đăng nhập thay vì khôi phục ảnh gần nhất |
+| `background-next-scope` | s | `'current-monitor'` | Phạm vi `Next background` khi Multi-Monitor bật (`current-monitor` / `all-monitors`) |
+| `context-next-background` | b | true | Hiện/ẩn mục `Next background` trong menu chuột phải desktop |
+
 ---
 
 ## 3. Luồng nghiệp vụ
@@ -149,6 +169,13 @@ Ràng buộc của nautilus-python (đã gặp khi debug):
 - Thiếu `nautilus-python` (không tìm thấy `libnautilus-python.so`): tab hiện cảnh báo kèm lệnh cài theo distro.
 - Plugin bị mồ côi (extension bị gỡ, không đọc được schema): mọi mục tự ẩn.
 - Muốn thêm plugin: thêm file vào `nautilus/`, khai báo trong `PLUGINS` (`nautilusSync.js`), thêm key vào schema, tăng `SNAPSHOT_VERSION`.
+
+### 3.4 Background Manager (`background/`)
+
+- **Native Shell Integration (`background/controller.js`)**: Hook `BackgroundSource.prototype.getBackground` một cách idempotent để các màn hình dùng `ManagedBackground extends Meta.Background` — giữ nguyên crossfade GPU 1000 ms, đồng bộ Desktop / Overview / Workspace Swipe / Lock Screen, không ghi file tạm, không ghi đè `org.gnome.desktop.background`, và không gọi `BackgroundCache.monitorFile()` nên triệt tiêu rò rỉ inotify watch.
+- **Async Catalog & Playlist (`background/scanner.js`, `background/playlist.js`)**: Quét thư mục bất đồng bộ theo batch (chống vòng lặp symlink qua `unix::device` + `unix::inode`), theo dõi folder qua `Gio.FileMonitor` đã deduplicate & giới hạn watch, và phân phối ảnh theo shuffle bag không lặp lại / khác nhau giữa các màn hình.
+- **Idle & Lock Safety**: Dùng 1 timer one-shot duy nhất; tự động bỏ qua công việc khi khóa màn hình, `ScreenShield.active`, màn hình tắt DPMS (`PowerSaveMode !== 0`), 0 monitor, tạm dừng, hoặc đang chạy app fullscreen. Khi khóa màn hình (`disable({locked: true})`), trạng thái playlist được park với grace timeout 15 giây để mở khóa không nháy màn và không giải mã lại ảnh.
+- **Context Menu (`app/desktopManager.js`)**: Mục `Next background` đọc trạng thái D-Bus stateful `backgroundStatus` trong bộ nhớ (O(1), không chặn menu) và kích hoạt action `nextBackground(monitorIndex)` trên `com.rastersoft.dingextension`.
 
 ---
 

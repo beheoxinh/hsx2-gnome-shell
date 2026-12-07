@@ -31,6 +31,7 @@ import * as VisibleArea from './visibleArea.js';
 import * as GnomeShellOverride from './gnomeShellOverride.js';
 import * as NautilusSync from './nautilusSync.js';
 import {AppsMenuEntry} from './appsMenuEntry.js';
+import {BackgroundController} from './background/controller.js';
 import {isShellClosing} from '../../lib/shellClosing.js';
 
 const Clipboard = St.Clipboard.get_default();
@@ -219,6 +220,8 @@ export default class DING extends Extension {
         this.data.x11Manager.disable();
         this.data.visibleArea.disable();
         this.data.appsMenuEntry?.disable();
+        this.data.backgroundController?.disable({locked: _isScreenLocked()});
+        this.data.backgroundController = null;
 
         if (this.data.switchWorkspaceId) {
             global.window_manager.disconnect(this.data.switchWorkspaceId);
@@ -387,6 +390,14 @@ export default class DING extends Extension {
             this.data.launchDesktopId = 0;
         }
 
+        if (!this.data.backgroundController) {
+            this.data.backgroundController = new BackgroundController(
+                this.getSettings(),
+                statusJson => this._publishBackgroundStatus(statusJson),
+            );
+        }
+        this.data.backgroundController.enable();
+
         /*
         * Due to a problem in the Clipboard API in Gtk3, it is not possible to do the CUT/COPY operation from
         * dynamic languages like Javascript, because one of the methods needed is marked as NOT INTROSPECTABLE
@@ -447,11 +458,23 @@ export default class DING extends Extension {
         });
         const desktopGeometry = Gio.SimpleAction.new_stateful('desktopGeometry', new GLib.VariantType('av'), this.getDesktopGeometry());
         desktopGeometry.set_enabled(true);
+        const nextBackground = new Gio.SimpleAction({
+            name: 'nextBackground',
+            parameter_type: new GLib.VariantType('i'),
+        });
+        const initialBgStatus = this.data.backgroundController?.getStatusJson()
+            ?? '{"enabled":false,"canAdvance":false}';
+        const backgroundStatus = Gio.SimpleAction.new_stateful(
+            'backgroundStatus',
+            null,
+            new GLib.Variant('s', initialBgStatus),
+        );
+        backgroundStatus.set_enabled(true);
         const actionGroup = new Gio.SimpleActionGroup();
-        for (const action of [doCopy, doCut, disableTimer, refreshGeometry, desktopGeometry])
+        for (const action of [doCopy, doCut, disableTimer, refreshGeometry, desktopGeometry, nextBackground, backgroundStatus])
             actionGroup.add_action(action);
         const groupId = connection.export_action_group('/com/rastersoft/dingextension/control', actionGroup);
-        return {connection, groupId, actionGroup, doCopy, doCut, disableTimer, refreshGeometry, desktopGeometry};
+        return {connection, groupId, actionGroup, doCopy, doCut, disableTimer, refreshGeometry, desktopGeometry, nextBackground, backgroundStatus};
     }
 
     /* Handlers hold `this` of the instance that attached them, so they are
@@ -467,6 +490,8 @@ export default class DING extends Extension {
         d.disableTimer = bus.disableTimer;
         d.refreshGeometry = bus.refreshGeometry;
         d.desktopGeometry = bus.desktopGeometry;
+        d.nextBackground = bus.nextBackground;
+        d.backgroundStatus = bus.backgroundStatus;
         d.doCopyId = bus.doCopy.connect('activate', (action, parameters) => this.manageCutCopy(action, parameters));
         d.doCutId = bus.doCut.connect('activate', (action, parameters) => this.manageCutCopy(action, parameters));
         d.disableTimerId = bus.disableTimer.connect('activate', () => {
@@ -474,6 +499,12 @@ export default class DING extends Extension {
                 this.data.currentProcess.cancel_timer();
             }
         });
+        d.nextBackgroundId = bus.nextBackground.connect('activate', (_action, parameters) => {
+            const monitorIndex = parameters ? parameters.deepUnpack() : -1;
+            this.data.backgroundController?.advance(monitorIndex);
+        });
+        if (this.data.backgroundController)
+            this._publishBackgroundStatus(this.data.backgroundController.getStatusJson());
         d.refreshGeometryId = bus.refreshGeometry.connect('activate', () => {
             try {
                 // Force refresh margins from usable area and update desktop geometry
@@ -513,6 +544,10 @@ export default class DING extends Extension {
             d.refreshGeometry.disconnect(d.refreshGeometryId);
             d.refreshGeometryId = 0;
         }
+        if (d.nextBackgroundId) {
+            d.nextBackground.disconnect(d.nextBackgroundId);
+            d.nextBackgroundId = 0;
+        }
         const bus = {
             nameId: d.dbusConnectionId,
             connection: d.dbusConnection ?? null,
@@ -523,6 +558,8 @@ export default class DING extends Extension {
             disableTimer: d.disableTimer,
             refreshGeometry: d.refreshGeometry,
             desktopGeometry: d.desktopGeometry,
+            nextBackground: d.nextBackground,
+            backgroundStatus: d.backgroundStatus,
         };
         d.dbusConnectionId = 0;
         d.dbusConnection = undefined;
@@ -533,7 +570,18 @@ export default class DING extends Extension {
         d.disableTimer = undefined;
         d.refreshGeometry = undefined;
         d.desktopGeometry = undefined;
+        d.nextBackground = undefined;
+        d.backgroundStatus = undefined;
         return bus;
+    }
+
+    _publishBackgroundStatus(statusJson) {
+        try {
+            if (this.data.actionGroup && typeof statusJson === 'string')
+                this.data.actionGroup.change_action_state('backgroundStatus', new GLib.Variant('s', statusJson));
+        } catch (e) {
+            logError(e, 'DING backgroundStatus');
+        }
     }
 
     /*

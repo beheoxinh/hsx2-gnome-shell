@@ -7,6 +7,7 @@ import {SplitPreferencesView} from '../../lib/ui/splitPrefsView.js';
 import {attachCommandTools} from '../../lib/ui/appPicker.js';
 import * as NautilusSync from './nautilusSync.js';
 import {AppsModifyPage} from './appsModify/prefsPage.js';
+import {BackgroundPage} from './background/prefsPage.js';
 
 // Desktop Icons NG preferences — standalone class, does NOT extend ExtensionPreferences.
 // Suite constructs us with subMetadata; schema ID ding ≠ UUID, so we build settings manually.
@@ -86,12 +87,13 @@ export default class DingPrefs {
 class Settings {
     static getTabDefs(s) {
         return [
-            {title: 'General',      iconName: 'preferences-system-symbolic', groups: [s.general]},
-            {title: 'Appearance',   iconName: 'applications-graphics-symbolic', groups: [s.appearance]},
-            {title: 'Context Menu', iconName: 'ding-context-menu-symbolic',  groups: [s.behaviour]},
-            {title: 'Transfers',    iconName: 'ding-transfers-symbolic',     groups: [s.transfers]},
-            {title: 'Nautilus Context', iconName: 'ding-nautilus-context-symbolic', groups: [s.nautilusGroup, s.entriesGroup]},
-            {title: 'Apps Modify', iconName: 'view-app-grid-symbolic', groups: s.appsModify.groups},
+            {title: 'General',      iconName: 'preferences-system-symbolic',            groups: [s.general]},
+            {title: 'Appearance',   iconName: 'applications-graphics-symbolic',         groups: [s.appearance]},
+            {title: 'Background',   iconName: 'preferences-desktop-wallpaper-symbolic', groups: s.background.groups},
+            {title: 'Context Menu', iconName: 'ding-context-menu-symbolic',             groups: [s.desktopContextMenu, s.behaviour]},
+            {title: 'Transfers',    iconName: 'ding-transfers-symbolic',                groups: [s.transfers]},
+            {title: 'Nautilus Context', iconName: 'ding-nautilus-context-symbolic',     groups: [s.nautilusGroup, s.entriesGroup]},
+            {title: 'Apps Modify',  iconName: 'view-app-grid-symbolic',                 groups: s.appsModify.groups},
         ];
     }
 
@@ -114,6 +116,25 @@ class Settings {
         this.darkText = this.#sw('Use Black Label Text', 'Paint icon labels in black instead of white — useful with light wallpapers.');
         this.showLinkEmblem = this.#sw('Link Emblem', 'Show an arrow emblem on symbolic links.');
         this.appearance = new Adw.PreferencesGroup({title: 'Appearance', description: 'Icon size, label color, and link emblems.'});
+
+        // ── Desktop Context Menu ──
+        this.desktopContextMenu = new Adw.PreferencesGroup({
+            title: 'Desktop Context Menu',
+            description: 'Optional entries shown when right-clicking empty desktop space.',
+        });
+        this.contextNextBackground = this.#sw('Next background', 'Show "Next background" in the desktop right-click menu.');
+        this.contextNextBackground.add_prefix(new Gtk.Image({icon_name: 'media-skip-forward-symbolic'}));
+        this.desktopContextMenu.add(this.contextNextBackground);
+        this.schema.bind('context-next-background', this.contextNextBackground, 'active', Gio.SettingsBindFlags.DEFAULT);
+        const syncContextNext = () => {
+            const bgEnabled = this.schema.get_boolean('background-enabled');
+            this.contextNextBackground.sensitive = bgEnabled;
+            this.contextNextBackground.subtitle = bgEnabled
+                ? 'Show "Next background" in the desktop right-click menu.'
+                : 'Enable Custom Background Manager in the Background tab to use this menu entry.';
+        };
+        syncContextNext();
+        this.#watch('background-enabled', syncContextNext);
 
         // ── Behaviour ──
         this.startCorner = this.#combo('New Icons Start Corner', 'Which corner new desktop icons are placed from.', ['Top-Left', 'Top-Right', 'Bottom-Left', 'Bottom-Right']);
@@ -151,6 +172,9 @@ class Settings {
 
         for (const w of [this.transferPosition, this.transferMargin, this.transferCardWidth, this.transferHideDelay, this.transferShowDetail, this.transferShowRate, this.transferShowElapsed, this.transferAnimation])
             this.transfers.add(w);
+
+        // ── Background ──
+        this.background = new BackgroundPage(this.schema);
 
         // ── Nautilus Context ──
         this.#buildNautilusContext();
@@ -202,6 +226,7 @@ class Settings {
         for (const id of this._handlerIds)
             this.schema.disconnect(id);
         this._handlerIds = [];
+        this.background?.destroy();
         this.appsModify?.destroy();
     }
 

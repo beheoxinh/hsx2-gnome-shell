@@ -197,12 +197,15 @@ var DesktopManager = class {
                 }
                 return;
             }
-            // Keys read on demand (menus, transfer cards, terminal, X11 popup)
-            // need no desktop rebuild; text entries would otherwise rebuild per keystroke.
+            // Keys read on demand (menus, transfer cards, terminal, X11 popup,
+            // background manager) need no desktop rebuild; text entries would
+            // otherwise rebuild per keystroke.
             if (key == 'terminal-command' || key == 'open-with-enabled' ||
                 key == 'open-with-label' || key == 'open-with-command' ||
                 key == 'check-x11wayland' || key == 'use-native-progress' ||
-                (key && key.startsWith('transfer-')))
+                (key && (key.startsWith('transfer-') ||
+                    key.startsWith('background-') ||
+                    key.startsWith('context-'))))
                 return;
             this.showDropPlace = Prefs.desktopSettings.get_boolean('show-drop-place');
             this._updateDesktop().catch(e => {
@@ -745,12 +748,14 @@ var DesktopManager = class {
             this._startRubberband(x, y);
         }
         if (button == 3) {
-            this._prepareMenu();
+            this._prepareMenu(grid);
             this._menu.popup_at_pointer(event);
         }
     }
 
-    _prepareMenu() {
+    _prepareMenu(grid = null) {
+        this._contextMenuMonitor = grid && typeof grid._monitor === 'number' ? grid._monitor : -1;
+        this._syncNextBackgroundMenuItem();
         let templates = this.templatesMonitor.createMenu();
         if (templates === null) {
             this._newDocumentItem.hide();
@@ -1110,7 +1115,7 @@ var DesktopManager = class {
             if (selection) {
                 this.fileItemMenu.showMenu(selection[0], event, true);
             } else {
-                this._prepareMenu();
+                this._prepareMenu(grid);
                 this._menu.popup_at_pointer(event);
             }
             return true;
@@ -1292,6 +1297,10 @@ var DesktopManager = class {
         });
         this._menu.add(refreshItem);
 
+        this._nextBackgroundMenuItem = this._createIconMenuItem(_('Next background'), 'media-skip-forward-symbolic');
+        this._nextBackgroundMenuItem.connect('activate', () => this._onNextBackgroundClicked());
+        this._menu.add(this._nextBackgroundMenuItem);
+
         this._menu.add(new Gtk.SeparatorMenuItem());
 
         let newFolder = this._createIconMenuItem(_('New Folder'), 'folder-new-symbolic');
@@ -1357,6 +1366,53 @@ var DesktopManager = class {
 
         this._menu.show_all();
         this._prepareMenu();
+    }
+
+    _syncNextBackgroundMenuItem() {
+        if (!this._nextBackgroundMenuItem)
+            return;
+        const bgEnabled = Prefs.desktopSettings.get_boolean('background-enabled');
+        const menuEnabled = Prefs.desktopSettings.get_boolean('context-next-background');
+        if (!bgEnabled || !menuEnabled) {
+            this._nextBackgroundMenuItem.hide();
+            return;
+        }
+        this._nextBackgroundMenuItem.show_all();
+
+        let canAdvance = false;
+        let parsedFromDbus = false;
+        try {
+            const variant = DBusUtils.extensionControl?.get_action_state?.('backgroundStatus');
+            if (variant) {
+                const raw = variant.deep_unpack();
+                if (typeof raw === 'string' && raw) {
+                    const status = JSON.parse(raw);
+                    canAdvance = Boolean(status.enabled && status.canAdvance);
+                    parsedFromDbus = true;
+                }
+            }
+        } catch {}
+
+        if (!parsedFromDbus) {
+            const hasFolder = Boolean(Prefs.desktopSettings.get_string('background-folder').trim());
+            const hasPerMonitor = Prefs.desktopSettings.get_boolean('background-multi-monitor') &&
+                Prefs.desktopSettings.get_boolean('background-per-monitor-folders');
+            canAdvance = hasFolder || hasPerMonitor;
+        }
+        this._nextBackgroundMenuItem.set_sensitive(canAdvance);
+    }
+
+    _onNextBackgroundClicked() {
+        try {
+            if (DBusUtils.extensionControl) {
+                const monitorIdx = typeof this._contextMenuMonitor === 'number'
+                    ? this._contextMenuMonitor
+                    : -1;
+                DBusUtils.extensionControl.activate_action('nextBackground', new GLib.Variant('i', monitorIdx));
+            }
+        } catch (err) {
+            print(`Exception triggering nextBackground from context menu: ${err.message}`);
+        }
     }
 
     _createIconMenuItem(label, iconName) {
