@@ -415,9 +415,16 @@ export class BackgroundPage {
                 Gio.DBusSignalFlags.NONE,
                 (_conn, _sender, _path, _iface, _signal, params) => {
                     try {
-                        const [,, stateChanges] = params.recursiveUnpack();
-                        if (stateChanges && typeof stateChanges.backgroundStatus === 'string') {
-                            this._runtimeStatus = JSON.parse(stateChanges.backgroundStatus);
+                        const [,, stateChanges, additions] = params.recursiveUnpack();
+                        const rawStatus = typeof stateChanges?.backgroundStatus === 'string'
+                            ? stateChanges.backgroundStatus
+                            : Array.isArray(additions?.backgroundStatus)
+                                ? additions.backgroundStatus[2]?.[0]
+                                : null;
+                        if (typeof rawStatus === 'string') {
+                            this._runtimeStatus = JSON.parse(rawStatus);
+                            if (this._runtimeStatus?.enabled)
+                                this._cancelFallbackScan();
                             this._syncSensitivityAndVisibility();
                             this._refreshStatusRow();
                         }
@@ -459,6 +466,8 @@ export class BackgroundPage {
                     const raw = Array.isArray(entry) ? entry[2]?.[0] : null;
                     if (typeof raw === 'string' && !this._destroyed) {
                         this._runtimeStatus = JSON.parse(raw);
+                        if (this._runtimeStatus?.enabled)
+                            this._cancelFallbackScan();
                         this._syncSensitivityAndVisibility();
                         this._refreshStatusRow();
                     }
@@ -476,6 +485,31 @@ export class BackgroundPage {
             new GLib.Variant('(sava{sv})', [
                 'nextBackground',
                 [new GLib.Variant('i', monitorIndex)],
+                {},
+            ]),
+            null,
+            Gio.DBusCallFlags.NO_AUTO_START,
+            1000,
+            this._cancellable,
+            (conn, res) => {
+                try {
+                    conn.call_finish(res);
+                } catch {}
+            },
+        );
+    }
+
+    _activateNextConnector(connector) {
+        if (!connector)
+            return;
+        Gio.DBus.session.call(
+            DING_BUS_NAME,
+            DING_CONTROL_PATH,
+            'org.gtk.Actions',
+            'Activate',
+            new GLib.Variant('(sava{sv})', [
+                'nextBackgroundConnector',
+                [new GLib.Variant('s', connector)],
                 {},
             ]),
             null,
@@ -574,9 +608,9 @@ export class BackgroundPage {
     }
 
     _clearMonitorRows() {
-        for (const row of this._monitorRows) {
+        for (const rec of this._monitorRows) {
             try {
-                this.multiMonitorGroup.remove(row);
+                this.multiMonitorGroup.remove(rec.row);
             } catch {}
         }
         this._monitorRows = [];
@@ -611,21 +645,20 @@ export class BackgroundPage {
                 },
             });
 
-            if (mon.index >= 0) {
-                const nextBtn = new Gtk.Button({
-                    icon_name: 'media-skip-forward-symbolic',
-                    tooltip_text: `Next background on ${mon.connector}`,
-                    valign: Gtk.Align.CENTER,
-                    css_classes: ['flat'],
-                });
-                nextBtn.connect('clicked', () => this._activateNext(mon.index));
-                row.add_suffix(nextBtn);
-            }
+            const nextBtn = new Gtk.Button({
+                icon_name: 'media-skip-forward-symbolic',
+                tooltip_text: `Next background on ${mon.connector}`,
+                valign: Gtk.Align.CENTER,
+                css_classes: ['flat'],
+                sensitive: uiState.monitorListSensitive && this._canAdvanceMonitor(mon.connector),
+            });
+            nextBtn.connect('clicked', () => this._activateNextConnector(mon.connector));
+            row.add_suffix(nextBtn);
 
             row.visible = uiState.monitorListVisible;
             row.sensitive = uiState.monitorListSensitive;
             this.multiMonitorGroup.add(row);
-            this._monitorRows.push(row);
+            this._monitorRows.push({row, nextBtn, connector: mon.connector});
         }
 
         // Keep saved folders for currently disconnected monitors visible so users
@@ -652,12 +685,21 @@ export class BackgroundPage {
             });
             row.add_suffix(removeBtn);
             this.multiMonitorGroup.add(row);
-            this._monitorRows.push(row);
+            this._monitorRows.push({row, nextBtn: null, connector});
         }
     }
 
+    _cancelFallbackScan() {
+        if (this._scanDebounceId) {
+            GLib.source_remove(this._scanDebounceId);
+            this._scanDebounceId = 0;
+        }
+        this._scanCancellable?.cancel();
+        this._scanCancellable = null;
+    }
+
     _scheduleFallbackScan() {
-        if (this._destroyed || !this._loaded)
+        if (this._destroyed || !this._loaded || this._runtimeStatus?.enabled)
             return;
         if (this._scanDebounceId) {
             GLib.source_remove(this._scanDebounceId);
@@ -671,7 +713,7 @@ export class BackgroundPage {
     }
 
     async _runFallbackScan() {
-        if (this._destroyed)
+        if (this._destroyed || this._runtimeStatus?.enabled)
             return;
         this._scanCancellable?.cancel();
         const cancellable = new Gio.Cancellable();
@@ -692,7 +734,7 @@ export class BackgroundPage {
         const counts = new Map();
         const errors = new Map();
         for (const folderPath of folders) {
-            if (cancellable.is_cancelled() || this._destroyed)
+            if (cancellable.is_cancelled() || this._destroyed || this._runtimeStatus?.enabled)
                 return;
             const res = await scanFolderAsync(folderPath, {includeSubfolders, cancellable});
             if (res.error === 'cancelled')
@@ -702,7 +744,7 @@ export class BackgroundPage {
                 errors.set(folderPath, res.error);
         }
 
-        if (!cancellable.is_cancelled() && !this._destroyed) {
+        if (!cancellable.is_cancelled() && !this._destroyed && !this._runtimeStatus?.enabled) {
             this._fallbackCounts = counts;
             this._fallbackErrors = errors;
             this._syncSensitivityAndVisibility();
@@ -714,10 +756,20 @@ export class BackgroundPage {
         if (this._runtimeStatus && this._runtimeStatus.enabled)
             return Boolean(this._runtimeStatus.canAdvance);
         for (const count of this._fallbackCounts.values()) {
-            if (count >= 1)
+            if (count >= 2)
                 return true;
         }
         return false;
+    }
+
+    _canAdvanceMonitor(connector) {
+        if (this._runtimeStatus && this._runtimeStatus.enabled) {
+            const mon = this._runtimeStatus.monitors?.find(m => m.connector === connector);
+            return mon ? (mon.count >= 2 || (mon.count === 1 && !mon.currentFile)) : false;
+        }
+        const perMap = parseMonitorFolders(this._schema.get_string(BG_KEYS.MONITOR_FOLDERS));
+        const folder = expandFolderPath(perMap[connector] || this._schema.get_string(BG_KEYS.FOLDER));
+        return folder ? (this._fallbackCounts.get(folder) ?? 0) >= 2 : false;
     }
 
     _currentUiState() {
@@ -748,9 +800,11 @@ export class BackgroundPage {
         this._multiMonitorRow.sensitive = ui.multiMonitorSensitive;
         this._nextScopeRow.sensitive = ui.nextScopeSensitive;
         this._perMonitorFoldersRow.sensitive = ui.perMonitorFoldersSensitive;
-        for (const row of this._monitorRows) {
-            row.visible = ui.monitorListVisible;
-            row.sensitive = ui.monitorListSensitive;
+        for (const rec of this._monitorRows) {
+            rec.row.visible = ui.monitorListVisible;
+            rec.row.sensitive = ui.monitorListSensitive;
+            if (rec.nextBtn)
+                rec.nextBtn.sensitive = ui.monitorListSensitive && this._canAdvanceMonitor(rec.connector);
         }
 
         this._autoChangeRow.sensitive = ui.autoChangeSensitive;
@@ -789,8 +843,13 @@ export class BackgroundPage {
             } else if (st.monitors?.[0]?.currentName) {
                 lines.push(`Current: ${st.monitors[0].currentName}`);
             }
-            if (st.totalImages === 0)
-                lines.push('No supported images found in the selected folder(s).');
+            if (st.totalImages === 0) {
+                const hasAnyFolder = Boolean(expandFolderPath(this._schema.get_string(BG_KEYS.FOLDER))) ||
+                    Boolean(st.monitors?.some(m => m.folder));
+                lines.push(hasAnyFolder
+                    ? 'No supported images found in the selected folder(s).'
+                    : 'Choose a folder below to begin.');
+            }
             this._statusRow.subtitle = esc(lines.join('\n'));
             return;
         }

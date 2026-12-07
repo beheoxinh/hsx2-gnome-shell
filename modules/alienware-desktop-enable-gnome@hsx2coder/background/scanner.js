@@ -6,7 +6,8 @@ import {expandFolderPath, isSupportedImage} from './constants.js';
 
 export const DEFAULT_MAX_DEPTH = 4;
 export const DEFAULT_MAX_FILES = 5000;
-export const MAX_SUBDIR_WATCHES = 64;
+export const MAX_TOTAL_WATCHES = 64;
+export const MAX_SUBDIR_WATCHES = MAX_TOTAL_WATCHES;
 export const WATCH_DEBOUNCE_MS = 1500;
 
 const SCAN_ATTRS = [
@@ -111,13 +112,14 @@ export async function scanFolderAsync(rawFolderPath, {
     const dirs = [path];
     const visitedDirs = new Set([dirIdentity(rootInfo, path)]);
     const queue = [{dirPath: path, depth: 0}];
+    let queueIdx = 0;
     let truncated = false;
 
-    while (queue.length > 0 && !truncated) {
+    while (queueIdx < queue.length && !truncated) {
         if (cancellable?.is_cancelled())
             return {path, files: [], dirs: [], truncated: false, error: 'cancelled'};
 
-        const {dirPath, depth} = queue.shift();
+        const {dirPath, depth} = queue[queueIdx++];
         const dirFile = Gio.File.new_for_path(dirPath);
         let enumerator = null;
 
@@ -225,6 +227,7 @@ export class FolderCatalog {
                 this.rescanFolder(folderPath);
             }
         }
+        this._syncAllMonitors();
     }
 
     rescanFolder(folderPath) {
@@ -246,7 +249,7 @@ export class FolderCatalog {
                 return;
             entry.cancellable = null;
             entry.dirs = result.dirs.length ? result.dirs : [folderPath];
-            this._syncMonitors(folderPath, entry);
+            this._syncAllMonitors();
             this._onFolderUpdated?.(folderPath, result);
         }).catch(e => {
             if (!isCancelledError(e))
@@ -254,37 +257,66 @@ export class FolderCatalog {
         });
     }
 
-    _syncMonitors(folderPath, entry) {
-        const desired = this._includeSubfolders
-            ? entry.dirs.slice(0, MAX_SUBDIR_WATCHES)
-            : [folderPath];
-        const desiredSet = new Set(desired);
+    _syncAllMonitors() {
+        const desiredByFolder = new Map();
+        for (const folderPath of this._entries.keys())
+            desiredByFolder.set(folderPath, new Set());
 
-        for (const [dir, rec] of Array.from(entry.monitors.entries())) {
-            if (!desiredSet.has(dir)) {
-                try {
-                    rec.monitor.disconnect(rec.id);
-                    rec.monitor.cancel();
-                } catch {}
-                entry.monitors.delete(dir);
+        let remaining = MAX_TOTAL_WATCHES;
+        // Prioritize every configured root folder first, then add subdirectories
+        // up to the global inotify budget across all entries combined.
+        for (const folderPath of this._entries.keys()) {
+            if (remaining <= 0)
+                break;
+            desiredByFolder.get(folderPath).add(folderPath);
+            remaining--;
+        }
+
+        if (this._includeSubfolders && remaining > 0) {
+            for (const [folderPath, entry] of this._entries.entries()) {
+                if (remaining <= 0)
+                    break;
+                const set = desiredByFolder.get(folderPath);
+                for (const dir of entry.dirs) {
+                    if (remaining <= 0)
+                        break;
+                    if (!set.has(dir)) {
+                        set.add(dir);
+                        remaining--;
+                    }
+                }
             }
         }
 
-        for (const dir of desired) {
-            if (entry.monitors.has(dir))
-                continue;
-            try {
-                if (!GLib.file_test(dir, GLib.FileTest.IS_DIR))
+        for (const [folderPath, entry] of this._entries.entries()) {
+            const desiredSet = desiredByFolder.get(folderPath);
+            for (const [dir, rec] of Array.from(entry.monitors.entries())) {
+                if (!desiredSet.has(dir)) {
+                    try {
+                        rec.monitor.disconnect(rec.id);
+                        rec.monitor.cancel();
+                    } catch {}
+                    entry.monitors.delete(dir);
+                }
+            }
+
+            for (const dir of desiredSet) {
+                if (entry.monitors.has(dir))
                     continue;
-                const monitor = Gio.File.new_for_path(dir).monitor_directory(Gio.FileMonitorFlags.NONE, null);
-                const id = monitor.connect('changed', (_m, _file, _other, eventType) => {
-                    if (eventType === Gio.FileMonitorEvent.ATTRIBUTE_CHANGED)
-                        return;
-                    this._scheduleRescan(folderPath, entry);
-                });
-                entry.monitors.set(dir, {monitor, id});
-            } catch {
-                // Unwatchable directory (e.g. FUSE / missing): ignore quietly.
+                try {
+                    const monitor = Gio.File.new_for_path(dir).monitor_directory(Gio.FileMonitorFlags.NONE, null);
+                    const id = monitor.connect('changed', (_m, _file, _other, eventType) => {
+                        // Ignore ATTRIBUTE_CHANGED and mid-write CHANGED chunks;
+                        // wait for CHANGES_DONE_HINT / CREATED / DELETED / MOVED_*.
+                        if (eventType === Gio.FileMonitorEvent.ATTRIBUTE_CHANGED ||
+                            eventType === Gio.FileMonitorEvent.CHANGED)
+                            return;
+                        this._scheduleRescan(folderPath, entry);
+                    });
+                    entry.monitors.set(dir, {monitor, id});
+                } catch {
+                    // Unwatchable directory (e.g. FUSE / missing): ignore quietly.
+                }
             }
         }
     }

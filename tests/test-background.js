@@ -19,6 +19,8 @@ import {
     shouldRunAutoTick,
 } from '../modules/alienware-desktop-enable-gnome@hsx2coder/background/playlist.js';
 import {
+    FolderCatalog,
+    MAX_TOTAL_WATCHES,
     scanFolderAsync,
 } from '../modules/alienware-desktop-enable-gnome@hsx2coder/background/scanner.js';
 
@@ -299,19 +301,85 @@ export default [
         }
     }],
 
+    ['playlist: lock-handoff preserves pending unscanned assignments, sort cache & prune', () => {
+        const engine = new PlaylistEngine({order: 'name-asc'});
+        engine.importState({
+            order: 'name-asc',
+            assignments: {'HDMI-1': '/w/b.jpg', 'eDP-1': '/w/a.jpg'},
+            queues: {'/old': ['/old/z.jpg']},
+        });
+
+        const specs = [
+            {slotKey: 'HDMI-1', folderPath: '/w'},
+            {slotKey: 'eDP-1', folderPath: '/w'},
+        ];
+
+        // While async folder scan is still in flight (!hasCatalog), assignments MUST stay intact.
+        eq(engine.hasCatalog('/w'), false, 'catalog not yet scanned');
+        const beforeScan = engine.syncSlots(specs);
+        eq(beforeScan.changedSlots.length, 0, 'unscanned folder keeps parked assignments');
+        eq(engine.getAssignment('HDMI-1'), '/w/b.jpg', 'HDMI-1 preserved across lock');
+        eq(engine.getAssignment('eDP-1'), '/w/a.jpg', 'eDP-1 preserved across lock');
+
+        // Once scan completes with both files present, assignments stay intact without redraw.
+        const files = [
+            {path: '/w/a.jpg', name: 'a.jpg', mtime: 1},
+            {path: '/w/b.jpg', name: 'b.jpg', mtime: 2},
+            {path: '/w/c.jpg', name: 'c.jpg', mtime: 3},
+        ];
+        engine.setFolderFiles('/w', files);
+        eq(engine.hasCatalog('/w'), true, 'catalog now populated');
+        const afterScan = engine.syncSlots(specs);
+        eq(afterScan.changedSlots.length, 0, 'existing assignments stay intact after scan');
+        eq(engine.getAssignment('HDMI-1'), '/w/b.jpg', 'HDMI-1 still b.jpg');
+
+        // Sort cache consistency + pruneFolders
+        const cachedRef = engine.getUsableFiles('/w');
+        assert(engine.getUsableFiles('/w') === cachedRef, 'getUsableFiles returns cached sorted array');
+        engine.pruneFolders(['/w']);
+        eq(engine.exportState().queues['/old'], undefined, 'stale folder pruned from queues');
+
+        // changeOnStartup skips saved assignment even if it happens to be first in order
+        const startup = new PlaylistEngine({order: 'name-asc'});
+        startup.setFolderFiles('/w', files);
+        startup.syncSlots([{slotKey: 'shared', folderPath: '/w'}], {
+            savedAssignments: {shared: '/w/a.jpg'},
+            changeOnStartup: true,
+        });
+        assert(startup.getAssignment('shared') !== '/w/a.jpg', 'changeOnStartup avoids repeating previous session wallpaper');
+    }],
+
+    ['scanner: FolderCatalog global watch cap & premature CHANGED ignore', () => {
+        eq(MAX_TOTAL_WATCHES, 64, 'global watch cap is 64');
+        const catalog = new FolderCatalog(() => {});
+        catalog.setFolders(['/nonexistent-test-a', '/nonexistent-test-b'], true);
+        catalog.destroy();
+    }],
+
     ['static invariants: zero sync scan, zero BackgroundCache.monitorFile, clean lock/disable & no icon rebuilds', () => {
         const controllerSrc = readText('modules/alienware-desktop-enable-gnome@hsx2coder/background/controller.js');
         const scannerSrc = readText('modules/alienware-desktop-enable-gnome@hsx2coder/background/scanner.js');
         const desktopMgrSrc = readText('modules/alienware-desktop-enable-gnome@hsx2coder/app/desktopManager.js');
         const extSrc = readText('modules/alienware-desktop-enable-gnome@hsx2coder/extension.js');
+        const prefsPageSrc = readText('modules/alienware-desktop-enable-gnome@hsx2coder/background/prefsPage.js');
 
         assert(!scannerSrc.includes('enumerate_children('), 'scanner must not use sync enumerate_children');
+        assert(scannerSrc.includes('Gio.FileMonitorEvent.CHANGED'), 'scanner ignores mid-write CHANGED events');
         assert(!controllerSrc.includes('monitorFile('), 'controller must never call GNOME BackgroundCache.monitorFile');
+        assert(!controllerSrc.includes('this._onLoaded') && !controllerSrc.includes('this._onLoadFailed'),
+            'ManagedBackground stores no closure callbacks');
+        assert(controllerSrc.includes('advanceConnector('), 'controller supports connector-targeted advance');
+        assert(controllerSrc.includes('this._lastPublishedStatus'), 'controller deduplicates D-Bus status updates');
         assert(controllerSrc.includes('uninstallBackgroundPatch()'), 'controller restores prototype on disable');
         assert(controllerSrc.includes('parkBackgroundForLock('), 'controller parks state cleanly on lock');
         assert(controllerSrc.includes('revertAnyManagedBackgrounds()'), 'controller reverts to GNOME stock wallpaper on disable');
         assert(extSrc.includes('backgroundController?.disable({locked: _isScreenLocked()})'), 'extension passes locked flag to controller disable');
+        assert(extSrc.includes('nextBackgroundConnector'), 'extension exports nextBackgroundConnector D-Bus action');
+        assert(prefsPageSrc.includes('nextBackgroundConnector') && prefsPageSrc.includes('this._runtimeStatus?.enabled'),
+            'prefsPage uses connector action and skips duplicate scans when runtime is active');
         assert(desktopMgrSrc.includes("key.startsWith('background-')") && desktopMgrSrc.includes("key.startsWith('context-')"),
             'desktopManager skips desktop icon rebuild for background-* and context-* keys');
+        assert(desktopMgrSrc.includes("status.monitors?.find(m => m.index === this._contextMenuMonitor)"),
+            'desktopManager checks clicked monitor count in current-monitor scope');
     }],
 ];

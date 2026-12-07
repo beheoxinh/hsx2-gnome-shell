@@ -462,6 +462,10 @@ export default class DING extends Extension {
             name: 'nextBackground',
             parameter_type: new GLib.VariantType('i'),
         });
+        const nextBackgroundConnector = new Gio.SimpleAction({
+            name: 'nextBackgroundConnector',
+            parameter_type: new GLib.VariantType('s'),
+        });
         const initialBgStatus = this.data.backgroundController?.getStatusJson()
             ?? '{"enabled":false,"canAdvance":false}';
         const backgroundStatus = Gio.SimpleAction.new_stateful(
@@ -471,10 +475,10 @@ export default class DING extends Extension {
         );
         backgroundStatus.set_enabled(true);
         const actionGroup = new Gio.SimpleActionGroup();
-        for (const action of [doCopy, doCut, disableTimer, refreshGeometry, desktopGeometry, nextBackground, backgroundStatus])
+        for (const action of [doCopy, doCut, disableTimer, refreshGeometry, desktopGeometry, nextBackground, nextBackgroundConnector, backgroundStatus])
             actionGroup.add_action(action);
         const groupId = connection.export_action_group('/com/rastersoft/dingextension/control', actionGroup);
-        return {connection, groupId, actionGroup, doCopy, doCut, disableTimer, refreshGeometry, desktopGeometry, nextBackground, backgroundStatus};
+        return {connection, groupId, actionGroup, doCopy, doCut, disableTimer, refreshGeometry, desktopGeometry, nextBackground, nextBackgroundConnector, backgroundStatus};
     }
 
     /* Handlers hold `this` of the instance that attached them, so they are
@@ -491,6 +495,7 @@ export default class DING extends Extension {
         d.refreshGeometry = bus.refreshGeometry;
         d.desktopGeometry = bus.desktopGeometry;
         d.nextBackground = bus.nextBackground;
+        d.nextBackgroundConnector = bus.nextBackgroundConnector;
         d.backgroundStatus = bus.backgroundStatus;
         d.doCopyId = bus.doCopy.connect('activate', (action, parameters) => this.manageCutCopy(action, parameters));
         d.doCutId = bus.doCut.connect('activate', (action, parameters) => this.manageCutCopy(action, parameters));
@@ -503,8 +508,11 @@ export default class DING extends Extension {
             const monitorIndex = parameters ? parameters.deepUnpack() : -1;
             this.data.backgroundController?.advance(monitorIndex);
         });
-        if (this.data.backgroundController)
-            this._publishBackgroundStatus(this.data.backgroundController.getStatusJson());
+        d.nextBackgroundConnectorId = bus.nextBackgroundConnector.connect('activate', (_action, parameters) => {
+            const connector = parameters ? parameters.deepUnpack() : '';
+            this.data.backgroundController?.advanceConnector(connector);
+        });
+        this.data.backgroundController?.forcePublishStatus();
         d.refreshGeometryId = bus.refreshGeometry.connect('activate', () => {
             try {
                 // Force refresh margins from usable area and update desktop geometry
@@ -548,6 +556,10 @@ export default class DING extends Extension {
             d.nextBackground.disconnect(d.nextBackgroundId);
             d.nextBackgroundId = 0;
         }
+        if (d.nextBackgroundConnectorId) {
+            d.nextBackgroundConnector.disconnect(d.nextBackgroundConnectorId);
+            d.nextBackgroundConnectorId = 0;
+        }
         const bus = {
             nameId: d.dbusConnectionId,
             connection: d.dbusConnection ?? null,
@@ -559,6 +571,7 @@ export default class DING extends Extension {
             refreshGeometry: d.refreshGeometry,
             desktopGeometry: d.desktopGeometry,
             nextBackground: d.nextBackground,
+            nextBackgroundConnector: d.nextBackgroundConnector,
             backgroundStatus: d.backgroundStatus,
         };
         d.dbusConnectionId = 0;
@@ -571,6 +584,7 @@ export default class DING extends Extension {
         d.refreshGeometry = undefined;
         d.desktopGeometry = undefined;
         d.nextBackground = undefined;
+        d.nextBackgroundConnector = undefined;
         d.backgroundStatus = undefined;
         return bus;
     }

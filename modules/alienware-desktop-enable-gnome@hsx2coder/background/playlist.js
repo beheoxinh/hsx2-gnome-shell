@@ -65,6 +65,8 @@ export class PlaylistEngine {
         this._rng = typeof rng === 'function' ? rng : Math.random;
         /** @type {Map<string, Array<{path: string, name: string, mtime: number}>>} */
         this._catalogs = new Map();
+        /** @type {Map<string, Array<{path: string, name: string, mtime: number}>>} */
+        this._sortedCache = new Map();
         /** @type {Set<string>} */
         this._badFiles = new Set();
         /** @type {Map<string, string[]>} */
@@ -86,9 +88,14 @@ export class PlaylistEngine {
         if (this._order === next)
             return false;
         this._order = next;
+        this._sortedCache.clear();
         this._queues.clear();
         this._cursors.clear();
         return true;
+    }
+
+    hasCatalog(folderPath) {
+        return this._catalogs.has(folderPath);
     }
 
     /**
@@ -100,6 +107,7 @@ export class PlaylistEngine {
             return false;
         const list = Array.isArray(files) ? files.slice() : [];
         this._catalogs.set(folderPath, list);
+        this._sortedCache.delete(folderPath);
 
         const validPaths = new Set(list.map(f => f.path));
 
@@ -129,9 +137,22 @@ export class PlaylistEngine {
 
     removeFolder(folderPath) {
         this._catalogs.delete(folderPath);
+        this._sortedCache.delete(folderPath);
         this._queues.delete(folderPath);
         this._cursors.delete(folderPath);
         this._lastPicked.delete(folderPath);
+    }
+
+    pruneFolders(activeFolderPaths) {
+        const activeSet = new Set(activeFolderPaths ?? []);
+        for (const folderPath of Array.from(this._catalogs.keys())) {
+            if (!activeSet.has(folderPath))
+                this.removeFolder(folderPath);
+        }
+        for (const folderPath of Array.from(this._queues.keys())) {
+            if (!activeSet.has(folderPath))
+                this.removeFolder(folderPath);
+        }
     }
 
     getFolderCount(folderPath) {
@@ -141,17 +162,23 @@ export class PlaylistEngine {
     getUsableFiles(folderPath) {
         if (!folderPath)
             return [];
+        const cached = this._sortedCache.get(folderPath);
+        if (cached)
+            return cached;
         const raw = this._catalogs.get(folderPath);
         if (!raw || raw.length === 0)
             return [];
         const usable = raw.filter(f => !this._badFiles.has(f.path));
-        return this._order === 'shuffle' ? usable : sortFiles(usable, this._order);
+        const ordered = this._order === 'shuffle' ? usable : sortFiles(usable, this._order);
+        this._sortedCache.set(folderPath, ordered);
+        return ordered;
     }
 
     markBad(filePath) {
         if (!filePath)
             return;
         this._badFiles.add(filePath);
+        this._sortedCache.clear();
         for (const [folderPath, q] of this._queues.entries())
             this._queues.set(folderPath, q.filter(p => p !== filePath));
         for (const [folderPath, last] of this._lastPicked.entries()) {
@@ -286,8 +313,16 @@ export class PlaylistEngine {
         };
 
         // Pass 1: validate existing assignments (or restore saved state).
+        // If a folder's initial async scan hasn't finished yet, keep its parked
+        // assignment untouched so lock/unlock never wipes active wallpapers.
         const usedOnOtherSlots = new Set();
         for (const {slotKey, folderPath} of specs) {
+            if (!this._catalogs.has(folderPath)) {
+                const parked = this._assignments.get(slotKey);
+                if (parked)
+                    usedOnOtherSlots.add(parked);
+                continue;
+            }
             const set = getSet(folderPath);
             if (!set.size) {
                 if (this._assignments.has(slotKey)) {
@@ -318,13 +353,17 @@ export class PlaylistEngine {
 
         // Pass 2: pick wallpapers for any remaining unassigned slots with images.
         for (const {slotKey, folderPath} of specs) {
-            if (this._assignments.has(slotKey))
+            if (this._assignments.has(slotKey) || !this._catalogs.has(folderPath))
                 continue;
             const set = getSet(folderPath);
             if (!set.size)
                 continue;
             const avoid = new Set(usedOnOtherSlots);
-            const chosen = this._pickNext(folderPath, avoid);
+            if (changeOnStartup && savedAssignments && typeof savedAssignments[slotKey] === 'string' && set.size >= 2)
+                avoid.add(savedAssignments[slotKey]);
+            let chosen = this._pickNext(folderPath, avoid);
+            if (!chosen)
+                chosen = this._pickNext(folderPath, usedOnOtherSlots);
             if (chosen) {
                 this._assignments.set(slotKey, chosen);
                 usedOnOtherSlots.add(chosen);
@@ -428,6 +467,7 @@ export class PlaylistEngine {
     importState(state) {
         if (!state || typeof state !== 'object')
             return;
+        this._sortedCache.clear();
         if (typeof state.order === 'string')
             this._order = state.order;
         this._assignments.clear();

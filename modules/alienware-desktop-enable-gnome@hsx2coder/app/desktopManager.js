@@ -1387,7 +1387,18 @@ var DesktopManager = class {
                 const raw = variant.deep_unpack();
                 if (typeof raw === 'string' && raw) {
                     const status = JSON.parse(raw);
-                    canAdvance = Boolean(status.enabled && status.canAdvance);
+                    if (status.enabled &&
+                        status.multiMonitor &&
+                        Prefs.desktopSettings.get_string('background-next-scope') === 'current-monitor' &&
+                        typeof this._contextMenuMonitor === 'number' &&
+                        this._contextMenuMonitor >= 0) {
+                        const mon = status.monitors?.find(m => m.index === this._contextMenuMonitor);
+                        canAdvance = mon
+                            ? (mon.count >= 2 || (mon.count === 1 && !mon.currentFile))
+                            : Boolean(status.canAdvance);
+                    } else {
+                        canAdvance = Boolean(status.enabled && status.canAdvance);
+                    }
                     parsedFromDbus = true;
                 }
             }

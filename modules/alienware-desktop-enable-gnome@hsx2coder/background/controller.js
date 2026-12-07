@@ -52,11 +52,12 @@ const ManagedBackground = GObject.registerClass({
         'bg-changed': {},
     },
 }, class ManagedBackground extends Meta.Background {
-    _init({file, style, slot, bgSettings, onLoaded, onLoadFailed}) {
+    _init({file, style, slot, slotKey, bgSettings}) {
         super._init({meta_display: global.display});
         this.managedFilePath = file.get_path() ?? file.get_uri();
         this.managedStyle = style;
         this.managedSlot = slot;
+        this.managedSlotKey = slotKey ?? 'shared';
         this.isLoaded = false;
 
         this._destroyed = false;
@@ -64,8 +65,6 @@ const ManagedBackground = GObject.registerClass({
         this._failIdleId = 0;
         this._pendingImage = null;
         this._imageLoadedId = 0;
-        this._onLoaded = onLoaded ?? null;
-        this._onLoadFailed = onLoadFailed ?? null;
 
         this._applyFallbackPattern(bgSettings);
         this._loadImage(file, style);
@@ -127,14 +126,14 @@ const ManagedBackground = GObject.registerClass({
     }
 
     _notifyLoadFailed() {
-        if (this._destroyed || !this._onLoadFailed || this._failIdleId)
+        if (this._destroyed || this._failIdleId)
             return;
-        const cb = this._onLoadFailed;
+        const slotKey = this.managedSlotKey;
         const path = this.managedFilePath;
         this._failIdleId = GLib.idle_add_once(GLib.PRIORITY_DEFAULT, () => {
             this._failIdleId = 0;
             if (!this._destroyed)
-                cb(path);
+                _activeController?.onManagedImageLoadFailed?.(slotKey, path);
         });
     }
 
@@ -142,7 +141,7 @@ const ManagedBackground = GObject.registerClass({
         if (this.isLoaded || this._destroyed)
             return;
         this.isLoaded = true;
-        this._onLoaded?.();
+        _activeController?.onManagedImageLoaded?.(this.managedSlotKey);
         this._loadedIdleId = GLib.idle_add_once(GLib.PRIORITY_DEFAULT, () => {
             this._loadedIdleId = 0;
             if (!this._destroyed)
@@ -155,8 +154,6 @@ const ManagedBackground = GObject.registerClass({
 
     destroy() {
         this._destroyed = true;
-        this._onLoaded = null;
-        this._onLoadFailed = null;
         this._releasePendingImage();
         if (this._loadedIdleId) {
             GLib.source_remove(this._loadedIdleId);
@@ -185,15 +182,14 @@ function patchedGetBackground(monitorIndex) {
     if (!spec)
         return _origGetBackground.call(this, monitorIndex);
 
-    const {slot, file, style, onLoaded, onLoadFailed} = spec;
+    const {slot, slotKey, file, style} = spec;
     if (!(slot in this._backgrounds)) {
         const background = new ManagedBackground({
             file,
             style,
             slot,
+            slotKey,
             bgSettings: _activeController.gnomeBgSettings,
-            onLoaded,
-            onLoadFailed,
         });
         background._changedId = background.connect('bg-changed', () => {
             background.disconnect(background._changedId);
@@ -323,6 +319,7 @@ export class BackgroundController {
         this._monitorConnectors = [];
         this._loadRetries = new Map();
         this._loggedBad = new Set();
+        this._lastPublishedStatus = null;
 
         this._signalSubs = [];
     }
@@ -333,9 +330,11 @@ export class BackgroundController {
 
     enable() {
         this._destroyed = false;
+        this._lastPublishedStatus = null;
         const handoff = takeBackgroundLockHandoff();
         if (handoff?.state) {
             this._playlist.importState(handoff.state.playlistState);
+            this._savedAssignments = handoff.state.playlistState?.assignments ?? null;
             this._nextDueUs = handoff.state.nextDueUs ?? 0;
             this._stateLoaded = true;
         }
@@ -372,6 +371,10 @@ export class BackgroundController {
             if (wasActive && !isShellClosing())
                 revertAnyManagedBackgrounds();
         }
+        this._onStatusChanged = null;
+        this._settings = null;
+        this._gnomeBgSettings = null;
+        this._lastPublishedStatus = null;
     }
 
     _sub(obj, signal, handler) {
@@ -384,7 +387,11 @@ export class BackgroundController {
     _connectSignals() {
         this._sub(this._settings, 'changed', (_s, key) => this._onSettingChanged(key));
         this._sub(this._gnomeBgSettings, 'changed', (_s, key) => {
-            if (this._enabled && (key === 'primary-color' || key === 'secondary-color' || key === 'color-shading-type'))
+            if (!this._enabled ||
+                (key !== 'primary-color' && key !== 'secondary-color' && key !== 'color-shading-type'))
+                return;
+            const style = this._settings.get_string(BG_KEYS.STYLE);
+            if (style === 'scaled' || style === 'centered' || style === 'wallpaper')
                 this._syncDisplay(true);
         });
         this._sub(Main.layoutManager, 'monitors-changed', () => {
@@ -645,6 +652,17 @@ export class BackgroundController {
         const includeSubfolders = this._settings.get_boolean(BG_KEYS.INCLUDE_SUBFOLDERS);
         const folderPaths = [...new Set(specs.map(s => s.folderPath).filter(Boolean))];
         this._catalog.setFolders(folderPaths, includeSubfolders);
+        this._playlist.pruneFolders(folderPaths);
+
+        if (this._loggedBad.size > 0) {
+            const prefixes = folderPaths.map(p => (p === '/' ? '/' : `${p}/`));
+            for (const bad of Array.from(this._loggedBad)) {
+                if (!prefixes.some(pre => bad.startsWith(pre)))
+                    this._loggedBad.delete(bad);
+            }
+            if (this._loggedBad.size > 500)
+                this._loggedBad.clear();
+        }
 
         const changeOnStartup = this._settings.get_boolean(BG_KEYS.CHANGE_ON_STARTUP);
         this._playlist.syncSlots(specs, {
@@ -686,9 +704,7 @@ export class BackgroundController {
             return null;
 
         const multiMonitor = this._settings.get_boolean(BG_KEYS.MULTI_MONITOR);
-        const connectors = this._monitorConnectors.length === (Main.layoutManager?.monitors?.length ?? 0)
-            ? this._monitorConnectors
-            : this._computeMonitorConnectors();
+        const connectors = this._computeMonitorConnectors();
         const slotKey = multiMonitor ? (connectors[monitorIndex] ?? `monitor-${monitorIndex}`) : 'shared';
         const filePath = this._playlist.getAssignment(slotKey);
         if (!filePath)
@@ -704,12 +720,16 @@ export class BackgroundController {
             filePath,
             file: Gio.File.new_for_path(filePath),
             style,
-            onLoaded: () => this._loadRetries.set(slotKey, 0),
-            onLoadFailed: badPath => this._onImageLoadFailed(slotKey, badPath),
         };
     }
 
-    _onImageLoadFailed(slotKey, badPath) {
+    onManagedImageLoaded(slotKey) {
+        if (!this._enabled || this._destroyed)
+            return;
+        this._loadRetries.set(slotKey, 0);
+    }
+
+    onManagedImageLoadFailed(slotKey, badPath) {
         if (!this._enabled || this._destroyed)
             return;
         if (!this._loggedBad.has(badPath)) {
@@ -756,12 +776,8 @@ export class BackgroundController {
                 if (!(activeBg instanceof ManagedBackground) ||
                     activeBg.managedSlot !== expected.slot ||
                     activeBg.managedFilePath !== expected.filePath ||
-                    activeBg.managedStyle !== expected.style) {
+                    activeBg.managedStyle !== expected.style)
                     toInvalidate.add(activeBg);
-                    if (mgr.backgroundActor?.content?.background &&
-                        mgr.backgroundActor.content.background !== activeBg)
-                        toInvalidate.add(mgr.backgroundActor.content.background);
-                }
             }
         }
 
@@ -770,6 +786,31 @@ export class BackgroundController {
                 bg.emit('bg-changed');
             } catch {}
         }
+    }
+
+    advanceConnector(connector, {resetTimer = true} = {}) {
+        if (!this._enabled || this._destroyed)
+            return false;
+        const multiMonitor = this._settings.get_boolean(BG_KEYS.MULTI_MONITOR);
+        if (!connector || !multiMonitor)
+            return this.advance(-1, {resetTimer});
+
+        const specs = this._getSlotSpecs();
+        if (!specs.some(s => s.slotKey === connector))
+            return false;
+
+        const {changedSlots} = this._playlist.advance([connector], specs);
+        if (resetTimer) {
+            const intervalSec = clampIntervalSeconds(this._settings.get_int(BG_KEYS.INTERVAL_SECONDS));
+            this._nextDueUs = GLib.get_monotonic_time() + intervalSec * 1_000_000;
+            this._armTimer();
+        }
+        if (changedSlots.length > 0) {
+            this._syncDisplay(false);
+            this._scheduleSaveState();
+        }
+        this._publishStatus();
+        return changedSlots.length > 0;
     }
 
     advance(monitorIndex = -1, {resetTimer = true} = {}) {
@@ -877,7 +918,14 @@ export class BackgroundController {
 
         const delaySec = computeNextDelaySeconds(nowUs, this._nextDueUs, intervalSec);
         if (delaySec === 0) {
-            this.advance(-1, {resetTimer: true});
+            if (!this._settleId) {
+                this._settleId = GLib.timeout_add(GLib.PRIORITY_LOW, WAKE_SETTLE_MS, () => {
+                    this._settleId = 0;
+                    if (this._canRunAutoTick())
+                        this.advance(-1, {resetTimer: true});
+                    return GLib.SOURCE_REMOVE;
+                });
+            }
             return;
         }
 
@@ -931,10 +979,19 @@ export class BackgroundController {
         });
     }
 
+    forcePublishStatus() {
+        this._lastPublishedStatus = null;
+        this._publishStatus();
+    }
+
     _publishStatus() {
         if (this._destroyed || !this._onStatusChanged)
             return;
-        this._onStatusChanged(this.getStatusJson());
+        const json = this.getStatusJson();
+        if (json === this._lastPublishedStatus)
+            return;
+        this._lastPublishedStatus = json;
+        this._onStatusChanged(json);
     }
 
     async _loadPersistedStateAsync() {
