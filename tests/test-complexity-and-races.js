@@ -177,6 +177,10 @@ export function run({assert, assertEqual}) {
             assert(wWidthIdx !== -1 && wPrefIdx !== -1 && wWidthIdx < wPrefIdx &&
                 hHeightIdx !== -1 && hPrefIdx !== -1 && hHeightIdx < hPrefIdx,
                 'SizedClone prioritizes allocated s.width/s.height over get_preferred_width/height so clones never squash');
+            assert(cloneSrc.includes('if (s.mapped)') && cloneSrc.includes("connect('notify::mapped'"),
+                'SizedClone uses Main.panel.height when source is mapped to avoid Clutter needs_allocation squash and tracks notify::mapped');
+            assert(cloneSrc.includes('qs?.container') && cloneSrc.includes('vfunc_allocate(box)'),
+                'CloneTopBar clones qs.container symmetrically and centers geometrically via vfunc_allocate');
             assert(cloneSrc.includes('_panelHeightId') && cloneSrc.includes("connect('notify::height'"),
                 'TopbarCloneSubsystem syncs geometry when Main.panel height changes');
         }],

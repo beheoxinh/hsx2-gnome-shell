@@ -238,6 +238,7 @@ class SizedClone extends Clutter.Clone {
     _init(params) {
         super._init(params);
         this._relayoutLaterId = 0;
+        this._srcMappedId = 0;
         // The parent can destroy this clone from C (shell teardown, a parent
         // actor destroyed without going through our JS destroy()), so the
         // later and the source handler are released on the signal.
@@ -254,23 +255,26 @@ class SizedClone extends Clutter.Clone {
             // allocation" for each of them on that frame. Relayout before the
             // next frame is drawn instead, once per frame however many times
             // the size changed.
-            this._srcNotifyId = src.connect('notify::size', () => {
-                if (this._relayoutLaterId || this._isDestroyed || !this.source)
-                    return;
-                this._relayoutLaterId = global.compositor.get_laters().add(
-                    Meta.LaterType.BEFORE_REDRAW, () => {
-                        this._relayoutLaterId = 0;
-                        if (!this._isDestroyed && this.source)
-                            this.queue_relayout();
-                        return GLib.SOURCE_REMOVE;
-                    });
-            });
+            this._srcNotifyId = src.connect('notify::size', () => this._queueRelayout());
+            this._srcMappedId = src.connect('notify::mapped', () => this._queueRelayout());
             // No notify::allocation handler: relayout from it caused an
             // allocation storm during lock/unlock, and the empty handler
             // that replaced it still crossed into JS on every allocation of
             // the cloned top-bar box (each clock tick, graph repaint and
             // indicator change), per secondary monitor, for nothing.
         }
+    }
+
+    _queueRelayout() {
+        if (this._relayoutLaterId || this._isDestroyed || !this.source)
+            return;
+        this._relayoutLaterId = global.compositor.get_laters().add(
+            Meta.LaterType.BEFORE_REDRAW, () => {
+                this._relayoutLaterId = 0;
+                if (!this._isDestroyed && this.source)
+                    this.queue_relayout();
+                return GLib.SOURCE_REMOVE;
+            });
     }
 
     vfunc_get_preferred_width(forHeight) {
@@ -292,6 +296,11 @@ class SizedClone extends Clutter.Clone {
         if (this._isDestroyed || !this.source)
             return [0, 0];
         const s = this.source;
+        if (s.mapped) {
+            const panelH = Main.panel?.height;
+            if (Number.isFinite(panelH) && panelH > 0)
+                return [panelH, panelH];
+        }
         let h = s.height;
         if (!Number.isFinite(h) || h <= 0) {
             h = 0;
@@ -314,7 +323,11 @@ class SizedClone extends Clutter.Clone {
         if (this._src && this._srcNotifyId) {
             try { this._src.disconnect(this._srcNotifyId); } catch (_e) { /* already disconnected */ }
         }
+        if (this._src && this._srcMappedId) {
+            try { this._src.disconnect(this._srcMappedId); } catch (_e) { /* already disconnected */ }
+        }
         this._srcNotifyId = 0;
+        this._srcMappedId = 0;
         this._src = null;
     }
 
@@ -326,14 +339,13 @@ class SizedClone extends Clutter.Clone {
 });
 
 const CloneTopBar = GObject.registerClass(
-class CloneTopBar extends St.BoxLayout {
+class CloneTopBar extends St.Widget {
     _init(monitorIndex, settings) {
         super._init({
             name: 'panel',
             reactive: true,
             style_class: 'panel',
-            style: 'padding: 0; margin: 0; border: none; spacing: 0;',
-            vertical: false,
+            style: 'padding: 0; margin: 0; border: none;',
             x_expand: true,
             y_expand: true,
             x_align: Clutter.ActorAlign.FILL,
@@ -376,20 +388,12 @@ class CloneTopBar extends St.BoxLayout {
                 : Clutter.EVENT_PROPAGATE));
         this.add_child(this._wsButton);
 
-        // Spacer L
-        this._spacerL = new St.Widget({x_expand: true});
-        this.add_child(this._spacerL);
-
-        // CENTER: clock clone
+        // CENTER: clock / system-monitor clone (centered geometrically in vfunc_allocate)
         this._centerClone = mkClone(Main.panel._centerBox);
         this.add_child(this._centerClone);
 
-        // Spacer R
-        this._spacerR = new St.Widget({x_expand: true});
-        this.add_child(this._spacerR);
-
         // RIGHT: QuickSettings clone
-        this._qsClone = mkClone(qs ?? Main.panel._rightBox);
+        this._qsClone = mkClone(qs?.container ?? qs ?? Main.panel._rightBox);
         this._qsButton = new St.Button({
             reactive: true, can_focus: true, track_hover: true,
             style: 'padding: 0 4px; margin: 0;',
@@ -472,6 +476,61 @@ class CloneTopBar extends St.BoxLayout {
         }
     }
 
+    vfunc_get_preferred_width(_forHeight) {
+        const mon = Main.layoutManager.monitors?.[this.monitorIndex];
+        const w = mon?.width ?? 0;
+        return [0, w];
+    }
+
+    vfunc_get_preferred_height(_forWidth) {
+        const h = Main.panel?.height ?? 32;
+        return [0, Number.isFinite(h) && h > 0 ? h : 32];
+    }
+
+    vfunc_allocate(box) {
+        this.set_allocation(box);
+        const allocW = box.x2 - box.x1;
+        const allocH = box.y2 - box.y1;
+        const childBox = new Clutter.ActorBox();
+
+        let leftW = 0;
+        if (this._wsButton?.visible) {
+            const [, natW] = this._wsButton.get_preferred_width(allocH);
+            leftW = Math.min(Math.ceil(natW), allocW);
+            childBox.x1 = 0;
+            childBox.y1 = 0;
+            childBox.x2 = leftW;
+            childBox.y2 = allocH;
+            this._wsButton.allocate(childBox);
+        }
+
+        let rightW = 0;
+        if (this._qsButton?.visible) {
+            const [, natW] = this._qsButton.get_preferred_width(allocH);
+            rightW = Math.min(Math.ceil(natW), Math.max(0, allocW - leftW));
+            childBox.x1 = allocW - rightW;
+            childBox.y1 = 0;
+            childBox.x2 = allocW;
+            childBox.y2 = allocH;
+            this._qsButton.allocate(childBox);
+        }
+
+        if (this._centerClone?.visible) {
+            const [, natW] = this._centerClone.get_preferred_width(allocH);
+            const [, natH] = this._centerClone.get_preferred_height(allocW);
+            const centerW = Math.ceil(natW);
+            const centerH = Math.min(Math.ceil(natH), allocH);
+            const maxX = Math.max(leftW, allocW - rightW - centerW);
+            const cx = Math.max(leftW, Math.min(Math.floor((allocW - centerW) / 2), maxX));
+            const cy = Math.max(0, Math.floor((allocH - centerH) / 2));
+            childBox.x1 = cx;
+            childBox.y1 = cy;
+            childBox.x2 = cx + centerW;
+            childBox.y2 = cy + centerH;
+            this._centerClone.allocate(childBox);
+        }
+    }
+
     destroy() {
         if (this._isDestroyed)
             return;
@@ -502,12 +561,11 @@ class CloneTopBar extends St.BoxLayout {
             this._menuCloseIds = null;
         }
         for (const a of [this._wsClone, this._centerClone, this._qsClone,
-            this._wsButton, this._qsButton, this._spacerL, this._spacerR]) {
+            this._wsButton, this._qsButton]) {
             try { a?.destroy(); } catch (_e) { /* already disconnected */ }
         }
         this._wsClone = this._centerClone = this._qsClone = null;
         this._wsButton = this._qsButton = null;
-        this._spacerL = this._spacerR = null;
         this._settings = null;
         super.destroy();
     }
