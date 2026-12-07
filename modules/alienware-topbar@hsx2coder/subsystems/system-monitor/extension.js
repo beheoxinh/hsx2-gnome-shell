@@ -42,7 +42,7 @@ import * as PopupMenu from "resource:///org/gnome/shell/ui/popupMenu.js";
 import * as Util from "resource:///org/gnome/shell/misc/util.js";
 
 import { sm_log } from './utils.js';
-import { parse_bytearray, check_sensors, shouldSkipElementUpdate } from './common.js';
+import { parse_bytearray, check_sensors, prefetch_sensors, shouldSkipElementUpdate } from './common.js';
 import { migrateSettings } from './migration.js'
 import { PanelHost } from '../panel/host.js';
 import { DateMenuVisibility } from '../../../../lib/dateMenuVisibility.js';
@@ -234,10 +234,18 @@ function sm_cairo_set_source_color(cr, bg_color) {
 // alone, and load_contents_finish() throws, so it must sit inside the try.
 // `done` runs on every path after a read starts, so a caller can clear its
 // in-flight flag. Returns false, with no read, when the file does not exist.
-function try_read_int_file(filename, callback, done = null) {
-    if (!filename || !GLib.file_test(filename, GLib.FileTest.EXISTS))
+const _sysfsFileCache = new Map();
+
+function try_read_int_file(filename, callback, done = null, onError = null) {
+    if (!filename)
         return false;
-    let file = Gio.file_new_for_path(filename);
+    let file = _sysfsFileCache.get(filename);
+    if (!file) {
+        if (_sysfsFileCache.size >= 128)
+            _sysfsFileCache.clear();
+        file = Gio.file_new_for_path(filename);
+        _sysfsFileCache.set(filename, file);
+    }
     file.load_contents_async(null, (source, result) => {
         try {
             const [, contents] = source.load_contents_finish(result);
@@ -245,7 +253,7 @@ function try_read_int_file(filename, callback, done = null) {
             if (Number.isFinite(value))
                 callback(value);
         } catch (e) {
-            // unreadable: keep the previous value
+            onError?.(e);
         } finally {
             done?.();
         }
@@ -531,7 +539,16 @@ const Chart = class SystemMonitor_Chart {
                 this.data[l].shift();
             }
         }
+        if (!this._mappedWatchId) {
+            this._mappedWatchId = this.actor.connect('notify::mapped', () => {
+                if (this.actor.is_mapped() && this.data[0]?.length)
+                    this.actor.queue_repaint();
+            });
+        }
         if (!this.actor.visible) {
+            return;
+        }
+        if (!this.actor.is_mapped() && !Main.panel?._centerBox?.has_mapped_clones?.()) {
             return;
         }
         this.actor.queue_repaint();
@@ -3253,10 +3270,12 @@ const Thermal = class SystemMonitor_Thermal extends ElementBase {
         let label = Schema.get_string(this.elt + '-sensor-label');
         let sfile = this.sensors[label];
         if (sfile === undefined && !this._rescanned) {
-            // the cached scan may predate this chip's driver
+            // the cached scan may predate this chip's driver: rescan async
             this._rescanned = true;
-            this.sensors = check_sensors('temp', { fresh: true });
-            sfile = this.sensors[label];
+            prefetch_sensors(['temp'], null).then(() => {
+                if (!this.extension?._disposed)
+                    this.sensors = check_sensors('temp');
+            }).catch(() => {});
         }
         if (sfile === undefined) {
             // Never write the setting from the poll path. Hardware labels do
@@ -3441,10 +3460,12 @@ const Fan = class SystemMonitor_Fan extends ElementBase {
         let label = Schema.get_string(this.elt + '-sensor-label');
         let sfile = this.sensors[label];
         if (sfile === undefined && !this._rescanned) {
-            // the cached scan may predate this chip's driver
+            // the cached scan may predate this chip's driver: rescan async
             this._rescanned = true;
-            this.sensors = check_sensors('fan', { fresh: true });
-            sfile = this.sensors[label];
+            prefetch_sensors(['fan'], null).then(() => {
+                if (!this.extension?._disposed)
+                    this.sensors = check_sensors('fan');
+            }).catch(() => {});
         }
         if (sfile === undefined) {
             // Same rule as Thermal: never rewrite the setting from the poll
@@ -3470,17 +3491,20 @@ const Fan = class SystemMonitor_Fan extends ElementBase {
             try_read_int_file(sfile.replace(/_input$/, '_max'), value => this.max = value);
         }
 
-        for (let i = 1; i <= 2; i++) {
-            const key = this.elt + '-menu-sensor-label-' + i;
-            const ml = Schema.get_string(key);
-            const mf = ml ? this.sensors[ml] : undefined;
-            if (mf) {
-                const idx = i - 1;
-                try_read_int_file_once(this._busy, 'menu' + idx, mf, value => {
-                    this.menu_rpms[idx] = value;
-                });
-            } else {
-                this.menu_rpms[i - 1] = -1;
+        if (this.extension?._menuIsOpen || !this._menuFansRead) {
+            this._menuFansRead = true;
+            for (let i = 1; i <= 2; i++) {
+                const key = this.elt + '-menu-sensor-label-' + i;
+                const ml = Schema.get_string(key);
+                const mf = ml ? this.sensors[ml] : undefined;
+                if (mf) {
+                    const idx = i - 1;
+                    try_read_int_file_once(this._busy, 'menu' + idx, mf, value => {
+                        this.menu_rpms[idx] = value;
+                    });
+                } else {
+                    this.menu_rpms[i - 1] = -1;
+                }
             }
         }
     }
@@ -3637,7 +3661,8 @@ const Gpu = class SystemMonitor_Gpu extends ElementBase {
         // on it) is idle by definition. Spawning nvidia-smi every refresh
         // would wake it from D3 and keep it awake (battery + heat + fans).
         // Reading sysfs power state does not wake the device.
-        if (this._nvidiaSuspended()) {
+        this._pollNvidiaSuspendedAsync();
+        if (this._nvSuspendedCached) {
             this.percentage = 0;
             this.mem = 0;
             return;
@@ -3698,36 +3723,49 @@ const Gpu = class SystemMonitor_Gpu extends ElementBase {
         }
     }
     _nvidiaSuspended() {
-        // Resolve the runtime_status file once: /sys/bus/pci/drivers/nvidia/<bdf>
+        return !!this._nvSuspendedCached;
+    }
+    _pollNvidiaSuspendedAsync() {
+        if (this._nvStatusInFlight || this._nvStatusProbing)
+            return;
         if (_cachedNvRuntimeStatus === undefined) {
             _cachedNvRuntimeStatus = null;
-            try {
-                const dir = Gio.File.new_for_path('/sys/bus/pci/drivers/nvidia');
-                const en = dir.enumerate_children('standard::name', Gio.FileQueryInfoFlags.NONE, null);
-                let info;
-                while ((info = en.next_file(null)) !== null) {
-                    const name = info.get_name();
-                    if (/^[0-9a-f]{4}:[0-9a-f]{2}:[0-9a-f]{2}\.[0-7]$/.test(name)) {
-                        const f = dir.get_child(name).get_child('power').get_child('runtime_status');
-                        if (f.query_exists(null)) {
-                            _cachedNvRuntimeStatus = f;
-                            break;
+            this._nvStatusProbing = true;
+            const dir = Gio.File.new_for_path('/sys/bus/pci/drivers/nvidia');
+            dir.enumerate_children_async('standard::name', Gio.FileQueryInfoFlags.NONE,
+                GLib.PRIORITY_LOW, this._gpuCancellable ?? null, (src, res) => {
+                    this._nvStatusProbing = false;
+                    try {
+                        const en = src.enumerate_children_finish(res);
+                        let info;
+                        while ((info = en.next_file(null)) !== null) {
+                            const name = info.get_name();
+                            if (/^[0-9a-f]{4}:[0-9a-f]{2}:[0-9a-f]{2}\.[0-7]$/.test(name)) {
+                                _cachedNvRuntimeStatus = dir.get_child(name).get_child('power').get_child('runtime_status');
+                                break;
+                            }
                         }
+                        en.close(null);
+                        if (_cachedNvRuntimeStatus)
+                            this._pollNvidiaSuspendedAsync();
+                    } catch (_e) {
+                        // no nvidia driver bound
                     }
-                }
-                en.close(null);
-            } catch (_e) {
-                // no nvidia driver bound: not a hybrid NVIDIA machine
-            }
+                });
+            return;
         }
         if (!_cachedNvRuntimeStatus)
-            return false;
-        try {
-            const [, bytes] = _cachedNvRuntimeStatus.load_contents(null);
-            return new TextDecoder().decode(bytes).trim() === 'suspended';
-        } catch (_e) {
-            return false;
-        }
+            return;
+        this._nvStatusInFlight = true;
+        _cachedNvRuntimeStatus.load_contents_async(this._gpuCancellable ?? null, (src, res) => {
+            this._nvStatusInFlight = false;
+            try {
+                const [, bytes] = src.load_contents_finish(res);
+                this._nvSuspendedCached = parse_bytearray(bytes).trim() === 'suspended';
+            } catch (_e) {
+                this._nvSuspendedCached = false;
+            }
+        });
     }
     _handleOutput(proc, result) {
         this._gpuInFlight = false;
@@ -4007,15 +4045,19 @@ export default class SystemMonitorExtension extends Extension {
     enable() {
         this._enableBegin();
         const positionList = {};
-        positionList[this._Schema.get_int('cpu-position')] = createCpus(this);
-        positionList[this._Schema.get_int('freq-position')] = new Freq(this);
-        positionList[this._Schema.get_int('memory-position')] = new Mem(this);
-        positionList[this._Schema.get_int('swap-position')] = new Swap(this);
-        positionList[this._Schema.get_int('net-position')] = new Net(this);
-        positionList[this._Schema.get_int('disk-position')] = new Disk(this);
-        positionList[this._Schema.get_int('gpu-position')] = new Gpu(this);
-        positionList[this._Schema.get_int('thermal-position')] = new Thermal(this);
-        positionList[this._Schema.get_int('fan-position')] = new Fan(this);
+        const addPos = (posKey, eltOrList) => {
+            const pos = this._Schema.get_int(posKey);
+            (positionList[pos] ??= []).push(...(Array.isArray(eltOrList) ? eltOrList : [eltOrList]));
+        };
+        addPos('cpu-position', createCpus(this));
+        addPos('freq-position', new Freq(this));
+        addPos('memory-position', new Mem(this));
+        addPos('swap-position', new Swap(this));
+        addPos('net-position', new Net(this));
+        addPos('disk-position', new Disk(this));
+        addPos('gpu-position', new Gpu(this));
+        addPos('thermal-position', new Thermal(this));
+        addPos('fan-position', new Fan(this));
         this._enableFinish(positionList);
     }
 
@@ -4030,11 +4072,12 @@ export default class SystemMonitorExtension extends Extension {
         const positionList = {};
         const addChunk = (posKey, eltOrList) => {
             const pos = this._Schema.get_int(posKey);
-            positionList[pos] = eltOrList;
+            const list = Array.isArray(eltOrList) ? eltOrList : [eltOrList];
+            (positionList[pos] ??= []).push(...list);
             // Track partially built elements immediately so disable() mid-build
             // destroys their timers and tipmenus without leaking.
             if (this.__sm)
-                this.__sm.elts.push(...(Array.isArray(eltOrList) ? eltOrList : [eltOrList]));
+                this.__sm.elts.push(...list);
         };
 
         addChunk('cpu-position', createCpus(this));
@@ -4262,7 +4305,8 @@ export default class SystemMonitorExtension extends Extension {
             }
         );
 
-        Main.panel.menuManager.addMenu(tray.menu);
+        // PanelHost.addStatusItem('system-monitor', tray, 0, 'center') already
+        // registered tray.menu with Main.panel.menuManager.
     }
 
     _buildMenu() {

@@ -1481,9 +1481,13 @@ export class API
     UIStyleClassFlushDeferred()
     {
         const uiGroup = this._main.layoutManager.uiGroup;
+        const refs = uiGroup._jpClassRefs;
         for (const classname of lockDeferredRemovals) {
+            if ((refs?.get(classname) ?? 0) > 0)
+                continue;
             try {
                 uiGroup.remove_style_class_name(classname);
+                refs?.delete(classname);
             } catch (e) {
                 logError(e, 'GCM-API');
             }

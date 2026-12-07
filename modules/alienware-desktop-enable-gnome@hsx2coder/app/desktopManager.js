@@ -24,6 +24,7 @@ const Gdk = imports.gi.Gdk;
 const Gio = imports.gi.Gio;
 const GioUnix = imports.gi.GioUnix;
 const ByteArray = imports.byteArray;
+const NAME_COLLATOR = new Intl.Collator(undefined, {sensitivity: 'accent', numeric: 'true'});
 
 const FileItem = imports.fileItem;
 const stackItem = imports.stackItem;
@@ -1861,8 +1862,9 @@ var DesktopManager = class {
         this._fileList = fileList;
         // Select the files that were selected before the repaint
         if (this._selectedFiles) {
+            const selectedSet = new Set(this._selectedFiles);
             for (let fileItem of fileList) {
-                if (this._selectedFiles.includes(fileItem.uri)) {
+                if (selectedSet.has(fileItem.uri)) {
                     fileItem.setSelected();
                 }
             }
@@ -2584,13 +2586,13 @@ var DesktopManager = class {
 
     _restoreStackInitialCoordinates() {
         if (this.stackInitialCoordinates && this.stackInitialCoordinates.length != 0) {
-            this._allFileList.forEach(fileItem => {
-                this.stackInitialCoordinates.forEach(savedItem => {
-                    if (savedItem[0] == fileItem.fileName) {
-                        fileItem.savedCoordinates = savedItem[1];
-                    }
-                });
-            });
+            const coordMap = new Map(this.stackInitialCoordinates);
+            for (const fileItem of this._allFileList) {
+                const coords = coordMap.get(fileItem.fileName);
+                if (coords !== undefined) {
+                    fileItem.savedCoordinates = coords;
+                }
+            }
         }
         this.stackInitialCoordinates = null;
     }
@@ -2782,7 +2784,7 @@ var DesktopManager = class {
             // sort by label name instead of the the fileName or displayName so that the "Home" folder is sorted in the correct order
             // alphabetical sort taking into account accent characters & locale, natural language sort for numbers, ie 10.etc before 2.etc
             // other options for locale are best fit, or by specifying directly in function below for translators
-            return a._label.get_text().localeCompare(b._label.get_text(), {sensitivity: 'accent', numeric: 'true', localeMatcher: 'lookup'});
+            return NAME_COLLATOR.compare(a._label.get_text(), b._label.get_text());
         }
         fileList.sort(byName);
     }
@@ -2795,7 +2797,7 @@ var DesktopManager = class {
          */
         function byKindByName(a, b) {
             return a.attributeContentType.localeCompare(b.attributeContentType) ||
-             a._label.get_text().localeCompare(b._label.get_text(), {sensitivity: 'accent', numeric: 'true', localeMatcher: 'lookup'});
+             NAME_COLLATOR.compare(a._label.get_text(), b._label.get_text());
         }
         fileList.sort(byKindByName);
     }

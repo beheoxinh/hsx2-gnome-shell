@@ -271,7 +271,7 @@ export class StatusNotifierWatcher {
         } finally {
             if (!reaped) {
                 subProcess.force_exit();
-                await subProcess.wait_async(null, null);
+                await subProcess.wait_async(null);
             }
         }
     }

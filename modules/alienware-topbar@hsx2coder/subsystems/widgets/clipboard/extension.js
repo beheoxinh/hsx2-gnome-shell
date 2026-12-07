@@ -138,6 +138,8 @@ const ClipboardIndicator = GObject.registerClass({
     __imagePreviewOverlay = null;
 
     destroy () {
+        if (this._destroyed)
+            return;
         this._destroyed = true;
         this._disconnectSettings();
         this._unbindShortcuts();
@@ -665,6 +667,7 @@ const ClipboardIndicator = GObject.registerClass({
                 img.add_style_class_name('clipboard-menu-img-preview');
                 if (menuItem.previewImage) {
                     menuItem.remove_child(menuItem.previewImage);
+                    menuItem.previewImage.destroy();
                 }
                 menuItem.previewImage = img;
                 menuItem.insert_child_below(img, menuItem.label);
@@ -1014,21 +1017,32 @@ const ClipboardIndicator = GObject.registerClass({
 
     _removeOldestEntries () {
         this._ensureHistoryBuilt();
-        let clipItemsRadioGroupNoFavorite = this.clipItemsRadioGroup.filter(
-            item => item.entry.isFavorite() === false);
-
-        const origSize = clipItemsRadioGroupNoFavorite.length;
-
-        while (clipItemsRadioGroupNoFavorite.length > MAX_REGISTRY_LENGTH) {
-            let oldestNoFavorite = clipItemsRadioGroupNoFavorite.shift();
-            this._removeEntry(oldestNoFavorite);
-
-            clipItemsRadioGroupNoFavorite = this.clipItemsRadioGroup.filter(
-                item => item.entry.isFavorite() === false);
+        let noFavCount = 0;
+        for (const item of this.clipItemsRadioGroup) {
+            if (!item.entry.isFavorite())
+                noFavCount++;
         }
+        if (noFavCount <= MAX_REGISTRY_LENGTH)
+            return;
 
-        if (clipItemsRadioGroupNoFavorite.length < origSize) {
+        let toDrop = noFavCount - MAX_REGISTRY_LENGTH;
+        const kept = [];
+        let changed = false;
+        for (const item of this.clipItemsRadioGroup) {
+            if (toDrop > 0 && !item.entry.isFavorite()) {
+                toDrop--;
+                changed = true;
+                if (item.entry.isImage())
+                    this.registry.deleteEntryFile(item.entry);
+                item.destroy();
+            } else {
+                kept.push(item);
+            }
+        }
+        if (changed) {
+            this.clipItemsRadioGroup = kept;
             this._updateCache();
+            this._showElements();
         }
     }
 
@@ -1252,6 +1266,8 @@ const ClipboardIndicator = GObject.registerClass({
             
             const timeoutMs = (NEXT_HISTORY_CLEAR - currentTime) * 1000;
             this._historyClearTimeoutId = setTimeout(() => {
+                this._historyClearTimeoutId = null;
+                if (this._destroyed) return;
                 this._clearHistory(true);
                 this._scheduleNextHistoryClear();
             }, timeoutMs);
@@ -1298,6 +1314,8 @@ const ClipboardIndicator = GObject.registerClass({
         this._startTimerLabelInterval();
 
         this._historyClearTimeoutId = setTimeout(() => {
+            this._historyClearTimeoutId = null;
+            if (this._destroyed) return;
             this._clearHistory(true);
             this._scheduleNextHistoryClear();
         }, timeoutMs);
@@ -1401,9 +1419,9 @@ const ClipboardIndicator = GObject.registerClass({
 
     _showNotification (message, transformFn) {
         const dndOn = () =>
-            !Main.panel.statusArea.dateMenu._indicator._settings.get_boolean(
+            Main.panel.statusArea.dateMenu?._indicator?._settings?.get_boolean(
                 'show-banners',
-            );
+            ) === false;
         if (PRIVATEMODE || dndOn()) {
             return;
         }
@@ -1475,7 +1493,7 @@ const ClipboardIndicator = GObject.registerClass({
             }
 
             this._getClipboardContent().then(entry => {
-                if (!entry) return;
+                if (this._destroyed || !entry) return;
                 this._updateIndicatorContent(entry);
             }).catch(e => console.error(e));
 
@@ -1568,7 +1586,10 @@ const ClipboardIndicator = GObject.registerClass({
 
             //update topbar
             this._updateTopbarLayout();
-            this._updateIndicatorContent(await this._getClipboardContent());
+            const content = await this._getClipboardContent();
+            if (this._destroyed)
+                return;
+            this._updateIndicatorContent(content);
 
             // Bind or unbind shortcuts
             if (ENABLE_KEYBINDING)
@@ -1669,7 +1690,9 @@ const ClipboardIndicator = GObject.registerClass({
         if (!this._selectionOwnerChangedId)
             return;
 
-        this.selection.disconnect(this._selectionOwnerChangedId);
+        this.selection?.disconnect(this._selectionOwnerChangedId);
+        this._selectionOwnerChangedId = 0;
+        this.selection = null;
     }
 
     _clearDelayedSelectionTimeout () {
@@ -1759,7 +1782,17 @@ const ClipboardIndicator = GObject.registerClass({
         const currentlySelected = this._getCurrentlySelectedItem();
         this.preventIndicatorUpdate = true;
         this._updateClipboard(menuItem.entry);
+        if (this._pastingKeypressTimeout) {
+            clearTimeout(this._pastingKeypressTimeout);
+            this._pastingKeypressTimeout = null;
+        }
+        if (this._pastingResetTimeout) {
+            clearTimeout(this._pastingResetTimeout);
+            this._pastingResetTimeout = null;
+        }
         this._pastingKeypressTimeout = setTimeout(() => {
+            this._pastingKeypressTimeout = null;
+            if (this._destroyed) return;
             this.keyboard ??= new Keyboard();
             if (this.keyboard.purpose === Clutter.InputContentPurpose.TERMINAL) {
                 this.keyboard.press(Clutter.KEY_Control_L);
@@ -1777,6 +1810,8 @@ const ClipboardIndicator = GObject.registerClass({
             }
 
             this._pastingResetTimeout = setTimeout(() => {
+                this._pastingResetTimeout = null;
+                if (this._destroyed) return;
                 this.preventIndicatorUpdate = false;
                 if (currentlySelected && currentlySelected.entry)
                     this._updateClipboard(currentlySelected.entry);

@@ -52,12 +52,6 @@ export class TopbarCloneSubsystem {
                         this._scheduleRebuild();
                 }, this);
             }
-            this._settingsChangedIds.push(
-                this._settings.connect('changed::clone-show-clock',
-                    () => this._scheduleRebuild()),
-                this._settings.connect('changed::clone-show-tray',
-                    () => this._scheduleRebuild()),
-            );
         }
 
         // The clone may be skipped while the session mode is not 'user'
@@ -170,9 +164,7 @@ export class TopbarCloneSubsystem {
             .map((m, i) => `${i}:${m.width}x${m.height}+${m.x}+${m.y}`)
             .join(',');
         return `${lm.primaryIndex}|${mons}|` +
-            `${this._settings.get_boolean('clone-topbar')}:` +
-            `${this._settings.get_boolean('clone-show-clock')}:` +
-            `${this._settings.get_boolean('clone-show-tray')}`;
+            `${this._settings.get_boolean('clone-topbar')}`;
     }
 
     _teardown() {
@@ -272,21 +264,35 @@ class SizedClone extends Clutter.Clone {
         }
     }
 
-    vfunc_get_preferred_width(_forHeight) {
+    vfunc_get_preferred_width(forHeight) {
         if (this._isDestroyed || !this.source)
             return [0, 0];
         const s = this.source;
-        let w = s ? s.width : 0;
-        if (!Number.isFinite(w) || w < 0) w = 0;
+        let w = 0;
+        try {
+            const [, natW] = s.get_preferred_width(forHeight);
+            if (Number.isFinite(natW) && natW > 0) w = natW;
+        } catch (_e) {}
+        if (!w) {
+            const sw = s.width;
+            if (Number.isFinite(sw) && sw > 0) w = sw;
+        }
         return [w, w];
     }
 
-    vfunc_get_preferred_height(_forWidth) {
+    vfunc_get_preferred_height(forWidth) {
         if (this._isDestroyed || !this.source)
             return [0, 0];
         const s = this.source;
-        let h = s ? s.height : 0;
-        if (!Number.isFinite(h) || h < 0) h = 0;
+        let h = 0;
+        try {
+            const [, natH] = s.get_preferred_height(forWidth);
+            if (Number.isFinite(natH) && natH > 0) h = natH;
+        } catch (_e) {}
+        if (!h) {
+            const sh = s.height;
+            if (Number.isFinite(sh) && sh > 0) h = sh;
+        }
         return [h, h];
     }
 
@@ -403,9 +409,13 @@ class CloneTopBar extends St.BoxLayout {
 
         this._syncClock();
         this._syncTray();
-        this._settingId = this._settings
-            ? this._settings.connect('changed::clone-show-clock', () => this._syncClock())
-            : 0;
+        this._settingIds = [];
+        if (this._settings) {
+            this._settingIds.push(
+                this._settings.connect('changed::clone-show-clock', () => this._syncClock()),
+                this._settings.connect('changed::clone-show-tray', () => this._syncTray()),
+            );
+        }
     }
 
     _syncClock() {
@@ -460,9 +470,11 @@ class CloneTopBar extends St.BoxLayout {
             return;
         this._isDestroyed = true;
         Main.overview.disconnectObject(this);
-        if (this._settingId && this._settings) {
-            try { this._settings.disconnect(this._settingId); } catch (_e) { /* already disconnected */ }
-            this._settingId = 0;
+        if (this._settingIds && this._settings) {
+            for (const id of this._settingIds) {
+                try { this._settings.disconnect(id); } catch (_e) { /* already disconnected */ }
+            }
+            this._settingIds = null;
         }
         if (this._menuCloseIds) {
             for (const {id, menu, originalSource} of this._menuCloseIds.values()) {

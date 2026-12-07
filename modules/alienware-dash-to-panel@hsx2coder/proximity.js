@@ -82,13 +82,12 @@ export const ProximityManager = class {
   constructor() {
     this._counter = 1
     this._watches = {}
+    this._watchCount = 0
+    this._signalsBound = false
     this._focusedWindowInfo = null
 
     this._signalsHandler = new Utils.GlobalSignalsHandler()
     this._timeoutsHandler = new Utils.TimeoutsHandler()
-
-    this._bindSignals()
-    this._setFocusedWindow()
   }
 
   createWatch(watched, monitorIndex, mode, xThreshold, yThreshold, handler) {
@@ -107,6 +106,12 @@ export const ProximityManager = class {
     )
 
     this._watches[this._counter] = watch
+    this._watchCount++
+    if (!this._signalsBound) {
+      this._signalsBound = true
+      this._bindSignals()
+      this._setFocusedWindow()
+    }
     this.update()
 
     return this._counter++
@@ -116,6 +121,15 @@ export const ProximityManager = class {
     if (this._watches[id]) {
       this._watches[id].destroy()
       delete this._watches[id]
+      this._watchCount = Math.max(0, this._watchCount - 1)
+      if (this._watchCount === 0 && this._signalsBound) {
+        this._signalsBound = false
+        this._signalsHandler.destroy()
+        this._signalsHandler = new Utils.GlobalSignalsHandler()
+        this._timeoutsHandler.destroy()
+        this._timeoutsHandler = new Utils.TimeoutsHandler()
+        this._disconnectFocusedWindow()
+      }
     }
   }
 
@@ -239,6 +253,7 @@ export const ProximityManager = class {
   }
 
   _queueUpdate(noDelay) {
+    if (this._watchCount === 0) return
     if (!noDelay && this._timeoutsHandler.getId(T1)) {
       //limit the number of updates
       this._pendingUpdate = true

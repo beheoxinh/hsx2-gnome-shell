@@ -1016,7 +1016,7 @@ class LaunchSubprocess {
         if (!this._dataInputStream) {
             return;
         }
-        this._dataInputStream.read_line_async(GLib.PRIORITY_DEFAULT, this.cancellable, (object, res) => {
+        this._dataInputStream.read_line_async(GLib.PRIORITY_LOW, this.cancellable, (object, res) => {
             try {
                 const [output, length] = object.read_line_finish_utf8(res);
                 if (length) {

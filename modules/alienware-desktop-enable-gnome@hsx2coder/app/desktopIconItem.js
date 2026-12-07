@@ -441,11 +441,15 @@ var desktopIconItem = class desktopIconItem extends SignalManager.SignalManager 
     }
 
     setSelected() {
+        if (this._isSelected)
+            return;
         this._isSelected = true;
         this._setSelectedStatus();
     }
 
     unsetSelected() {
+        if (!this._isSelected)
+            return;
         this._isSelected = false;
         this._setSelectedStatus();
     }

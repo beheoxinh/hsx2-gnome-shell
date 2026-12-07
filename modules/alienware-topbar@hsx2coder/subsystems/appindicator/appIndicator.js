@@ -1087,7 +1087,7 @@ class AppIndicatorsIconActor extends St.Icon {
                 GLib.get_tmp_dir(),
             ];
 
-            this._userWritablePaths.push(Object.values(GLib.UserDirectory).slice(
+            this._userWritablePaths.push(...Object.values(GLib.UserDirectory).slice(
                 0, -1).map(dirId => GLib.get_user_special_dir(dirId)));
         }
 
@@ -1158,11 +1158,6 @@ class AppIndicatorsIconActor extends St.Icon {
 
         Util.connectSmart(Util.getDefaultTheme(), 'changed', this,
             () => this._invalidateIconWhenFullyReady());
-
-        this.connect('notify::mapped', () => {
-            if (!this.is_mapped())
-                this._updateWhenFullyReady();
-        });
 
         this._updateWhenFullyReady();
 

@@ -67,6 +67,12 @@ export async function disable(settings) {
 export function clearCache(setting) {
   if (setting) {
     cache[setting] = null
+    if (setting === 'panel-element-positions' || setting === 'changed::panel-element-positions') {
+      for (const k of Object.keys(cache)) {
+        if (k.startsWith('__merged_elem_pos_'))
+          delete cache[k]
+      }
+    }
     return
   }
 
@@ -206,6 +212,8 @@ export function setPanelAnchor(settings, monitorIndex, value) {
 }
 
 export function getPanelElementPositions(settings, monitorIndex) {
+  const cacheKey = `__merged_elem_pos_${monitorIndex}`
+  if (useCache && cache[cacheKey]) return cache[cacheKey]
   let stored = getMonitorSetting(
     settings,
     'panel-element-positions',
@@ -225,6 +233,7 @@ export function getPanelElementPositions(settings, monitorIndex) {
       merged.splice(insertAt, 0, { ...d })
     }
   }
+  if (useCache) cache[cacheKey] = merged
   return merged
 }
 

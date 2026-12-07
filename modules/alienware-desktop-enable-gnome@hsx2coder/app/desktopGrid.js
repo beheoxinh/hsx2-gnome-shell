@@ -213,12 +213,7 @@ var DesktopGrid = class extends SignalManager.SignalManager {
 
     setGridStatus() {
         this._fileItems = {};
-        this._gridStatus = {};
-        for (let y = 0; y < this._maxRows; y++) {
-            for (let x = 0; x < this._maxColumns; x++) {
-                this._setGridUse(x, y, false);
-            }
-        }
+        this._gridStatus = new Uint8Array(this._maxRows * this._maxColumns);
     }
 
     resizeGrid() {
@@ -423,14 +418,7 @@ var DesktopGrid = class extends SignalManager.SignalManager {
          *          or the distance to the middle point, if none of the previous
          */
 
-        let isFree = false;
-        for (let element in this._gridStatus) {
-            if (!this._gridStatus[element]) {
-                isFree = true;
-                break;
-            }
-        }
-        if (!isFree) {
+        if (!this._gridStatus.includes(0)) {
             return -1;
         }
         if (this._coordinatesBelongToThisGrid(x, y)) {
@@ -508,7 +496,7 @@ var DesktopGrid = class extends SignalManager.SignalManager {
     }
 
     _setGridUse(x, y, inUse) {
-        this._gridStatus[y * this._maxColumns + x] = inUse;
+        this._gridStatus[y * this._maxColumns + x] = inUse ? 1 : 0;
     }
 
     getGridAt(x, y, globalCoordinates = false) {

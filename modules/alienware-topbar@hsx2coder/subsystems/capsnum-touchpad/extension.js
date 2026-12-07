@@ -419,6 +419,9 @@ export default class CapsNumTouchpadExtension extends Extension {
 
         if (this._capsnumIndicator) {
             try {
+                PanelHost.removeStatusItem('capsnum-indicator');
+            } catch (_) {}
+            try {
                 if (!this._capsnumIndicator._isDestroyed && !this._capsnumIndicator.is_finalized?.())
                     this._capsnumIndicator.destroy();
             } catch (_) {}
@@ -513,7 +516,8 @@ export default class CapsNumTouchpadExtension extends Extension {
     _disableTouchpadToggle() {
         if (!this._touchpadToggle) return;
 
-        this._touchpadToggle.disconnect(this._toggleUpdateId);
+        if (this._toggleUpdateId && GObject.signal_handler_is_connected(this._touchpadToggle, this._toggleUpdateId))
+            this._touchpadToggle.disconnect(this._toggleUpdateId);
         this._toggleUpdateId = null;
 
         this._toggleIndicator.quickSettingsItems.forEach(i => i.destroy());

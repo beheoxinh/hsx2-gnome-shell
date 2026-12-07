@@ -5,9 +5,10 @@
 import Gio from "gi://Gio";
 import GLib from "gi://GLib";
 
+const UTF8_DECODER = new TextDecoder('utf-8');
+
 function parse_bytearray(maybeBA) {
-    const decoder = new TextDecoder('utf-8');
-    return decoder.decode(maybeBA);
+    return UTF8_DECODER.decode(maybeBA);
 }
 
 // The scan reads every hwmon chip's files synchronously (~50 ms for "temp"

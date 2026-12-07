@@ -217,8 +217,12 @@ function runStep(baseDir, step, log, earlierTargets) {
     return {moved, skipped};
 }
 
-export function runMigrations(extension, log = () => {}) {
-    const suite = extension.getSettings(SUITE_SCHEMA);
+export function runMigrations(extension, log = () => {}, suiteSettings = null) {
+    const suite = suiteSettings ?? extension.getSettings(SUITE_SCHEMA);
+    const anyPending = STEPS.some(step =>
+        suite.settings_schema.has_key(step.flag) && !suite.get_boolean(step.flag));
+    if (!anyPending)
+        return {ran: false, steps: []};
     const results = [];
     // every target an earlier step writes, whether or not it ran this time
     const earlierTargets = new Set();

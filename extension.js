@@ -89,6 +89,7 @@ function withChromeUnmapped(fn) {
 
 let _uiBatchState = null;
 let _parkedStylesheets = null;
+let _cachedStylesheetPaths = null;
 
 function _splitClassNames(names) {
     return String(names ?? '').split(/\s+/).filter(Boolean);
@@ -104,34 +105,24 @@ function beginUiClassBatch() {
         _uiBatchState.depth++;
         return;
     }
-    const ops = [];
-    const current = () => {
-        const set = new Set(_splitClassNames(ug.get_style_class_name()));
-        for (const [add, name] of ops) {
-            if (add)
-                set.add(name);
-            else
-                set.delete(name);
-        }
-        return set;
-    };
-    const state = {ug, ops, current, depth: 1, forceRefresh: false};
+    const classSet = new Set(_splitClassNames(ug.get_style_class_name()));
+    const state = {ug, classSet, depth: 1, forceRefresh: false};
     _uiBatchState = state;
     ug.add_style_class_name = names => {
         for (const name of _splitClassNames(names)) {
             if (name === 'just-perfection-api-refresh-styles')
                 state.forceRefresh = true;
-            ops.push([true, name]);
+            classSet.add(name);
         }
     };
     ug.remove_style_class_name = names => {
         for (const name of _splitClassNames(names)) {
             if (name === 'just-perfection-api-refresh-styles')
                 state.forceRefresh = true;
-            ops.push([false, name]);
+            classSet.delete(name);
         }
     };
-    ug.has_style_class_name = name => current().has(name);
+    ug.has_style_class_name = name => classSet.has(name);
 }
 
 function endUiClassBatch() {
@@ -142,8 +133,7 @@ function endUiClassBatch() {
     if (state.depth > 0)
         return;
     _uiBatchState = null;
-    const {ug, current, forceRefresh} = state;
-    const wanted = current();
+    const {ug, classSet: wanted, forceRefresh} = state;
     delete ug.add_style_class_name;
     delete ug.remove_style_class_name;
     delete ug.has_style_class_name;
@@ -186,14 +176,19 @@ export default class AlienwareSuiteExtension extends Extension {
         this._keyBaseline = null;   // Main.wm keybinding modes before the build
         this._startupCompleteId = 0;
         this._heldStartupOverview = false;
+        this._origStartInOverview = undefined;
         this._loginPanelHidden = false;
         this._pendingLoginBuild = false;
         this._loginPrefetchCancel = null;
         this._cancelLoginReveal = null;
+        this._loginRevealGen = 0;
         this._loginChildAddedId = 0;
         this._holdingUiBatch = false;
         this._loadedTheme = null;
+        this._stylesheetsComplete = false;
         this._themeChangedId = 0;
+        this._inFlightModules = new Set();
+        this._toggleDirty = false;
     }
 
     enable() {
@@ -224,7 +219,7 @@ export default class AlienwareSuiteExtension extends Extension {
         // values they set under the old schema ids
         if (!fade) {
             try {
-                runMigrations(this, msg => log(msg));
+                runMigrations(this, msg => log(msg), this._suiteSettings);
             } catch (e) {
                 logError(e, '[alienware-suite] migration failed, continuing with defaults');
             }
@@ -255,6 +250,7 @@ export default class AlienwareSuiteExtension extends Extension {
             let hideOverviewOnComplete = false;
             if (skipOverview) {
                 if (!Main.overview?.visible) {
+                    this._origStartInOverview = Main.layoutManager.startInOverview;
                     Main.sessionMode.hasOverview = false;
                     Main.layoutManager.startInOverview = false;
                     this._heldStartupOverview = true;
@@ -282,6 +278,10 @@ export default class AlienwareSuiteExtension extends Extension {
                 this._pendingLoginBuild = false;
                 if (this._heldStartupOverview) {
                     Main.sessionMode.hasOverview = true;
+                    if (this._origStartInOverview !== undefined) {
+                        Main.layoutManager.startInOverview = this._origStartInOverview;
+                        this._origStartInOverview = undefined;
+                    }
                     this._heldStartupOverview = false;
                 }
                 if (hideOverviewOnComplete && Main.overview?.visible)
@@ -534,9 +534,10 @@ export default class AlienwareSuiteExtension extends Extension {
         }
     }
 
-    _startLoginReveal(token) {
+    _startLoginReveal() {
         this._cancelLoginReveal?.();
         this._cancelLoginReveal = null;
+        const gen = ++this._loginRevealGen;
 
         let deadlineId = 0;
         let cancelSettle = null;
@@ -558,23 +559,36 @@ export default class AlienwareSuiteExtension extends Extension {
         };
 
         const revealNow = () => {
-            if (done)
+            if (done || gen !== this._loginRevealGen)
                 return;
             stop();
             this._removeLoginHideWatcher();
             setLoginBuilding(false);
-            this._loginPanelHidden = false;
             const animate = St.Settings.get().enable_animations;
             const mode = Clutter.AnimationMode.EASE_OUT_QUAD;
+            let pendingEases = 0;
             for (const actor of this._collectPanelActors()) {
                 if (actor.opacity >= 255)
                     continue;
                 actor.remove_transition('opacity');
-                if (animate)
-                    actor.ease({opacity: 255, duration: 320, mode});
-                else
+                if (animate && actor.mapped) {
+                    pendingEases++;
+                    actor.ease({
+                        opacity: 255,
+                        duration: 320,
+                        mode,
+                        onStopped: () => {
+                            pendingEases--;
+                            if (pendingEases <= 0 && gen === this._loginRevealGen)
+                                this._loginPanelHidden = false;
+                        },
+                    });
+                } else {
                     actor.opacity = 255;
+                }
             }
+            if (pendingEases === 0)
+                this._loginPanelHidden = false;
         };
 
         const cancel = () => {
@@ -590,19 +604,51 @@ export default class AlienwareSuiteExtension extends Extension {
 
         cancelSettle = whenSettled(() => {
             cancelSettle = null;
-            if (done || (this._buildToken !== null && this._buildToken !== token))
+            if (done || gen !== this._loginRevealGen)
                 return;
             this._removeLoginHideWatcher();
             setLoginBuilding(false);
             for (const actor of this._collectPanelActors()) {
-                if (actor.opacity === 0)
-                    actor.opacity = WARMUP_OPACITY;
+                if (actor.opacity === 0) {
+                    if (actor.mapped)
+                        actor.opacity = WARMUP_OPACITY;
+                    else
+                        actor.opacity = 255;
+                }
             }
             cancelFrame = afterNextFrame(() => {
                 cancelFrame = null;
                 revealNow();
             }, 150);
         }, 900);
+    }
+
+    async _reconcileToggles(turns, token) {
+        const validKeys = this._validEnableKeys ?? new Set();
+        while (this._toggleDirty && this._buildToken === token && this._suiteSettings) {
+            this._toggleDirty = false;
+            for (const def of [...MODULES].reverse()) {
+                if (this._buildToken !== token || !this._suiteSettings)
+                    return;
+                if (this._loaded.has(def.uuid) && validKeys.has(def.enableKey) &&
+                    !this._suiteSettings.get_boolean(def.enableKey))
+                    this._disableModule(def);
+            }
+            for (const def of MODULES) {
+                if (this._buildToken !== token || !this._suiteSettings)
+                    return;
+                if (!this._loaded.has(def.uuid) && validKeys.has(def.enableKey) &&
+                    this._suiteSettings.get_boolean(def.enableKey)) {
+                    const pending = this._enableModule(def);
+                    if (pending && typeof pending.then === 'function')
+                        await pending;
+                    if (this._buildToken !== token)
+                        return;
+                    if (!(await turns.nextFrame()) || this._buildToken !== token)
+                        return;
+                }
+            }
+        }
     }
 
     /**
@@ -653,6 +699,12 @@ export default class AlienwareSuiteExtension extends Extension {
                         return;
                 }
 
+                if (this._toggleDirty && this._buildToken === token) {
+                    await this._reconcileToggles(turns, token);
+                    if (isLogin && this._buildToken === token)
+                        hideLoginPanels();
+                }
+
                 if (this._buildToken === token) {
                     // Push panel margins to DING immediately instead of waiting
                     // for PanelManager's 3s safety timer.
@@ -661,7 +713,7 @@ export default class AlienwareSuiteExtension extends Extension {
 
                     this._releaseUiBatch();
                     if (isLogin)
-                        this._startLoginReveal(token);
+                        this._startLoginReveal();
                     this._endBuild();
                 }
             } catch (e) {
@@ -669,7 +721,7 @@ export default class AlienwareSuiteExtension extends Extension {
                 if (this._buildToken === token) {
                     this._releaseUiBatch();
                     if (isLogin)
-                        this._startLoginReveal(token);
+                        this._startLoginReveal();
                     this._endBuild();
                 } else if (isLogin) {
                     this._removeLoginHideWatcher();
@@ -692,20 +744,28 @@ export default class AlienwareSuiteExtension extends Extension {
             this._startupCompleteId = 0;
         }
         this._pendingLoginBuild = false;
+        this._toggleDirty = false;
         this._loginPrefetchCancel?.cancel();
         this._loginPrefetchCancel = null;
+        this._loginRevealGen++;
         this._cancelLoginReveal?.();
         this._cancelLoginReveal = null;
         this._removeLoginHideWatcher();
         setLoginBuilding(false);
         if (this._heldStartupOverview) {
             Main.sessionMode.hasOverview = true;
+            if (this._origStartInOverview !== undefined) {
+                Main.layoutManager.startInOverview = this._origStartInOverview;
+                this._origStartInOverview = undefined;
+            }
             this._heldStartupOverview = false;
         }
+        const lockingNow = isLockAnimating() && this._isLockedState();
         if (this._loginPanelHidden) {
             for (const actor of this._collectPanelActors()) {
                 actor.remove_transition('opacity');
-                actor.opacity = 255;
+                if (!lockingNow)
+                    actor.opacity = 255;
             }
             this._loginPanelHidden = false;
         }
@@ -713,6 +773,7 @@ export default class AlienwareSuiteExtension extends Extension {
             GLib.source_remove(this._deferredEnableId);
             this._deferredEnableId = 0;
         }
+        const hadInFlightBuild = this._building || this._inFlightModules.size > 0;
         this._turns?.cancel();
         this._turns = null;
         this._endBuild();
@@ -730,8 +791,10 @@ export default class AlienwareSuiteExtension extends Extension {
             }));
 
         // isLockAnimating() spans the extension system's whole disable loop;
-        // the locked check keeps a user disable racing a lock out of it
-        if (isLockAnimating() && this._isLockedState() && this._loaded.size > 0) {
+        // the locked check keeps a user disable racing a lock out of it, and
+        // an interrupted async build must tear down immediately so pending
+        // promises/turns cannot add actors on top of the lock screen.
+        if (!hadInFlightBuild && lockingNow && this._loaded.size > 0) {
             withChromeUnmapped(() => this._releaseUiBatch());
             // Animated lock: the shell calls this inside pushMode, before the
             // lock dialog has drawn a single frame. Tearing down here is what
@@ -763,14 +826,16 @@ export default class AlienwareSuiteExtension extends Extension {
                     this._disableModule(def);
             }
         });
+        this._inFlightModules.clear();
 
-        if (this._isLockedState() && this._loadedStylesheets?.length) {
+        if (this._isLockedState() && this._stylesheetsComplete && this._loadedStylesheets?.length) {
             _parkedStylesheets = {
                 uris: this._loadedStylesheets,
                 theme: this._loadedTheme,
             };
             this._loadedStylesheets = null;
             this._loadedTheme = null;
+            this._stylesheetsComplete = false;
             return;
         }
 
@@ -792,6 +857,7 @@ export default class AlienwareSuiteExtension extends Extension {
         }
         this._loadedStylesheets = null;
         this._loadedTheme = null;
+        this._stylesheetsComplete = false;
         _parkedStylesheets = null;
     }
 
@@ -802,11 +868,12 @@ export default class AlienwareSuiteExtension extends Extension {
      */
     _ensureStylesheetsLoaded() {
         const theme = St.ThemeContext.get_for_stage(global.stage)?.get_theme() ?? null;
-        if (this._loadedStylesheets && this._loadedTheme === theme)
+        if (this._loadedStylesheets && this._stylesheetsComplete && this._loadedTheme === theme)
             return false;
         if (_parkedStylesheets && _parkedStylesheets.theme === theme && theme) {
             this._loadedStylesheets = _parkedStylesheets.uris;
             this._loadedTheme = theme;
+            this._stylesheetsComplete = true;
             _parkedStylesheets = null;
             return false;
         }
@@ -878,19 +945,22 @@ export default class AlienwareSuiteExtension extends Extension {
      */
     async _ensureStylesheetsLoadedStaged(turns, isCancelled) {
         const theme = St.ThemeContext.get_for_stage(global.stage)?.get_theme() ?? null;
-        if (this._loadedStylesheets && this._loadedTheme === theme)
+        if (this._loadedStylesheets && this._stylesheetsComplete && this._loadedTheme === theme)
             return false;
         if (_parkedStylesheets && _parkedStylesheets.theme === theme && theme) {
             this._loadedStylesheets = _parkedStylesheets.uris;
             this._loadedTheme = theme;
+            this._stylesheetsComplete = true;
             _parkedStylesheets = null;
             return false;
         }
         _parkedStylesheets = null;
+        this._stylesheetsComplete = false;
         const files = this._discoverStylesheetFiles();
         this._loadedStylesheets = [];
         this._loadedTheme = theme;
         if (!theme || files.length === 0) {
+            this._stylesheetsComplete = true;
             log(`[alienware-suite] 0/${files.length} stylesheet(s) registered`);
             return false;
         }
@@ -908,14 +978,18 @@ export default class AlienwareSuiteExtension extends Extension {
                     logError(e, `[alienware-suite] could not load ${file.get_path()}`);
                 }
             });
-            if (i + 1 < files.length && (!(await turns.nextFrame()) || isCancelled?.()))
+            if (!(await turns.nextFrame()) || isCancelled?.())
                 return loaded > 0;
         }
+        this._stylesheetsComplete = true;
         log(`[alienware-suite] ${loaded}/${files.length} stylesheet(s) registered`);
         return loaded > 0;
     }
 
     _discoverStylesheetFiles() {
+        if (_cachedStylesheetPaths)
+            return _cachedStylesheetPaths.map(p => Gio.File.new_for_path(p));
+
         const candidates = [];
         const own = this.dir.get_child('suite.css');
         if (own.query_exists(null))
@@ -942,6 +1016,7 @@ export default class AlienwareSuiteExtension extends Extension {
         }
 
         const valid = [];
+        const validPaths = [];
         for (const file of candidates) {
             let info;
             try {
@@ -957,7 +1032,9 @@ export default class AlienwareSuiteExtension extends Extension {
                 continue;
             }
             valid.push(file);
+            validPaths.push(file.get_path());
         }
+        _cachedStylesheetPaths = validPaths;
         return valid;
     }
 
@@ -965,6 +1042,7 @@ export default class AlienwareSuiteExtension extends Extension {
         const files = this._discoverStylesheetFiles();
         let loaded = 0;
         this._loadedStylesheets = [];
+        this._stylesheetsComplete = false;
         try {
             const theme = St.ThemeContext.get_for_stage(global.stage).get_theme();
             this._loadedTheme = theme;
@@ -980,6 +1058,7 @@ export default class AlienwareSuiteExtension extends Extension {
                     logError(e, `[alienware-suite] could not load ${file.get_path()}`);
                 }
             }
+            this._stylesheetsComplete = true;
         } catch (err) {
             logError(err, '[alienware-suite] failed to access shell theme context');
         }
@@ -987,6 +1066,10 @@ export default class AlienwareSuiteExtension extends Extension {
     }
 
     _reactToToggle(def) {
+        if (this._building) {
+            this._toggleDirty = true;
+            return;
+        }
         const wantOn = this._suiteSettings.get_boolean(def.enableKey);
         const isOn = this._loaded.has(def.uuid);
         withBatchedUiClasses(() => {
@@ -1041,18 +1124,23 @@ export default class AlienwareSuiteExtension extends Extension {
             // dash-to-panel's enable() is async; a rejection after its first
             // await never reaches the catch below, so clean up from here.
             if (pending && typeof pending.then === 'function') {
-                return pending.catch(e => {
-                    logError(e, `[alienware-suite] async enable of ${def.uuid} failed`);
-                    if (this._loaded.get(def.uuid) !== instance)
-                        return;
-                    try {
-                        instance.disable();
-                    } catch (cleanupError) {
-                        logError(cleanupError,
-                            `[alienware-suite] cleanup of ${def.uuid} also failed`);
-                    }
-                    this._loaded.delete(def.uuid);
-                });
+                this._inFlightModules.add(def.uuid);
+                return pending
+                    .catch(e => {
+                        logError(e, `[alienware-suite] async enable of ${def.uuid} failed`);
+                        if (this._loaded.get(def.uuid) !== instance)
+                            return;
+                        try {
+                            instance.disable();
+                        } catch (cleanupError) {
+                            logError(cleanupError,
+                                `[alienware-suite] cleanup of ${def.uuid} also failed`);
+                        }
+                        this._loaded.delete(def.uuid);
+                    })
+                    .finally(() => {
+                        this._inFlightModules.delete(def.uuid);
+                    });
             }
         } catch (e) {
             logError(e, `[alienware-suite] failed to enable ${def.uuid}`);
@@ -1072,6 +1160,7 @@ export default class AlienwareSuiteExtension extends Extension {
     }
 
     _disableModule(def) {
+        this._inFlightModules.delete(def.uuid);
         const instance = this._loaded.get(def.uuid);
         if (!instance)
             return;

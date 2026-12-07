@@ -79,14 +79,14 @@ export default class TopbarExtension extends Extension {
         this.#clone.enable();
 
         // System Monitor hands the clock back through DateMenuVisibility when it
-        // is torn down, so a rebuild is all this needs
-        this.#settingsIds.push(settings.connect('changed::enable-system-monitor', () => this.#rebuildWidgets()));
-        this.#settingsIds.push(settings.connect('changed::enable-indicators', () => this.#rebuildWidgets()));
+        // is torn down, so toggle each optional subsystem on its own
+        this.#settingsIds.push(settings.connect('changed::enable-system-monitor', () => this.#syncSystemMonitor()));
+        this.#settingsIds.push(settings.connect('changed::enable-indicators', () => this.#syncAppIndicator()));
 
         if (isSuiteBuilding()) {
             const turns = (this.#enableTurns = new Turns());
             return (async () => {
-                if (!(await turns.nextFrame()) || !this.#enabled)
+                if (!(await turns.nextFrame()) || !this.#enabled || !PanelHost.available)
                     return;
                 if (this.#enableTurns === turns)
                     this.#enableTurns = null;
@@ -132,6 +132,9 @@ export default class TopbarExtension extends Extension {
      * @param {boolean} teardown true while disabling
      */
     #rebuildWidgets(teardown = false) {
+        if (!teardown && this.#enableTurns)
+            return;
+
         try {
             this.#capsNumTouchpad?.disable();
         } catch (e) {
@@ -178,7 +181,7 @@ export default class TopbarExtension extends Extension {
         if (teardown)
             return;
 
-        const settings = this.getSettings();
+        const settings = this.#settingsRef ?? this.getSettings();
 
         // each widget subsystem is a real Extension and needs its own
         // settings-schema, but the schemas dir is this module's
@@ -212,32 +215,11 @@ export default class TopbarExtension extends Extension {
         }
 
         if (settings.get_boolean('enable-system-monitor')) {
-            const build = async turns => {
-                try {
-                    this.#systemMonitor = new SystemMonitorExtension({
-                        ...baseMeta,
-                        ...this.metadata,
-                        'settings-schema': SUB_SCHEMAS.systemMonitor,
-                    });
-                    await this.#systemMonitor.enableAsync(turns);
-                } catch (e) {
-                    logError(e, '[alienware-topbar] systemMonitor enable failed');
-                }
-            };
-            this.#systemMonitorWait = this.#deferSystemMonitor(build);
+            this.#syncSystemMonitor();
         }
 
         if (settings.get_boolean('enable-indicators')) {
-            try {
-                this.#appIndicator = new AppIndicatorExtension({
-                    ...baseMeta,
-                    ...this.metadata,
-                    'settings-schema': SUB_SCHEMAS.appIndicator,
-                });
-                this.#appIndicator.enable();
-            } catch (e) {
-                logError(e, '[alienware-topbar] appIndicator enable failed');
-            }
+            this.#syncAppIndicator();
         }
 
         try {
@@ -249,6 +231,80 @@ export default class TopbarExtension extends Extension {
             this.#capsNumTouchpad.enable();
         } catch (e) {
             logError(e, '[alienware-topbar] capsNumTouchpad enable failed');
+        }
+    }
+
+    #baseMeta() {
+        return {
+            uuid: this.uuid,
+            dir: this.dir,
+            path: this.path,
+            url: `file://${this.path}/`,
+        };
+    }
+
+    #syncSystemMonitor() {
+        if (this.#enableTurns || !this.#enabled)
+            return;
+        if (this.#systemMonitorWait) {
+            this.#systemMonitorWait();
+            this.#systemMonitorWait = null;
+        }
+        this.#systemMonitorReady = null;
+        try {
+            this.#systemMonitor?.disable();
+        } catch (e) {
+            logError(e, '[alienware-topbar] systemMonitor disable failed');
+        }
+        this.#systemMonitor = null;
+        DateMenuVisibility.setOccupied(false);
+
+        const settings = this.#settingsRef ?? this.getSettings();
+        if (!settings.get_boolean('enable-system-monitor'))
+            return;
+        const baseMeta = this.#baseMeta();
+        const build = async turns => {
+            try {
+                this.#systemMonitor = new SystemMonitorExtension({
+                    ...baseMeta,
+                    ...this.metadata,
+                    'settings-schema': SUB_SCHEMAS.systemMonitor,
+                });
+                await this.#systemMonitor.enableAsync(turns);
+            } catch (e) {
+                logError(e, '[alienware-topbar] systemMonitor enable failed');
+                try {
+                    this.#systemMonitor?.disable();
+                } catch {}
+                this.#systemMonitor = null;
+            }
+        };
+        this.#systemMonitorWait = this.#deferSystemMonitor(build);
+    }
+
+    #syncAppIndicator() {
+        if (this.#enableTurns || !this.#enabled)
+            return;
+        try {
+            this.#appIndicator?.disable();
+        } catch (e) {
+            logError(e, '[alienware-topbar] appIndicator disable failed');
+        }
+        this.#appIndicator = null;
+
+        const settings = this.#settingsRef ?? this.getSettings();
+        if (!settings.get_boolean('enable-indicators'))
+            return;
+        const baseMeta = this.#baseMeta();
+        try {
+            this.#appIndicator = new AppIndicatorExtension({
+                ...baseMeta,
+                ...this.metadata,
+                'settings-schema': SUB_SCHEMAS.appIndicator,
+            });
+            this.#appIndicator.enable();
+        } catch (e) {
+            logError(e, '[alienware-topbar] appIndicator enable failed');
         }
     }
 

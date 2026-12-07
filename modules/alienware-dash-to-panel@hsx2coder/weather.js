@@ -46,6 +46,7 @@ function _apparent(t, rh, ws) {
 }
 
 let _session = null
+let _weatherSettings = null
 function _session_() {
   // Bounded timeouts: a stalled link must not keep requests (and the
   // callbacks that touch our actors) alive indefinitely.
@@ -72,8 +73,9 @@ export const WeatherStatus = GObject.registerClass(
       return true
     }
 
-    _init() {
+    _init(dtpPanel = null) {
       super._init({ reactive: true, track_hover: true })
+      this._dtpPanel = dtpPanel
       this.add_style_class_name('panel-button')
 
       this._weather = null
@@ -145,6 +147,9 @@ export const WeatherStatus = GObject.registerClass(
             }
             return origOpen(animate)
           }
+          const bp = this.menu.actor
+          if (typeof bp?.updateArrowSide === 'function')
+            bp.updateArrowSide(this._getPanelArrowSide())
           this.menu.connect('open-state-changed', (_m, isOpen) => {
             if (isOpen) {
               try {
@@ -272,8 +277,8 @@ export const WeatherStatus = GObject.registerClass(
 
     _resolveCoords() {
       try {
-        let s = new Gio.Settings({ schema_id: 'org.gnome.Weather' })
-        let v = s.get_value('locations').recursiveUnpack()
+        _weatherSettings ??= new Gio.Settings({ schema_id: 'org.gnome.Weather' })
+        let v = _weatherSettings.get_value('locations').recursiveUnpack()
         let pts = v && v[0] && v[0][1] && v[0][1][3]
         if (pts && pts[0]) {
           this._lat = pts[0][0] * 180 / Math.PI
@@ -542,7 +547,7 @@ export const WeatherStatus = GObject.registerClass(
 
     _getPanelArrowSide() {
       try {
-        const p = global.dashToPanel?.panels?.[0]
+        const p = this._dtpPanel || global.dashToPanel?.panels?.[0]
         if (p?.getPosition) {
           const pos = p.getPosition()
           if (pos === St.Side.TOP) return St.Side.BOTTOM
@@ -601,6 +606,8 @@ export const WeatherStatus = GObject.registerClass(
       }
       if (this._initQueryTimeoutId) { try { GLib.source_remove(this._initQueryTimeoutId); this._initQueryTimeoutId = 0 } catch (e) {} }
       if (this._timerId) { try { GLib.source_remove(this._timerId); this._timerId = 0 } catch (e) {} }
+      this._localMgr = null
+      this._dtpPanel = null
       if (this.menu) { try { this.menu.destroy(); this.menu = null } catch (e) {} }
       super.destroy()
     }

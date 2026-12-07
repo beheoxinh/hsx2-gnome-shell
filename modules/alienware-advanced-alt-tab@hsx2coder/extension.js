@@ -22,6 +22,7 @@ import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import * as AltTab from 'resource:///org/gnome/shell/ui/altTab.js';
 import * as SwitcherPopup from 'resource:///org/gnome/shell/ui/switcherPopup.js';
 import * as Layout from 'resource:///org/gnome/shell/ui/layout.js';
+import * as WindowPreview from 'resource:///org/gnome/shell/ui/windowPreview.js';
 
 import * as WindowSwitcherPopup from './src/windowSwitcherPopup.js';
 import * as Settings from './src/settings.js';
@@ -399,6 +400,7 @@ class _AatJpHandler {
             'Main': Main,
             'AltTab': AltTab,
             'SwitcherPopup': SwitcherPopup,
+            'WindowPreview': WindowPreview,
             'St': St,
             'GLib': GLib,
             'Clutter': Clutter,

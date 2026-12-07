@@ -265,17 +265,20 @@ export class Registry {
                                     console.error(result.reason);
                             }
 
-                            let registryNoFavorite = clipboardEntries
-                                .filter(entry => !entry.isFavorite());
-
-                            while (registryNoFavorite.length > max_size) {
-                                let oldestNoFavorite = registryNoFavorite.shift();
-                                let itemIdx = clipboardEntries.indexOf(oldestNoFavorite);
-                                clipboardEntries.splice(itemIdx,1);
-
-                                registryNoFavorite = clipboardEntries.filter(
-                                    entry => !entry.isFavorite()
-                                );
+                            let noFavCount = 0;
+                            for (const entry of clipboardEntries) {
+                                if (!entry.isFavorite())
+                                    noFavCount++;
+                            }
+                            if (noFavCount > max_size) {
+                                let toDrop = noFavCount - max_size;
+                                clipboardEntries = clipboardEntries.filter(entry => {
+                                    if (toDrop > 0 && !entry.isFavorite()) {
+                                        toDrop--;
+                                        return false;
+                                    }
+                                    return true;
+                                });
                             }
 
                             resolve({entries: clipboardEntries, referenced});

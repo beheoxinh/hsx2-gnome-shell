@@ -107,12 +107,15 @@ export const PanelManager = class {
   }
 
   enable(reset) {
-    this._beginEnable().forEach((entry) => this._addPanel(entry))
-    this._panelsCreated(this._getMonitorLayoutSignature())
-
-    if (reset) return
-
-    this._enableGlobals()
+    this._suppressHotCorners = true
+    try {
+      this._beginEnable().forEach((entry) => this._addPanel(entry))
+      this._panelsCreated(this._getMonitorLayoutSignature())
+    } finally {
+      this._suppressHotCorners = false
+    }
+    if (!reset) this._enableGlobals()
+    else Main.layoutManager._updateHotCorners()
   }
 
   /**
@@ -139,33 +142,40 @@ export const PanelManager = class {
 
     // Panel.enable() leaves its geometry reset to the turns below
     this._stagedResets = true
-    for (const [i, entry] of plan.entries()) {
-      if (i > 0 && !(await turns.nextFrame())) return false
-      // Panel.vfunc_allocate() only allocates the elements grouped by
-      // updateElementPositions(), which enable() runs before the first frame
-      // (_panelsCreated). Frames come between these turns: without it a new
-      // panel left all its boxes unallocated ("needs an allocation").
-      this._addPanel(entry).updateElementPositions()
-    }
-    this._stagedResets = false
+    this._suppressHotCorners = true
+    try {
+      for (const [i, entry] of plan.entries()) {
+        if (i > 0 && !(await turns.nextFrame())) return false
+        // Panel.vfunc_allocate() only allocates the elements grouped by
+        // updateElementPositions(), which enable() runs before the first frame
+        // (_panelsCreated). Frames come between these turns: without it a new
+        // panel left all its boxes unallocated ("needs an allocation").
+        this._addPanel(entry).updateElementPositions()
+      }
+      this._stagedResets = false
 
-    if (!(await turns.nextFrame())) return false
-    this._panelsCreated(signature, true)
-    this._enableGlobals()
-
-    // The monitors-changed handlers were only connected just now: a change
-    // while the panels were built a turn apart has to be picked up here.
-    if (
-      this._getMonitorLayoutSignature() !== signature ||
-      this.allPanels.some((p) => !Main.layoutManager.monitors.includes(p.monitor))
-    )
-      this._onMonitorsChanged()
-
-    for (const panel of [...this.allPanels]) {
       if (!(await turns.nextFrame())) return false
-      // a reset meanwhile rebuilt the panels; the new ones reset themselves
-      if (this.allPanels.includes(panel)) panel._resetGeometry(false)
+      this._panelsCreated(signature, true)
+      this._enableGlobals()
+
+      // The monitors-changed handlers were only connected just now: a change
+      // while the panels were built a turn apart has to be picked up here.
+      if (
+        this._getMonitorLayoutSignature() !== signature ||
+        this.allPanels.some((p) => !Main.layoutManager.monitors.includes(p.monitor))
+      )
+        this._onMonitorsChanged()
+
+      for (const panel of [...this.allPanels]) {
+        if (!(await turns.nextFrame())) return false
+        // a reset meanwhile rebuilt the panels; the new ones reset themselves
+        if (this.allPanels.includes(panel)) panel._resetGeometry(false)
+      }
+    } finally {
+      this._stagedResets = false
+      this._suppressHotCorners = false
     }
+    Main.layoutManager._updateHotCorners()
 
     return true
   }
@@ -335,7 +345,7 @@ export const PanelManager = class {
       () => boxPointerPreferredHeight,
     )
 
-    let activitiesChild = Main.panel.statusArea.activities.get_first_child()
+    let activitiesChild = Main.panel.statusArea.activities?.get_first_child?.()
 
     if (activitiesChild?.constructor.name == 'WorkspaceIndicators') {
       this._injectionManager.overrideMethod(
@@ -422,8 +432,13 @@ export const PanelManager = class {
         SETTINGS,
         'changed::panel-sizes',
         () => {
-          GLib.idle_add(GLib.PRIORITY_LOW, () => {
-            this._setDesktopIconsMargins()
+          if (this._panelSizesIdleId) {
+            GLib.source_remove(this._panelSizesIdleId)
+            this._panelSizesIdleId = 0
+          }
+          this._panelSizesIdleId = GLib.idle_add(GLib.PRIORITY_LOW, () => {
+            this._panelSizesIdleId = 0
+            if (!this._disabled) this._setDesktopIconsMargins()
             return GLib.SOURCE_REMOVE
           })
         },
@@ -470,6 +485,10 @@ export const PanelManager = class {
     if (this._resetTimeoutId) {
       GLib.source_remove(this._resetTimeoutId)
       this._resetTimeoutId = 0
+    }
+    if (this._panelSizesIdleId) {
+      GLib.source_remove(this._panelSizesIdleId)
+      this._panelSizesIdleId = 0
     }
     this._stagedResets = false
 
@@ -1023,6 +1042,10 @@ export const PanelManager = class {
       GLib.source_remove(this._resetTimeoutId)
       this._resetTimeoutId = 0
     }
+    if (this._panelSizesIdleId) {
+      GLib.source_remove(this._panelSizesIdleId)
+      this._panelSizesIdleId = 0
+    }
     this._resetTimeoutId = GLib.timeout_add(GLib.PRIORITY_DEFAULT, 250, () => {
       this._resetTimeoutId = 0
       if (isShellClosing()) return GLib.SOURCE_REMOVE
@@ -1254,7 +1277,7 @@ function newUpdateHotCorners() {
   //global.settings is ubuntu specific setting to disable the hot corner (Tweak tool > Top Bar > Activities Overview Hot Corner)
   //this._interfaceSettings is for the setting to disable the hot corner introduced in gnome-shell 3.34
   if (
-    (global.settings.list_keys().indexOf('enable-hot-corners') >= 0 &&
+    (global.settings.settings_schema.has_key('enable-hot-corners') &&
       !global.settings.get_boolean('enable-hot-corners')) ||
     (this._interfaceSettings &&
       !this._interfaceSettings.get_boolean('enable-hot-corners'))

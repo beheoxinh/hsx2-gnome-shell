@@ -95,7 +95,7 @@ export class IconCache {
     }
 
     forceDestroy(id) {
-        const gicon = this._cache.has(id);
+        const gicon = this._cache.get(id);
         if (gicon) {
             Object.keys(this._activeIcons).forEach(iconType =>
                 this.updateActive(iconType, gicon, false));

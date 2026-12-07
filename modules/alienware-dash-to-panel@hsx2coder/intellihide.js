@@ -497,7 +497,7 @@ export const Intellihide = class {
     let isGrab =
       sourceActor &&
       (sourceActor == Main.layoutManager.dummyCursor ||
-        this._dtpPanel.statusArea.quickSettings?.menu.actor.contains(
+        this._dtpPanel.statusArea.quickSettings?.menu?.actor?.contains(
           sourceActor,
         ) ||
         this._dtpPanel.panel.contains(sourceActor))

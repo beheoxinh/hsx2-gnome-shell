@@ -110,10 +110,10 @@ export const PreviewMenu = GObject.registerClass(
       this._timeoutsHandler = new Utils.TimeoutsHandler()
       this._signalsHandler = new Utils.GlobalSignalsHandler()
 
+      this._resetHiddenState()
       Utils.addChrome(this, { affectsInputRegion: false })
       Utils.trackChrome(this.menu, { affectsInputRegion: true })
 
-      this._resetHiddenState()
       this._refreshGlobals()
       this._updateClip()
       this.menu.set_position(1, 1)

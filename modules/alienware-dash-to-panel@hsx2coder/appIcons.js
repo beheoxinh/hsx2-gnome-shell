@@ -103,6 +103,56 @@ let recentlyClickedAppWindows = null
 let recentlyClickedAppIndex = 0
 let recentlyClickedAppMonitorIndex
 
+// Shared per-SETTINGS cache for hot-path AppIcon reads (focus change, hover,
+// window enumeration) so 45 icons don't repeat ~100 GSettings FFI calls per event.
+const iconCfg = {
+  _settings: null,
+  _changedId: 0,
+  _vals: new Map(),
+
+  _ensure() {
+    if (this._settings === SETTINGS) return true
+    this.reset()
+    if (!SETTINGS) return false
+    this._settings = SETTINGS
+    this._changedId = SETTINGS.connect('changed', (_s, key) => {
+      this._vals.delete(key)
+    })
+    return true
+  },
+
+  reset() {
+    if (this._settings && this._changedId) {
+      try { this._settings.disconnect(this._changedId) } catch (_) {}
+    }
+    this._settings = null
+    this._changedId = 0
+    this._vals.clear()
+  },
+
+  bool(key) {
+    if (!this._ensure()) return false
+    if (!this._vals.has(key)) this._vals.set(key, SETTINGS.get_boolean(key))
+    return this._vals.get(key)
+  },
+
+  int(key) {
+    if (!this._ensure()) return 0
+    if (!this._vals.has(key)) this._vals.set(key, SETTINGS.get_int(key))
+    return this._vals.get(key)
+  },
+
+  str(key) {
+    if (!this._ensure()) return ''
+    if (!this._vals.has(key)) this._vals.set(key, SETTINGS.get_string(key))
+    return this._vals.get(key)
+  },
+}
+
+export function resetIconSettingsCache() {
+  iconCfg.reset()
+}
+
 /**
  * Extend AppIcon
  *
@@ -530,17 +580,19 @@ export const TaskbarAppIcon = GObject.registerClass(
         child.disconnect(child._dtpMappedSizeId)
         child._dtpMappedSizeId = 0
       }
-      if (child.mapped) {
-        const size = this.icon.iconSize * Utils.getScaleFactor()
+      const size = (this.icon?.iconSize || 0) * Utils.getScaleFactor()
+      if (size > 0) {
         child.set_size(size, size)
-      } else {
+        return
+      }
+      if (!child.mapped) {
         child._dtpMappedSizeId = child.connect('notify::mapped', () => {
           if (!child.mapped || !this.icon) return
           const id = child._dtpMappedSizeId
           child._dtpMappedSizeId = 0
           if (id) child.disconnect(id)
-          const size = this.icon.iconSize * Utils.getScaleFactor()
-          child.set_size(size, size)
+          const s = this.icon.iconSize * Utils.getScaleFactor()
+          if (s > 0) child.set_size(s, s)
         })
       }
     }
@@ -706,14 +758,18 @@ export const TaskbarAppIcon = GObject.registerClass(
 
         this._updateWindows()
 
-        this._timeoutsHandler.add([
-          T3,
-          0,
-          () => {
-            this._resetDots()
-            this._displayProperIndicator()
-          },
-        ])
+        if (this._nWindows > 0) {
+          this._timeoutsHandler.add([
+            T3,
+            0,
+            () => {
+              this._resetDots()
+              this._displayProperIndicator()
+            },
+          ])
+        } else {
+          this._displayProperIndicator()
+        }
       }
 
       this._dotsContainer.add_child(this._focusedDots)
@@ -891,8 +947,8 @@ export const TaskbarAppIcon = GObject.registerClass(
     _checkIfMonitorHasFocus() {
       return (
         global.display.focus_window &&
-        (!SETTINGS.get_boolean('multi-monitors') || // only check same monitor index if multi window is enabled.
-          !SETTINGS.get_boolean('isolate-monitors') ||
+        (!iconCfg.bool('multi-monitors') || // only check same monitor index if multi window is enabled.
+          !iconCfg.bool('isolate-monitors') ||
           global.display.focus_window.get_monitor() ===
             this.dtpPanel.monitor.index)
       )
@@ -1702,11 +1758,15 @@ export const TaskbarAppIcon = GObject.registerClass(
     }
 
     _maybeUpdateNumberOverlay() {
-      let visible = this._numberOverlayBin.visible
       let shouldBeVisible =
         (this._hotkeysOverlayActiveMode &&
           this._numberHotkeysOverlayLabel > -1) ||
         this._notificationsCount
+
+      if (!this._numberOverlayBin && !shouldBeVisible) return
+      if (!this._numberOverlayBin) this._ensureNumberOverlay()
+
+      let visible = this._numberOverlayBin.visible
 
       let showNotifications =
         this._notificationsCount &&
@@ -1729,6 +1789,11 @@ export const TaskbarAppIcon = GObject.registerClass(
     }
 
     _numberOverlay() {
+      this._numberHotkeysOverlayLabel = -1
+    }
+
+    _ensureNumberOverlay() {
+      if (this._numberOverlayBin) return
       // Add label for a numeric visual aid (hotkeys or notification)
       this._numberOverlayLabel = new St.Label({ style_class: 'badge' })
       this._numberOverlayBin = new St.Bin({
@@ -1736,13 +1801,13 @@ export const TaskbarAppIcon = GObject.registerClass(
         y: 2,
       })
       this._numberOverlayLabel.add_style_class_name('number-overlay')
-      this._numberHotkeysOverlayLabel = -1
       this._numberOverlayBin.hide()
 
       this._dtpIconContainer.add_child(this._numberOverlayBin)
     }
 
     _updateNumberOverlay() {
+      if (!this._numberOverlayLabel) return
       // We apply an overall scale factor that might come from a HiDPI monitor.
       // Clutter dimensions are in physical pixels, but CSS measures are in logical
       // pixels, so make sure to consider the scale.
@@ -1922,22 +1987,18 @@ export function getInterestingWindows(app, monitor, isolateMonitors) {
 
   // When using workspace or monitor isolation, we filter out windows
   // that are not in the current workspace or on the same monitor as the appicon
-  if (SETTINGS.get_boolean('isolate-workspaces'))
-    windows = windows.filter(function (w) {
-      return (
-        w.get_workspace() && w.get_workspace() == Utils.getCurrentWorkspace()
-      )
-    })
+  if (iconCfg.bool('isolate-workspaces')) {
+    const ws = Utils.getCurrentWorkspace()
+    windows = windows.filter((w) => w.get_workspace() && w.get_workspace() == ws)
+  }
 
   if (
     monitor &&
-    (isolateMonitors || SETTINGS.get_boolean('isolate-monitors')) &&
-    (SETTINGS.get_boolean('multi-monitors') ||
-      SETTINGS.get_boolean('isolate-monitors-with-single-panel'))
+    (isolateMonitors || iconCfg.bool('isolate-monitors')) &&
+    (iconCfg.bool('multi-monitors') ||
+      iconCfg.bool('isolate-monitors-with-single-panel'))
   ) {
-    windows = windows.filter(function (w) {
-      return w.get_monitor() == monitor.index
-    })
+    windows = windows.filter((w) => w.get_monitor() == monitor.index)
   }
 
   return windows

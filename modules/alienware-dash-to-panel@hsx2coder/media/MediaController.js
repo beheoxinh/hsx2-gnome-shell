@@ -232,12 +232,13 @@ export default class MediaController {
   }
 
   _getMediaSection() {
-    const messageList = Main.panel.statusArea.dateMenu._messageList;
+    const messageList = Main.panel.statusArea.dateMenu?._messageList;
+    if (!messageList) return null;
     return messageList._messageView?._mediaSource ?? messageList._mediaSection;
   }
 
   _getQuickSettingsMedia() {
-    return Main.panel.statusArea.quickSettings._mediaSection;
+    return Main.panel.statusArea.quickSettings?._mediaSection ?? null;
   }
 
   _updateDefaultPlayerVisibility(shouldReset = false) {

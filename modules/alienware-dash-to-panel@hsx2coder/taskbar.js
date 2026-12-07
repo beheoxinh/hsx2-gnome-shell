@@ -22,10 +22,10 @@
  */
 
 import Clutter from 'gi://Clutter'
-import Gio from 'gi://Gio'
 import GLib from 'gi://GLib'
 import GObject from 'gi://GObject'
 import Graphene from 'gi://Graphene'
+import Meta from 'gi://Meta'
 import Shell from 'gi://Shell'
 import St from 'gi://St'
 
@@ -221,8 +221,20 @@ export const TaskbarActor = GObject.registerClass(
           'background-gradient-direction: ' +
           orientation
 
-        leftFade.set_style(gradientStyle)
-        rightFade.set_style(gradientStyle)
+        if (!this._fadeStyleLaterId) {
+          this._fadeStyleLaterId = global.compositor.get_laters().add(
+            Meta.LaterType.BEFORE_REDRAW,
+            () => {
+              this._fadeStyleLaterId = 0
+              if (this._pendingFadeStyle && leftFade && rightFade) {
+                leftFade.set_style(this._pendingFadeStyle)
+                rightFade.set_style(this._pendingFadeStyle)
+              }
+              return GLib.SOURCE_REMOVE
+            },
+          )
+        }
+        this._pendingFadeStyle = gradientStyle
       }
 
       childBox[panel.varCoord.c2] =
@@ -397,9 +409,13 @@ export const Taskbar = class extends EventEmitter {
     this._box.connect('destroy', () => {
       this._workId = null
       this._disconnectWorkspaceSignals()
+      if (this._container?._fadeStyleLaterId) {
+        global.compositor.get_laters().remove(this._container._fadeStyleLaterId)
+        this._container._fadeStyleLaterId = 0
+      }
     })
 
-    this._settings = new Gio.Settings({ schema_id: 'org.gnome.shell' })
+    this._settings = global.settings
     this._hiddenAppsSettings = SETTINGS
 
     this._appSystem = Shell.AppSystem.get_default()
@@ -550,6 +566,14 @@ export const Taskbar = class extends EventEmitter {
       } catch (_) {}
     })
 
+    if (this._overviewHiddenId) {
+      try {
+        Main.overview.disconnect(this._overviewHiddenId)
+      } catch (_) {}
+      this._overviewHiddenId = 0
+      delete SearchController._onStageKeyPress
+    }
+
     this._container.destroy()
 
     this.previewMenu.disable()
@@ -575,7 +599,10 @@ export const Taskbar = class extends EventEmitter {
 
     if (!pointerX || !pointerY) [pointerX, pointerY] = global.get_pointer()
 
-    this._getTaskbarIcons().forEach((item) => {
+    const icons = this._getTaskbarIcons()
+    const iconCount = icons.length
+    const taskbarPos = this._getTaskbarPosition()
+    icons.forEach((item, idx) => {
       // A disposed GObject throws on get_transformed_*(); measure defensively so
       // one mid-teardown icon can never abort the whole animation pass.
       let x = 0, y = 0, width = 0, height = 0
@@ -609,9 +636,9 @@ export const Taskbar = class extends EventEmitter {
         if (distance <= maxDistance) {
           let level = (maxDistance - distance) / maxDistance
           level = Math.pow(level, iconAnimationSettings.convexity)
-          item.raise(level)
+          item.raise(level, idx, iconCount, taskbarPos)
         } else {
-          item.raise(0)
+          item.raise(0, idx, iconCount, taskbarPos)
         }
       } catch (_) {}
     })
@@ -866,11 +893,7 @@ export const Taskbar = class extends EventEmitter {
     })
   }
 
-  _createAppItem(app, window, isLauncher) {
-    let appId = app.get_id()
-    let hiddenApps = this._hiddenAppsSettings.get_strv('hidden-apps')
-    if (hiddenApps.includes(appId)) return null
-
+  _createAppItem(app, window, isLauncher, isDraggable = !SETTINGS.get_boolean('taskbar-locked')) {
     let appIcon = new AppIcons.TaskbarAppIcon(
       {
         app,
@@ -881,7 +904,7 @@ export const Taskbar = class extends EventEmitter {
       {
         setSizeManually: true,
         showLabel: false,
-        isDraggable: !SETTINGS.get_boolean('taskbar-locked'),
+        isDraggable,
       },
       this.previewMenu,
       this.iconAnimator,
@@ -1140,6 +1163,16 @@ export const Taskbar = class extends EventEmitter {
     )
   }
 
+  _getTaskbarPosition() {
+    const panelElementPositions = PanelSettings.getPanelElementPositions(
+      SETTINGS,
+      this.dtpPanel.monitor.index,
+    )
+    const entry = panelElementPositions.find((pos) => pos.element == 'taskbar')
+    this._taskbarPosition = entry ? entry.position : Pos.CENTERED_MONITOR
+    return this._taskbarPosition
+  }
+
   getAppInfos() {
     const hiddenSet = new Set(this._hiddenAppsSettings.get_strv('hidden-apps'))
 
@@ -1149,6 +1182,24 @@ export const Taskbar = class extends EventEmitter {
           .getFavorites()
           .filter((app) => !hiddenSet.has(app.get_id()))
       : []
+    const favoriteSet = new Set(favoriteApps)
+
+    const allInteresting = AppIcons.getInterestingWindows(
+      null,
+      this.dtpPanel.monitor,
+    )
+    const windowsByApp = new Map()
+    for (let i = 0, l = allInteresting.length; i < l; ++i) {
+      const w = allInteresting[i]
+      const wApp = tracker.get_window_app(w)
+      if (!wApp) continue
+      let list = windowsByApp.get(wApp)
+      if (!list) {
+        list = []
+        windowsByApp.set(wApp, list)
+      }
+      list.push(w)
+    }
 
     //find the apps that should be in the taskbar: the favorites first, then add the running apps
     // When using isolation, we filter out apps that have no windows in
@@ -1158,30 +1209,39 @@ export const Taskbar = class extends EventEmitter {
       const visibleRunning = this._getRunningApps().filter(
         (app) => !hiddenSet.has(app.get_id()),
       )
-      const seqMap = new Map(
-        visibleRunning.map((app) => [
-          app,
-          getAppStableSequence(app, this.dtpPanel.monitor),
-        ]),
-      )
+      const seqMap = new Map()
+      for (const app of visibleRunning) {
+        const wins = windowsByApp.get(app)
+        let seq = Number.MAX_SAFE_INTEGER
+        if (wins) {
+          for (let i = 0; i < wins.length; i++) {
+            const s = wins[i].get_stable_sequence()
+            if (s < seq) seq = s
+          }
+        }
+        seqMap.set(app, seq)
+      }
       runningApps = visibleRunning.sort((a, b) => seqMap.get(a) - seqMap.get(b))
     }
     let appInfos
 
     if (this.allowSplitApps) {
-      appInfos = this._createAppInfos(favoriteApps, [], true).concat(
-        this._createAppInfos(runningApps).filter(
+      appInfos = this._createAppInfos(favoriteApps, [], true, windowsByApp).concat(
+        this._createAppInfos(runningApps, undefined, undefined, windowsByApp).filter(
           (appInfo) => appInfo.windows.length,
         ),
       )
     } else {
       appInfos = this._createAppInfos(
         favoriteApps.concat(
-          runningApps.filter((app) => favoriteApps.indexOf(app) < 0),
+          runningApps.filter((app) => !favoriteSet.has(app)),
         ),
+        undefined,
+        undefined,
+        windowsByApp,
       ).filter(
         (appInfo) =>
-          appInfo.windows.length || favoriteApps.indexOf(appInfo.app) >= 0,
+          appInfo.windows.length || favoriteSet.has(appInfo.app),
       )
     }
 
@@ -1192,10 +1252,12 @@ export const Taskbar = class extends EventEmitter {
     if (!this._signalsHandler) {
       return
     }
+    this._getTaskbarPosition()
 
     //get the currently displayed appIcons
     let currentAppIcons = this._getTaskbarIcons()
     let expectedAppInfos = this.getAppInfos()
+    const isDraggable = !SETTINGS.get_boolean('taskbar-locked')
 
     //remove the appIcons which are not in the expected apps list
     for (let i = currentAppIcons.length - 1; i > -1; --i) {
@@ -1274,6 +1336,7 @@ export const Taskbar = class extends EventEmitter {
             neededAppIcons[j].app,
             neededAppIcons[j].window,
             neededAppIcons[j].isLauncher,
+            isDraggable,
           )
 
           if (newAppIcon) {
@@ -1308,12 +1371,14 @@ export const Taskbar = class extends EventEmitter {
 
   _getRunningApps() {
     let windows = Utils.getAllMetaWindows()
+    const seen = new Set()
     let apps = []
 
     for (let i = 0, l = windows.length; i < l; ++i) {
       let app = tracker.get_window_app(windows[i])
 
-      if (app && apps.indexOf(app) < 0) {
+      if (app && !seen.has(app)) {
+        seen.add(app)
         apps.push(app)
       }
     }
@@ -1321,11 +1386,12 @@ export const Taskbar = class extends EventEmitter {
     return apps
   }
 
-  _createAppInfos(apps, defaultWindows, defaultIsLauncher) {
+  _createAppInfos(apps, defaultWindows, defaultIsLauncher, windowsByApp = null) {
     if (this.allowSplitApps && !defaultIsLauncher) {
       let separateApps = []
 
       if (apps.length) {
+        const appSet = new Set(apps)
         let windows = AppIcons.getInterestingWindows(
           null,
           this.dtpPanel.monitor,
@@ -1334,7 +1400,7 @@ export const Taskbar = class extends EventEmitter {
         windows.forEach((w) => {
           let windowApp = tracker.get_window_app(w)
 
-          if (apps.indexOf(windowApp) >= 0)
+          if (appSet.has(windowApp))
             separateApps.push({
               app: windowApp,
               isLauncher: false,
@@ -1346,15 +1412,19 @@ export const Taskbar = class extends EventEmitter {
       return separateApps
     }
 
-    return apps.map((app) => ({
-      app: app,
-      isLauncher: defaultIsLauncher || false,
-      windows:
+    return apps.map((app) => {
+      const wins =
         defaultWindows ||
-        AppIcons.getInterestingWindows(app, this.dtpPanel.monitor).sort(
-          sortWindowsCompareFunction,
-        ),
-    }))
+        (windowsByApp
+          ? [...(windowsByApp.get(app) ?? [])]
+          : AppIcons.getInterestingWindows(app, this.dtpPanel.monitor)
+        ).sort(sortWindowsCompareFunction)
+      return {
+        app: app,
+        isLauncher: defaultIsLauncher || false,
+        windows: wins,
+      }
+    })
   }
 
   // Reset the displayed apps icon to mantain the correct order
@@ -1406,11 +1476,10 @@ export const Taskbar = class extends EventEmitter {
   }
 
   toggleHotkeysNumberOverlay(activate) {
+    const combo = activate ? SETTINGS.get_string('hotkeys-overlay-combo') : false
     let appIcons = this._getAppIcons()
     appIcons.forEach(function (icon) {
-      icon.toggleHotkeysNumberOverlay(
-        activate ? SETTINGS.get_string('hotkeys-overlay-combo') : false,
-      )
+      icon.toggleHotkeysNumberOverlay(combo)
     })
   }
 
@@ -1649,8 +1718,15 @@ export const Taskbar = class extends EventEmitter {
             )
           }
 
-          let overviewHiddenId = Main.overview.connect('hidden', () => {
-            Main.overview.disconnect(overviewHiddenId)
+          if (this._overviewHiddenId) {
+            Main.overview.disconnect(this._overviewHiddenId)
+            this._overviewHiddenId = 0
+          }
+          this._overviewHiddenId = Main.overview.connect('hidden', () => {
+            if (this._overviewHiddenId) {
+              Main.overview.disconnect(this._overviewHiddenId)
+              this._overviewHiddenId = 0
+            }
             delete SearchController._onStageKeyPress
           })
         }
@@ -1823,19 +1899,22 @@ export const TaskbarItemContainer = GObject.registerClass(
     // Animate the clone.
     // AppIcon actors cannot go outside the taskbar so the animation is done with a clone.
     // If level is zero, the clone is dropped and destroyed.
-    raise(level) {
+    raise(level, itemIndex, itemCount, cachedTaskbarPos) {
       if (this._raisedClone) Utils.stopAnimations(this._raisedClone)
       else if (level) this._createRaisedClone()
       else return
 
       let panelPosition = this._dtpPanel.geom.position
-      let panelElementPositions = PanelSettings.getPanelElementPositions(
-        SETTINGS,
-        this._dtpPanel.monitor.index,
-      )
-      let taskbarPosition = panelElementPositions.filter(
-        (pos) => pos.element == 'taskbar',
-      )[0].position
+      let taskbarPosition = cachedTaskbarPos
+      if (!taskbarPosition) {
+        let panelElementPositions = PanelSettings.getPanelElementPositions(
+          SETTINGS,
+          this._dtpPanel.monitor.index,
+        )
+        taskbarPosition = panelElementPositions.filter(
+          (pos) => pos.element == 'taskbar',
+        )[0].position
+      }
 
       let vertical =
         panelPosition == St.Side.LEFT || panelPosition == St.Side.RIGHT
@@ -1849,7 +1928,12 @@ export const TaskbarItemContainer = GObject.registerClass(
         taskbarPosition == Pos.STACKED_BR
       )
         rotationDirection = 1
-      else {
+      else if (itemIndex !== undefined && itemCount !== undefined) {
+        rotationDirection =
+          itemCount > 1
+            ? (itemIndex - (itemCount - 1) / 2) / ((itemCount - 1) / 2)
+            : 0
+      } else {
         // a lone icon has no neighbours to fan out from; 0/0 would give NaN rotation
         let items = this.get_parent().get_children()
         let index = items.indexOf(this)

@@ -124,6 +124,7 @@ export const WindowSwitcherPopup = {
             offscreen_redirect: Clutter.OffscreenRedirect.ALWAYS,
         });
 
+        this._monitorIndex         = this._getMonitorIndex();
         [this.PANEL_TOP,
             this.PANEL_BOTTOM]     = this._getPanelPlacement();
         this.MARGIN_TOP            = 12;
@@ -159,7 +160,7 @@ export const WindowSwitcherPopup = {
         // Other
         this._switcherMode         = Enum.SwitcherMode.WINDOWS;
         this._popupPosition        = opt.POPUP_POSITION;
-        this._monitorIndex         = this._getMonitorIndex();
+        // _monitorIndex initialized above before _getPanelPlacement()
         this._searchActive         = opt.SEARCH_DEFAULT;
         this._searchQuery          = this._searchActive ? '' : null;
         this._previewSelected      = opt.PREVIEW_SELECTED;

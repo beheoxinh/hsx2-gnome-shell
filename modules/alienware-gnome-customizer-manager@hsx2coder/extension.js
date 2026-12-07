@@ -170,10 +170,14 @@ export default class GnomeCustomizerManagerExtension extends Extension {
             const notifSettings = this.getSettings('org.gnome.shell.extensions.notification-configurator');
             this.#notifications = new NotificationConfiguratorSubsystem(notifSettings);
             this.#notifications.start();
+        } catch (e) {
+            logError(e, '[GCM] notification subsystem start failed');
+        }
+        try {
             this.#shellTheme = new UserShellThemeSubsystem(this.path);
             this.#shellTheme.start();
         } catch (e) {
-            logError(e, '[GCM] notification subsystem start failed');
+            logError(e, '[GCM] shell theme subsystem start failed');
         }
 
         // classes kept through the lock that this enable did not re-add

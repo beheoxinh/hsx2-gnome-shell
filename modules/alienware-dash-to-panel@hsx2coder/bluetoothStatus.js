@@ -88,8 +88,9 @@ export const BluetoothStatus = GObject.registerClass(
       return true
     }
 
-    _init() {
+    _init(dtpPanel = null) {
       super._init({ reactive: true, track_hover: true })
+      this._dtpPanel = dtpPanel
       this._isDestroyed = false
       this.add_style_class_name('panel-button')
 
@@ -97,6 +98,8 @@ export const BluetoothStatus = GObject.registerClass(
       // false when the adapter is off/absent or bluez is unreachable
       this._btPowered = true
       this._omProxy = null
+      this._localMgr = null
+      this._dtpPanel = null
       this._timerId = 0
       this._rollerIndex = 0
       this._rollerTimerId = 0
@@ -188,6 +191,9 @@ export const BluetoothStatus = GObject.registerClass(
             }
             return origOpen(animate)
           }
+          const bp = this.menu.actor
+          if (typeof bp?.updateArrowSide === 'function')
+            bp.updateArrowSide(this._getPanelArrowSide())
           this.menu.connect('open-state-changed', (_menu, isOpen) => {
             if (isOpen) {
               try {
@@ -337,7 +343,7 @@ export const BluetoothStatus = GObject.registerClass(
 
     _getPanelArrowSide() {
       try {
-        const p = global.dashToPanel?.panels?.[0]
+        const p = this._dtpPanel || global.dashToPanel?.panels?.[0]
         if (p?.getPosition) {
           const pos = p.getPosition()
           // popup arrow points opposite to panel edge
@@ -829,6 +835,8 @@ export const BluetoothStatus = GObject.registerClass(
       if (this._pollDelayId) { try { GLib.source_remove(this._pollDelayId) } catch (_) {} this._pollDelayId = 0 }
       if (this._panelsCreatedId) { try { global.dashToPanel?.disconnect(this._panelsCreatedId) } catch (_) {} this._panelsCreatedId = 0 }
       this._omProxy = null
+      this._localMgr = null
+      this._dtpPanel = null
       if (this._deferredMenuIdleId) {
         try { GLib.Source.remove(this._deferredMenuIdleId); } catch (_) {}
         this._deferredMenuIdleId = null;

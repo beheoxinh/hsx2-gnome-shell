@@ -170,7 +170,7 @@ export const Panel = GObject.registerClass(
         // Weather + Bluetooth in own containers — DTP positions via WEATHER + LEFT_BOX
         this._weatherBox = new St.BoxLayout({ name: 'weatherBox' })
         if (isElemVisible(Pos.WEATHER)) {
-          this._weatherStatus = new WeatherStatus()
+          this._weatherStatus = new WeatherStatus(this)
           this._weatherBox.add_child(this._weatherStatus)
         }
         this.panel.add_child(this._weatherBox)
@@ -187,7 +187,7 @@ export const Panel = GObject.registerClass(
         })
 
         if (isElemVisible(Pos.LEFT_BOX)) {
-          this._btStatus = new BluetoothStatus()
+          this._btStatus = new BluetoothStatus(this)
           this._leftBox.add_child(this._btStatus)
         }
 
@@ -204,7 +204,7 @@ export const Panel = GObject.registerClass(
         if (isElemVisible(Pos.DATE_MENU)) {
           this._setPanelMenu('dateMenu', DateMenu.DateMenuButton, this.panel)
         }
-        if (isElemVisible(Pos.ACTIVITIES_BTN)) {
+        if (isElemVisible(Pos.ACTIVITIES_BTN) && Main.panel.statusArea.activities) {
           this._setPanelMenu(
             'activities',
             Main.panel.statusArea.activities.constructor,
@@ -235,20 +235,25 @@ export const Panel = GObject.registerClass(
         panelBoxes.forEach((p) => (this[p] = Main.panel[p]))
 
         // Weather + Bluetooth Status — self-attach via their _attachToDTP
-        this._weatherStatus = new WeatherStatus()
-        this._btStatus = new BluetoothStatus()
+        this._weatherStatus = new WeatherStatus(this)
+        this._btStatus = new BluetoothStatus(this)
 
         ;['activities', systemMenuInfo.name, 'dateMenu'].forEach((b) => {
-          let container = this.statusArea[b].container
+          let container = this.statusArea[b]?.container
+          if (!container) return
           let parent = container.get_parent()
-          let siblings = parent.get_children()
-          let index = siblings.indexOf(container)
+          if (parent && parent !== this.panel) {
+            let siblings = parent.get_children()
+            let index = siblings.indexOf(container)
 
-          container._dtpOriginalParent = parent
-          container._dtpOriginalIndex =
-            index && index == siblings.length - 1 ? -1 : index
-          parent ? parent.remove_child(container) : null
-          this.panel.add_child(container)
+            if (!('_dtpOriginalParent' in container)) {
+              container._dtpOriginalParent = parent
+              container._dtpOriginalIndex =
+                index && index == siblings.length - 1 ? -1 : index
+            }
+            parent.remove_child(container)
+            this.panel.add_child(container)
+          }
         })
       }
 
@@ -378,10 +383,10 @@ export const Panel = GObject.registerClass(
 
             this._externalStyleChangeHandled = true
 
-            if (
-              JSON.stringify(this._relevantPanelBoxStyles) !=
-              JSON.stringify(this._getRelevantPanelBoxStyles())
-            )
+            if (!this._samePanelBoxPadding(
+              this._relevantPanelBoxStyles?.padding,
+              this._getRelevantPanelBoxStyles().padding,
+            ))
               this._resetGeometry()
 
             delete this._externalStyleChangeHandled
@@ -512,7 +517,10 @@ export const Panel = GObject.registerClass(
       this._setPanelBoxStyle(true)
       this._maybeSetDockCss(true)
 
-      this.menuManager._changeMenu = this.menuManager._oldChangeMenu
+      if (this.menuManager._oldChangeMenu) {
+        this.menuManager._changeMenu = this.menuManager._oldChangeMenu
+        delete this.menuManager._oldChangeMenu
+      }
 
       // iterate a copy: _disconnectVisibleId() splices this same array
       const unmappedButtons = [...this._unmappedButtons]
@@ -547,7 +555,8 @@ export const Panel = GObject.registerClass(
 
         if (!Main.sessionMode.isLocked) {
           ;['activities', systemMenuName, 'dateMenu'].forEach((b) => {
-            let container = this.statusArea[b].container
+            let container = this.statusArea[b]?.container
+            if (!container) return
             let originalParent = container._dtpOriginalParent
 
             this.panel.remove_child(container)
@@ -575,15 +584,6 @@ export const Panel = GObject.registerClass(
         }
 
         this._setShowDesktopButton(false)
-
-        if (this._weatherStatus) {
-          try { this._weatherStatus.destroy() } catch (_) {}
-          this._weatherStatus = null
-        }
-        if (this._btStatus) {
-          try { this._btStatus.destroy() } catch (_) {}
-          this._btStatus = null
-        }
 
         delete this.panel._toggleMenu
         if (this.statusArea[systemMenuName]?._volumeOutput) {
@@ -656,10 +656,10 @@ export const Panel = GObject.registerClass(
       if (!this.isStandalone) return
       const systemMenuInfo = Utils.getSystemMenuInfo()
       if (element === Pos.WEATHER && !this._weatherStatus) {
-        this._weatherStatus = new WeatherStatus()
+        this._weatherStatus = new WeatherStatus(this)
         this._weatherBox?.add_child(this._weatherStatus)
       } else if (element === Pos.LEFT_BOX && !this._btStatus) {
-        this._btStatus = new BluetoothStatus()
+        this._btStatus = new BluetoothStatus(this)
         this._leftBox?.add_child(this._btStatus)
       } else if (element === Pos.SYSTEM_MENU && !this.statusArea[systemMenuInfo.name]) {
         this._setPanelMenu(systemMenuInfo.name, systemMenuInfo.constructor, this.panel)
@@ -673,6 +673,10 @@ export const Panel = GObject.registerClass(
             this.statusArea.quickSettings.menu._arrowSide = this.geom.position
             this.statusArea.quickSettings.menu._arrowAlignment = 0.5
           }
+          if (this.panelStyle?._rightBoxOperations?.length)
+            this.panelStyle._recursiveApply(sm.container, this.panelStyle._rightBoxOperations, false)
+          if (this.geom.vertical)
+            this._setVertical(sm.container, true)
           this.panelManager?._adjustPanelMenuButton(sm, this.monitor, this.geom.position)
         }
       } else if (element === Pos.DATE_MENU && !this.statusArea.dateMenu) {
@@ -688,7 +692,19 @@ export const Panel = GObject.registerClass(
               indicatorPad.clear_constraints()
             }
           }
+          if (this.panelStyle?._centerBoxOperations?.length)
+            this.panelStyle._recursiveApply(dm.container, this.panelStyle._centerBoxOperations, false)
+          if (this.geom.vertical) {
+            this._setVertical(dm.container, true)
+            this._formatVerticalClock()
+            this._signalsHandler.add([
+              dm._clock,
+              'notify::clock',
+              () => this._formatVerticalClock(),
+            ])
+          }
           this.panelManager?._adjustPanelMenuButton(dm, this.monitor, this.geom.position)
+          global.dashToPanel?.emit('panels-created')
         }
       } else if (element === Pos.ACTIVITIES_BTN && !this.statusArea.activities && Main.panel.statusArea.activities) {
         this._setPanelMenu('activities', Main.panel.statusArea.activities.constructor, this.panel)
@@ -708,6 +724,8 @@ export const Panel = GObject.registerClass(
               }
             },
           ])
+          if (this.geom.vertical)
+            this._setVertical(act.container, true)
           this.panelManager?._adjustPanelMenuButton(act, this.monitor, this.geom.position)
         }
       }
@@ -1296,26 +1314,42 @@ export const Panel = GObject.registerClass(
       }
     }
 
+    _samePanelBoxPadding(a, b) {
+      if (!a || !b) return a === b
+      return (
+        a[St.Side.TOP] === b[St.Side.TOP] &&
+        a[St.Side.RIGHT] === b[St.Side.RIGHT] &&
+        a[St.Side.BOTTOM] === b[St.Side.BOTTOM] &&
+        a[St.Side.LEFT] === b[St.Side.LEFT]
+      )
+    }
+
     _setPanelBoxStyle(disable) {
-      this.panelBox.set_style('')
-      this.panelBox.remove_style_class_name('dashtopanel')
+      const wasHandled = this._externalStyleChangeHandled
+      this._externalStyleChangeHandled = true
+      try {
+        this.panelBox.set_style('')
+        this.panelBox.remove_style_class_name('dashtopanel')
 
-      if (!disable) {
-        this.panelBox.add_style_class_name('dashtopanel')
-        this._relevantPanelBoxStyles = this._getRelevantPanelBoxStyles()
+        if (!disable) {
+          this.panelBox.add_style_class_name('dashtopanel')
+          this._relevantPanelBoxStyles = this._getRelevantPanelBoxStyles()
 
-        let topBottomMargins = SETTINGS.get_int('panel-top-bottom-margins')
-        let sideMargins = SETTINGS.get_int('panel-side-margins')
-        let { padding } = this._relevantPanelBoxStyles
+          let topBottomMargins = SETTINGS.get_int('panel-top-bottom-margins')
+          let sideMargins = SETTINGS.get_int('panel-side-margins')
+          let { padding } = this._relevantPanelBoxStyles
 
-        // add existing theme padding to dtp panel margins
-        this.panelBox.set_style(
-          `padding: 
+          // add existing theme padding to dtp panel margins
+          this.panelBox.set_style(
+            `padding: 
               ${this.geom.topOffset + topBottomMargins + padding[St.Side.TOP]}px 
               ${sideMargins + padding[St.Side.RIGHT]}px 
               ${topBottomMargins + padding[St.Side.BOTTOM]}px 
               ${sideMargins + padding[St.Side.LEFT]}px;`,
-        )
+          )
+        }
+      } finally {
+        this._externalStyleChangeHandled = wasHandled
       }
     }
 
@@ -1372,7 +1406,8 @@ export const Panel = GObject.registerClass(
 
       this._setPanelClip()
 
-      Main.layoutManager._updateHotCorners()
+      if (!this.panelManager?._suppressHotCorners)
+        Main.layoutManager._updateHotCorners()
       Main.layoutManager._updatePanelBarrier(this)
     }
 
@@ -1829,8 +1864,11 @@ export const Panel = GObject.registerClass(
             proto._handleScrollEvent ||
             proto.vfunc_scroll_event ||
             proto._onScrollEvent
-          let indicator =
-            Main.panel.statusArea[Utils.getSystemMenuInfo().name]._volumeOutput
+          let indicator = (
+            this.statusArea[Utils.getSystemMenuInfo().name] ??
+            Main.panel.statusArea[Utils.getSystemMenuInfo().name]
+          )?._volumeOutput
+          if (!indicator) return
 
           if (indicator.quickSettingsItems)
             // new quick settings menu in gnome-shell > 42

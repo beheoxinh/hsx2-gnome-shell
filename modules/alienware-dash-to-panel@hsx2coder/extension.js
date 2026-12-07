@@ -179,7 +179,13 @@ export default class DashToPanelExtension extends Extension {
       Main.sessionMode.hasOverview = false
       startupCompleteHandler = Main.layoutManager.connect(
         'startup-complete',
-        () => (Main.sessionMode.hasOverview = this._realHasOverview),
+        () => {
+          if (startupCompleteHandler) {
+            Main.layoutManager.disconnect(startupCompleteHandler)
+            startupCompleteHandler = null
+          }
+          Main.sessionMode.hasOverview = this._realHasOverview
+        },
       )
     }
 
@@ -294,12 +300,14 @@ export default class DashToPanelExtension extends Extension {
     SETTINGS = null
     DESKTOPSETTINGS = null
     TERMINALSETTINGS = null
+    NOTIFICATIONSSETTINGS = null
     panelManager = null
 
     delete global.dashToPanel
 
     this.disableGlobalStyles()
 
+    AppIcons.resetIconSettingsCache?.()
     AppIcons.resetRecentlyClickedApp()
 
     if (startupCompleteHandler) {

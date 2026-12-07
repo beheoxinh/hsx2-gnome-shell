@@ -61,7 +61,10 @@ class ManageWindow {
         }));
         this._signalIDs.push(window.connect('position-changed', () => {
             if (this._fixed && (this._x !== null) && (this._y !== null)) {
-                this._window.move_frame(true, this._x, this._y);
+                const rect = this._window.get_frame_rect();
+                if (rect.x !== this._x || rect.y !== this._y) {
+                    this._window.move_frame(true, this._x, this._y);
+                }
             }
         }));
         this._signalIDs.push(window.connect('notify::title', () => {
