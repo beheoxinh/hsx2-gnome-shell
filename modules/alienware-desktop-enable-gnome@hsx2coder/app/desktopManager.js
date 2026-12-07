@@ -1297,10 +1297,6 @@ var DesktopManager = class {
         });
         this._menu.add(refreshItem);
 
-        this._nextBackgroundMenuItem = this._createIconMenuItem(_('Next background'), 'media-skip-forward-symbolic');
-        this._nextBackgroundMenuItem.connect('activate', () => this._onNextBackgroundClicked());
-        this._menu.add(this._nextBackgroundMenuItem);
-
         this._menu.add(new Gtk.SeparatorMenuItem());
 
         let newFolder = this._createIconMenuItem(_('New Folder'), 'folder-new-symbolic');
@@ -1333,6 +1329,10 @@ var DesktopManager = class {
         this._addSortingMenu();
 
         this._menu.add(new Gtk.SeparatorMenuItem());
+
+        this._nextBackgroundMenuItem = this._createIconMenuItem(_('Next background'), 'media-skip-forward-symbolic');
+        this._nextBackgroundMenuItem.connect('activate', () => this._onNextBackgroundClicked());
+        this._menu.add(this._nextBackgroundMenuItem);
 
         this._showHiddenIcon = new Gtk.Image({
             icon_name: this._showHidden ? 'view-conceal-symbolic' : 'view-visible-symbolic',
