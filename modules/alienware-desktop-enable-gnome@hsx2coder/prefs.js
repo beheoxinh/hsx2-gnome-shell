@@ -109,7 +109,8 @@ class Settings {
         this.showNetworkVolumes = this.#sw('Show Network Drives', 'Show mounted network volumes on the desktop.');
         this.addVolumesOpposite = this.#sw('Add Drives to Opposite Side', 'New drives appear on the opposite side of the screen.');
         this.showDropPlace = this.#sw('Show Drop Rectangle', 'Highlight the drop position during drag-and-drop.');
-        this.general = new Adw.PreferencesGroup({title: 'General', description: 'Desktop icons visibility for Home, Trash, and drives.'});
+        this.desktopSearch = this.#sw('Keyboard Search', 'Ctrl+F, or typing on the desktop, opens "Find Files on Desktop" and selects matching icons.');
+        this.general = new Adw.PreferencesGroup({title: 'General', description: 'Desktop icons visibility for Home, Trash, and drives, and keyboard search.'});
 
         // ── Appearance ──
         this.iconSize = this.#combo('Icon Size', 'Size of desktop icons.', ['Tiny', 'Small', 'Standard', 'Large']);
@@ -161,7 +162,7 @@ class Settings {
         this.transfers = new Adw.PreferencesGroup({title: 'Transfers', description: 'File transfer cards: position, size, details and auto-hide.'});
 
         // ── Assemble ──
-        for (const w of [this.showHome, this.showTrash, this.showVolumes, this.showNetworkVolumes, this.addVolumesOpposite, this.showDropPlace])
+        for (const w of [this.showHome, this.showTrash, this.showVolumes, this.showNetworkVolumes, this.addVolumesOpposite, this.showDropPlace, this.desktopSearch])
             this.general.add(w);
 
         for (const w of [this.iconSize, this.darkText, this.showLinkEmblem])
@@ -189,6 +190,7 @@ class Settings {
         this.schema.bind('show-network-volumes', this.showNetworkVolumes, 'active', Gio.SettingsBindFlags.DEFAULT);
         this.schema.bind('add-volumes-opposite', this.addVolumesOpposite, 'active', Gio.SettingsBindFlags.DEFAULT);
         this.schema.bind('show-drop-place', this.showDropPlace, 'active', Gio.SettingsBindFlags.DEFAULT);
+        this.schema.bind('desktop-search', this.desktopSearch, 'active', Gio.SettingsBindFlags.DEFAULT);
         this.schema.bind('sort-special-folders', this.sortSpecialFolders, 'active', Gio.SettingsBindFlags.DEFAULT);
         this.schema.bind('keep-arranged', this.keepArranged, 'active', Gio.SettingsBindFlags.DEFAULT);
         this.schema.bind('keep-stacked', this.keepStacked, 'active', Gio.SettingsBindFlags.DEFAULT);

@@ -45,6 +45,7 @@ Schema: `org.gnome.shell.extensions.ding` (22 keys)
 | `show-volumes` | b | false | Show mounted volumes |
 | `show-network-volumes` | b | false | Show network volumes |
 | `show-drop-place` | b | true | Show drop placeholder |
+| `desktop-search` | b | true | Ctrl+F và gõ chữ trên desktop mở hộp "Find Files on Desktop"; tắt = cả hai không làm gì |
 | `show-link-emblem` | b | true | Show link emblem on symlinks |
 | `dark-text-in-labels` | b | false | Use dark text labels (for light wallpaper) |
 

@@ -204,6 +204,7 @@ var DesktopManager = class {
             if (key == 'terminal-command' || key == 'open-with-enabled' ||
                 key == 'open-with-label' || key == 'open-with-command' ||
                 key == 'check-x11wayland' || key == 'use-native-progress' ||
+                key == 'desktop-search' ||
                 (key && (key.startsWith('transfer-') ||
                     key.startsWith('background-') ||
                     key.startsWith('context-'))))
@@ -1101,6 +1102,10 @@ var DesktopManager = class {
             Prefs.gtkSettings.set_boolean('show-hidden', !this._showHidden);
             return true;
         } else if (isCtrl && ((symbol == Gdk.KEY_F) || (symbol == Gdk.KEY_f))) {
+            // 'desktop-search' off: no Find Files dialog, from Ctrl+F or typing.
+            if (!Prefs.desktopSettings.get_boolean('desktop-search')) {
+                return false;
+            }
             this.findFiles(window);
             return true;
         } else if (symbol == Gdk.KEY_Escape) {
@@ -1127,7 +1132,8 @@ var DesktopManager = class {
             Prefs.decrease_icon_size();
             return true;
         } else {
-            if (this.ignoreKeys.includes(symbol)) {
+            if (this.ignoreKeys.includes(symbol) ||
+                !Prefs.desktopSettings.get_boolean('desktop-search')) {
                 return false;
             }
             let key = String.fromCharCode(Gdk.keyval_to_unicode(symbol));
