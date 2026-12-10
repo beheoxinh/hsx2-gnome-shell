@@ -41,6 +41,7 @@ import {QuickSettingsCustomizer} from './subsystems/panel-menus/quick-settings.j
 import {DateMenuCustomizer} from './subsystems/panel-menus/date-menu.js';
 import {LockScreenSubsystem} from './subsystems/lock-screen/subsystem.js';
 import {ProxyController} from './subsystems/proxy/indicator.js';
+import {FrameProbeSubsystem} from './subsystems/frame-probe/subsystem.js';
 
 /**
  * slow_down_factor for animation values 2..8 (0 = off, 1 = GNOME default).
@@ -72,6 +73,7 @@ export default class GnomeCustomizerManagerExtension extends Extension {
     #proxy = null;
     #dateMenu = null;
     #lockScreen = null;
+    #frameProbe = null;
     #enabled = false;
     #enableGen = 0;
     #turns = null;
@@ -147,6 +149,13 @@ export default class GnomeCustomizerManagerExtension extends Extension {
         } catch (e) {
             logError(e, '[GCM] proxy toggle start failed');
         }
+        try {
+            // on demand only: one settings handler until a measurement is asked for
+            this.#frameProbe = new FrameProbeSubsystem(settings);
+            this.#frameProbe.start();
+        } catch (e) {
+            logError(e, '[GCM] frame probe start failed');
+        }
     }
 
     #startStep2(settings, shellVersion) {
@@ -197,6 +206,8 @@ export default class GnomeCustomizerManagerExtension extends Extension {
         // A skipped #api.close() left GNOME's patched workspace layout and its
         // refcount behind, and lock/unlock runs disable() every time.
         for (const [name, part] of [
+            // first: a running measurement is saved before anything else goes
+            ['frame probe', this.#frameProbe],
             ['notification subsystem', this.#notifications],
             ['shell theme', this.#shellTheme],
             ['lock screen', this.#lockScreen],
@@ -211,6 +222,7 @@ export default class GnomeCustomizerManagerExtension extends Extension {
                 logError(e, `[GCM] ${name} stop failed`);
             }
         }
+        this.#frameProbe = null;
         this.#notifications = null;
         this.#shellTheme = null;
         this.#lockScreen = null;

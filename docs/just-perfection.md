@@ -104,6 +104,41 @@ Schema: `org.gnome.shell.extensions.just-perfection` (73 keys)
 | `alt-tab-small-icon-size` | i | 0 | Small icon size |
 | `alt-tab-window-preview-size` | i | 0 | Window preview size |
 
+### 2.9 Gnome Optimize: smoothness probe
+
+Probe đo độ mượt theo yêu cầu (`subsystems/frame-probe/`). Khi không đo, probe
+không nối handler nào và không có timer nào.
+
+| Key | Type | Default | Mô tả |
+|-----|------|---------|-------|
+| `frame-probe-request` | s | `''` | Prefs ghi JSON `{id, seconds, note}` để bắt đầu, `{id, stop: true}` để dừng. Shell chỉ xử lý khi key đổi; request cũ hơn 30 s bị bỏ qua. |
+| `frame-probe-state` | s | `''` | Shell ghi JSON `{id, phase, endsAt, error}`; `phase` là `waiting`, `recording`, `done` hoặc `error`. |
+| `frame-probe-results` | s | `'[]'` | 5 kết quả gần nhất, mới nhất trước. |
+| `frame-probe-next-login` | i | 0 | Số giây đo ở lần login sau (0 = tắt). Shell đặt lại 0 khi bắt đầu đo. |
+
+Cách dùng:
+
+1. Prefs → Gnome Optimize → chọn thời lượng (10–300 s), ghi chú, bấm Start.
+2. Probe chờ 5 s để người dùng chuyển sang thao tác cần đo, rồi ghi.
+3. Hết giờ, kết quả được lưu và shell hiện một notification tóm tắt.
+   Stop sớm, hoặc disable extension giữa chừng, vẫn lưu kết quả dở dang.
+
+Mỗi kết quả có, cho từng màn hình: thời gian main thread của frame (p50, p95,
+p99, max), số frame vượt ngân sách refresh, khoảng cách giữa các lần vẽ tính
+theo số vblank, 10 frame tệ nhất kèm 3 pha update/prepare/paint và sự kiện gần
+nhất. Kết quả còn có số lần main loop bị chặn ≥ 8 ms và chi phí của chính
+probe (`probeSelfPct`, gắn cờ `unreliable` khi > 2%).
+
+Giới hạn:
+
+- Không đo lock/unlock. Request gửi khi màn hình đang khoá bị từ chối
+  (`error: "locked"`).
+- Không đo tới lúc ảnh lên màn hình. Shell 50 không cho JS đọc deadline hay
+  thời điểm trình chiếu của frame. Vì vậy "trễ" là frame có thời gian main
+  thread lớn hơn 1/refresh (`lateBasis: "budget"`). Đây là cận dưới: frame lỡ
+  vblank vì GPU hoặc vì dispatch muộn không được đếm là trễ, nhưng vẫn hiện ở
+  khoảng vblank k ≥ 2 và ở số lần main loop bị chặn.
+
 ---
 
 ## 3. Luồng nghiệp vụ
