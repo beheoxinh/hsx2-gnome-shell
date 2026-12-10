@@ -516,6 +516,15 @@ export const TaskbarAppIcon = GObject.registerClass(
     }
 
     _onDestroy() {
+      // Global handlers go first. Everything below pokes at actors and
+      // helpers that may already be torn down (the panel's IconAnimator is
+      // destroyed before its icons); a throw there used to skip these two
+      // lines, leaving focus-window / windows-changed / settings handlers
+      // bound to a disposed icon after every lock -- hundreds of "already
+      // disposed" stack traces per focus change, and a busy main loop.
+      this._timeoutsHandler.destroy()
+      this._signalsHandler.destroy()
+
       super._onDestroy()
 
       if (this._updateIconIdleId) {
@@ -536,11 +545,9 @@ export const TaskbarAppIcon = GObject.registerClass(
         }
       }
 
-      this.iconAnimator?.removeAnimation(this.icon._iconBin, 'dance')
+      if (this.icon?._iconBin)
+        this.iconAnimator?.removeAnimation(this.icon._iconBin, 'dance')
       this.dtpPanel?.intellihide?.release(Hold.NOTIFY, this)
-
-      this._timeoutsHandler.destroy()
-      this._signalsHandler.destroy()
 
       // The right-click menu lives in Main.uiGroup and is not destroyed
       // with its source icon: every taskbar rebuild (each lock/unlock)

@@ -484,6 +484,13 @@ export class EmulateX11WindowType {
             this._enableRefresh = true;
             this._refreshWindows(true);
         });
+
+        // Enabled while the Overview is already up (cold login: GNOME's
+        // startup animation opens it seconds before this module is built),
+        // 'showing' fired before we listened. Left at true, the first map
+        // refresh calls Main.activateWindow() on the desktop window, which
+        // closes the Overview behind the user's back.
+        this._enableRefresh = !Main.overview.visibleTarget;
     }
 
     disable() {

@@ -50,6 +50,7 @@ import St from 'gi://St'
 import Meta from 'gi://Meta'
 import Pango from 'gi://Pango'
 import * as PopupMenu from 'resource:///org/gnome/shell/ui/popupMenu.js'
+import * as Calendar from 'resource:///org/gnome/shell/ui/calendar.js'
 import * as DateMenu from 'resource:///org/gnome/shell/ui/dateMenu.js'
 import * as Volume from 'resource:///org/gnome/shell/ui/status/volume.js'
 import { BluetoothStatus } from './bluetoothStatus.js'
@@ -101,6 +102,40 @@ function mainPanelAllocate(originalAllocate) {
 }
 
 const zeroPreferredSize = () => [0, 0]
+
+// GNOME swaps every DateMenu's event source on each session mode change: the
+// lock replaces its calendar's D-Bus source with an EmptyEventSource and the
+// unlock makes a new D-Bus source, and each swap rebuilds the month grid and
+// the event list synchronously (~8 ms at lock, ~30 ms at unlock per menu,
+// inside the unlock transition). The suite is off while locked, so a pooled
+// menu is parked off stage then and nothing can show its events: it keeps its
+// source across the lock. GNOME's own date menu still clears its events.
+function keepEventSource(dateMenu) {
+  const proto = DateMenu.DateMenuButton.prototype
+  if (
+    typeof proto._getEventSource !== 'function' ||
+    typeof proto._setEventSource !== 'function'
+  )
+    return
+  const isDBus = (source) => source instanceof Calendar.DBusEventSource
+  dateMenu._getEventSource = function () {
+    return isDBus(this._eventSource)
+      ? this._eventSource
+      : proto._getEventSource.call(this)
+  }
+  dateMenu._setEventSource = function (source) {
+    if (source === this._eventSource) return
+    if (
+      Main.sessionMode.isLocked &&
+      isDBus(this._eventSource) &&
+      !isDBus(source)
+    ) {
+      source.destroy()
+      return
+    }
+    proto._setEventSource.call(this, source)
+  }
+}
 
 export const Panel = GObject.registerClass(
   {},
@@ -892,7 +927,9 @@ export const Panel = GObject.registerClass(
       PERSISTENTSTORAGE[propName] = PERSISTENTSTORAGE[propName] || []
 
       if (!PERSISTENTSTORAGE[propName].length) {
-        PERSISTENTSTORAGE[propName].push(new constr())
+        const panelMenu = new constr()
+        if (propName === 'dateMenu') keepEventSource(panelMenu)
+        PERSISTENTSTORAGE[propName].push(panelMenu)
       }
 
       return PERSISTENTSTORAGE[propName].pop()

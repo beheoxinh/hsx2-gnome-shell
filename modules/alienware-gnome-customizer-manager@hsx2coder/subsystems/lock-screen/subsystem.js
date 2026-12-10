@@ -22,8 +22,8 @@
  * so the login screen behaves the same; keep the two in step.
  */
 
-import Cairo from 'cairo';
 import Clutter from 'gi://Clutter';
+import Cogl from 'gi://Cogl';
 import GDesktopEnums from 'gi://GDesktopEnums';
 import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
@@ -41,6 +41,8 @@ import {InjectionManager} from 'resource:///org/gnome/shell/extensions/extension
 import {formatDateWithCFormatString} from 'resource:///org/gnome/shell/misc/dateUtils.js';
 import {fixMarkup} from 'resource:///org/gnome/shell/misc/util.js';
 
+import {isLockAnimating, onLockFadeStart} from '../../../../lib/shieldFx.js';
+import {GLOW, SCRIM_BOTTOM, SCRIM_TOP, VIGNETTE, linearPixels, radialPixels} from './radial.js';
 import {LockStatusStrip, StatusSources} from './strip.js';
 
 const M = Clutter.AnimationMode;
@@ -58,6 +60,8 @@ const STATE = '__alienwareLockScreen';
 const BLUR_CLOCK = 3;
 const DIM = [0.92, 0.72];
 const CONTRAST = [0.037, 0.072];
+// under the picture (shows while it loads): the theme's #lockDialogGroup colour
+const BASE = new Cogl.Color({red: 0x10, green: 0x12, blue: 0x1a, alpha: 255});
 const BG_ZOOM = 0.05;         // background zooms to 1.05 while the prompt shows
 const INTRO_ZOOM = 1.04;      // background settles from this scale to 1 on open
 // Shell.BlurEffect radius per CSS blur px. [Calibrated by eye against the demo]
@@ -171,33 +175,70 @@ function enter(actor, {delay = 0, dy = 12, scale = 1, duration = 500} = {}) {
     actor.ease({translation_y: y0, scale_x: 1, scale_y: 1, delay, duration, mode: M.EASE_OUT_CUBIC});
 }
 
-// Radial gradient on an ellipse, like CSS radial-gradient(RX RY at CX CY, stops).
-// St's own radial gradient has only two stops, too few for a soft vignette.
-// Drawn at 1/RADIAL_DOWN of the screen and scaled up: the gradient is smooth,
-// and a full-size Cairo paint per layer stalled the first frame.
+// The shell calls the overrides below on the way into and out of the lock
+// screen. A failure in the style must never keep the screen from locking or
+// the password prompt from working: log it and let GNOME's part go on.
+function guarded(what, fn) {
+    try {
+        fn();
+    } catch (e) {
+        logError(e, `[GCM] lock screen ${what}`);
+    }
+}
+
+// Gradients over the background (radial.js): the dark bands, the accent glow
+// and the vignette. Each is computed once, the radial ones at 1/RADIAL_DOWN of
+// the screen and stretched over it (they are smooth), a band as one column
+// stretched across, then kept from one lock to the next: GNOME builds a new
+// unlock dialog every time. St's own radial gradient has only two stops, too
+// few for a soft vignette, and nothing here may be a St widget (see
+// _makeBackground): St.DrawingAreas redrew their Cairo picture on every
+// restyle, ~20 ms for the six radial ones of three monitors.
 const RADIAL_DOWN = 4;
-function radialArea({width, height, rx, ry, cx, cy, stops}) {
-    const area = new St.DrawingArea({
-        width: Math.ceil(width / RADIAL_DOWN), height: Math.ceil(height / RADIAL_DOWN),
-        scale_x: RADIAL_DOWN, scale_y: RADIAL_DOWN,
+const GRADIENT_KEEP = 16;         // pictures kept between locks: 4 per monitor size
+const gradientCache = new Map();  // key -> St.ImageContent, most recently used last
+
+// The picture, w×h, whose premultiplied RGBA bytes pixels() computes; made
+// only when no equal one is cached
+function gradientContent(w, h, spec, pixels) {
+    const key = `${w}x${h} ${JSON.stringify(spec)}`;
+    let content = gradientCache.get(key);
+    if (!content) {
+        content = new St.ImageContent({preferred_width: w, preferred_height: h});
+        const args = [new GLib.Bytes(pixels()), Cogl.PixelFormat.RGBA_8888_PRE, w, h, w * 4];
+        // GNOME 48+ takes the Cogl context first
+        if (content.set_bytes.length === 6)
+            args.unshift(global.stage.context.get_backend().get_cogl_context());
+        content.set_bytes(...args);
+    }
+    gradientCache.delete(key);
+    gradientCache.set(key, content);
+    while (gradientCache.size > GRADIENT_KEEP)
+        gradientCache.delete(gradientCache.keys().next().value);
+    return content;
+}
+
+// An actor showing a gradient; one whose picture failed (upload error) stays
+// empty rather than keeping the screen from locking.
+function gradientArea(props, content) {
+    const actor = new Clutter.Actor(props);
+    guarded('gradient', () => {
+        actor.content = content();
     });
-    area.connect('repaint', a => {
-        const cr = a.get_context();
-        const [w, h] = a.get_surface_size();
-        cr.setOperator(Cairo.Operator.CLEAR);
-        cr.paint();
-        cr.setOperator(Cairo.Operator.OVER);
-        const pat = new Cairo.RadialGradient(0, 0, 0, 0, 0, 1);
-        for (const [o, r, g, b, al] of stops)
-            pat.addColorStopRGBA(o, r, g, b, al);
-        cr.translate(w * cx, h * cy);
-        cr.scale(Math.max(1, w * rx), Math.max(1, h * ry));
-        cr.setSource(pat);
-        cr.identityMatrix();
-        cr.paint();
-        cr.$dispose();
+    return actor;
+}
+
+function radialArea(width, height, spec) {
+    return gradientArea({width, height}, () => {
+        const w = Math.ceil(width / RADIAL_DOWN), h = Math.ceil(height / RADIAL_DOWN);
+        return gradientContent(w, h, spec, () => radialPixels(w, h, spec));
     });
-    return area;
+}
+
+// a vertical gradient band, `height` px tall at `y`
+function bandArea(y, width, height, spec) {
+    return gradientArea({y, width, height},
+        () => gradientContent(1, height, spec, () => linearPixels(height, spec)));
 }
 
 class LockScreenStyle {
@@ -223,6 +264,8 @@ class LockScreenStyle {
         this.refresh();
         this._sources?.destroy();
         this._sources = null;
+        // a dialog still showing keeps the pictures it uses
+        gradientCache.clear();
     }
 
     // Sizes follow the primary monitor's logical height, so 720p and 4K look alike;
@@ -248,55 +291,79 @@ class LockScreenStyle {
     _inject() {
         const self = this;
         const U = UnlockDialog.prototype;
-        this._im.overrideMethod(U, '_createBackground', () => function (monitorIndex) {
-            const [holder, managers] = self._makeBackground(monitorIndex);
-            this._bgManagers.push(...managers);   // GNOME's _updateBackgrounds() destroys them
-            this._backgroundGroup.add_child(holder);
+        // The dialog is built inside ScreenShield.lock(): a throw here would
+        // leave the session unlocked. GNOME's own background instead.
+        this._im.overrideMethod(U, '_createBackground', orig => function (monitorIndex) {
+            const made = {holder: null, managers: []};
+            try {
+                self._makeBackground(monitorIndex, made);
+            } catch (e) {
+                logError(e, '[GCM] lock screen background, using GNOME\'s');
+                // the managers destroy their own actors, the holder the rest
+                for (const m of made.managers)
+                    guarded('background', () => m.destroy());
+                guarded('background', () => made.holder?.destroy());
+                orig.call(this, monitorIndex);
+                return;
+            }
+            this._bgManagers.push(...made.managers);   // GNOME's _updateBackgrounds() destroys them
+            this._backgroundGroup.add_child(made.holder);
         });
-        this._im.overrideMethod(U, '_updateBackgroundEffects', () => function () {
-            self._lockBackground(this);
-            self._syncOverlay(this);
+        // GNOME's part only touches its own backgrounds (a 'blur' effect on the
+        // monitor's actor), which exist only after a failed _makeBackground
+        this._im.overrideMethod(U, '_updateBackgroundEffects', orig => function () {
+            orig.call(this);
+            guarded('effects', () => {
+                self._lockBackground(this);
+                self._syncOverlay(this);
+            });
         });
         this._im.overrideMethod(U, '_setTransitionProgress', orig => function (progress) {
             orig.call(this, progress);
             this._hsx2Progress = progress;
-            self._lockBackground(this);
+            guarded('page change', () => self._lockBackground(this));
         });
         this._im.overrideMethod(U, 'open', orig => function (...args) {
             const wasVisible = this.visible;
             const ret = orig.apply(this, args);
-            self._lockQuickSettings(this);
-            self._clockStyle(this);
-            self._notifications(this);
-            self._syncOverlay(this);
-            if (!wasVisible)
-                self._intro(this);
+            guarded('open', () => {
+                self._lockQuickSettings(this);
+                self._clockStyle(this);
+                self._notifications(this);
+                self._syncOverlay(this);
+                if (!wasVisible)
+                    self._intro(this);
+            });
             return ret;
         });
 
         const A = AuthPrompt.prototype;
         this._im.overrideMethod(A, 'setUser', orig => function (user) {
-            self._backRow(this);
+            guarded('prompt', () => self._backRow(this));
             const prev = this._hsx2User;
             const ret = orig.call(this, user);
-            self._promptStyle(this);
-            this._hsx2User = user;
-            if (user && prev !== user)
-                self._promptIntro(this);
+            guarded('prompt', () => {
+                self._promptStyle(this);
+                this._hsx2User = user;
+                if (user && prev !== user)
+                    self._promptIntro(this);
+            });
             return ret;
         });
         this._im.overrideMethod(A, 'startSpinning', orig => function (...args) {
-            self._backRow(this);
-            self._verifying(this, true);
+            guarded('verifying', () => {
+                self._backRow(this);
+                self._verifying(this, true);
+            });
             return orig.apply(this, args);
         });
         this._im.overrideMethod(A, 'stopSpinning', orig => function (...args) {
-            self._verifying(this, false);
+            guarded('verifying', () => self._verifying(this, false));
             return orig.apply(this, args);
         });
         this._im.overrideMethod(A, '_onVerificationFailed', orig => function (...args) {
             const ret = orig.apply(this, args);
-            self._flashError(this);
+            guarded('error', () => self._flashError(this));
             return ret;
         });
     }
@@ -380,14 +447,35 @@ class LockScreenStyle {
     // The page change only fades the prompt copy and zooms their wrapper: opacity
     // and scale on a parent reuse the copies' cached blur, where animating the
     // radius re-blurred the whole screen every frame. Unblurred layers on top:
-    // dark bands, accent glow, vignette.
-    _makeBackground(monitorIndex) {
+    // dark bands, accent glow, vignette. The holder and the background managers
+    // go into `made` ({holder, managers}) as they are made, so the caller can
+    // undo them if this throws.
+    //
+    // Nothing in the holder is a St widget. St restyles every widget below one
+    // whose pseudo classes change, and a restyled widget redraws. The shield
+    // changes several on the way in and out: :focus as the dialog takes and
+    // drops the key focus, :first-child and :last-child (applied by St from an
+    // idle) as the lock raises the shield in uiGroup and shows GNOME's lock
+    // screen group. Each restyle used to reach the St.Widget under each blur,
+    // so every monitor blurred both copies of its picture again, in the very
+    // frame the fade started (~40 ms on three monitors) and again as it ended.
+    // Plain actors keep the blur cached through all of it.
+    //
+    //   holder           the monitor, clipped to it
+    //     intro          settles from INTRO_ZOOM when the dialog opens (_intro)
+    //       zoom         page change (_lockBackground)
+    //         fade → bg → picture      clock copy, then prompt copy
+    //       bands, glow, vignette
+    _makeBackground(monitorIndex, made) {
         const monitor = Main.layoutManager.monitors[monitorIndex];
         const {width, height} = monitor;
-        const holder = new Clutter.Actor({x: monitor.x, y: monitor.y, width, height, clip_to_allocation: true});
+        const holder = made.holder = new Clutter.Actor({x: monitor.x, y: monitor.y, width, height, clip_to_allocation: true});
+        const intro = new Clutter.Actor({width, height});
+        intro.set_pivot_point(0.5, 0.5);
+        holder.add_child(intro);
         const zoom = new Clutter.Actor({width, height});
         zoom.set_pivot_point(0.5, 0.5);
-        holder.add_child(zoom);
+        intro.add_child(zoom);
 
         const file = this._heldFile ?? this._customFile();
         let background = null;
@@ -395,12 +483,11 @@ class LockScreenStyle {
             background = new Meta.Background({meta_display: global.display});
             background.set_file(file, GDesktopEnums.BackgroundStyle.ZOOM);
         }
-        const managers = [];
         const layer = (blur, i) => {
             const fade = new Clutter.Actor({width, height});
-            const bg = new St.Widget({
-                style: 'background-color: #10121a;',
+            const bg = new Clutter.Actor({
                 width, height,
+                background_color: BASE,
                 effect: new Shell.BlurEffect({name: 'blur', radius: this._radius(blur), brightness: DIM[i]}),
             });
             const contrast = new Clutter.BrightnessContrastEffect();
@@ -416,7 +503,7 @@ class LockScreenStyle {
             } else {
                 // GNOME's BackgroundManager: jxl, xml slideshows, light/dark variants;
                 // its cache hands both copies the same Meta.Background
-                managers.push(new Background.BackgroundManager({container: bg, monitorIndex, controlPosition: false}));
+                made.managers.push(new Background.BackgroundManager({container: bg, monitorIndex, controlPosition: false}));
             }
             return fade;
         };
@@ -426,23 +513,15 @@ class LockScreenStyle {
 
         // dark bands top and bottom keep the clock, top bar and strip readable
         const band = Math.round(height * 0.32);
-        holder.add_child(new St.Widget({style_class: 'hsx2-scrim-top', width, height: band}));
-        holder.add_child(new St.Widget({style_class: 'hsx2-scrim-bottom', y: height - band, width, height: band}));
-        // accent glow behind the avatar (prompt only): CSS radial-gradient(38% 50% at 50% 46%)
-        const glow = radialArea({
-            width, height, rx: 0.38, ry: 0.5, cx: 0.5, cy: 0.46,
-            stops: [[0, 0.32, 0.58, 0.886, 0.20], [0.55, 0.32, 0.58, 0.886, 0.06], [0.75, 0.32, 0.58, 0.886, 0]],
-        });
+        intro.add_child(bandArea(0, width, band, SCRIM_TOP));
+        intro.add_child(bandArea(height - band, width, band, SCRIM_BOTTOM));
+        // accent glow behind the avatar (prompt only), then the vignette
+        const glow = radialArea(width, height, GLOW);
         glow.opacity = 0;
-        holder.add_child(glow);
-        // vignette: CSS radial-gradient(75% 80% at 50% 48%, transparent 55%, rgba(0,0,0,.55))
-        holder.add_child(radialArea({
-            width, height, rx: 0.75, ry: 0.8, cx: 0.5, cy: 0.48,
-            stops: [[0.55, 0, 0, 0, 0], [1, 0, 0, 0, 0.55]],
-        }));
+        intro.add_child(glow);
+        intro.add_child(radialArea(width, height, VIGNETTE));
 
-        holder._hsx2 = {zoom, prompt, glow};
-        return [holder, managers];
+        holder._hsx2 = {intro, zoom, prompt, glow};
     }
 
     // Every frame of the page change: opacity and scale only (see _makeBackground)
@@ -735,12 +814,38 @@ class LockScreenStyle {
         }];
     }
 
+    // The dialog opens inside ScreenShield.activate(), but the suite's lock fade
+    // (lib/shieldFx.js) first paints it at an invisible opacity for a few
+    // hundred ms while the blurs are made: the intro would be nearly over by the
+    // time anyone saw it. So it plays again from the start as the fade starts.
     _intro(dialog) {
-        const g = dialog._backgroundGroup;
-        g.remove_all_transitions();
-        g.set_pivot_point(0.5, 0.5);
-        g.set({scale_x: INTRO_ZOOM, scale_y: INTRO_ZOOM});
-        g.ease({scale_x: 1, scale_y: 1, duration: 1000, mode: M.EASE_OUT_CUBIC});
+        this._playIntro(dialog);
+        if (!isLockAnimating())
+            return;
+        let gone = false;
+        const cancel = onLockFadeStart(() => guarded('intro', () => {
+            if (!gone && !this._destroyed)
+                this._playIntro(dialog);
+        }));
+        dialog.connect('destroy', () => {
+            gone = true;
+            cancel();
+        });
+    }
+
+    // Each monitor's background settles from INTRO_ZOOM about its own centre
+    // (zooming the background group, which spans every monitor, moved each
+    // picture off centre and let its neighbour in at the edges); the clock,
+    // the date and the strip rise into place.
+    _playIntro(dialog) {
+        for (const holder of dialog._backgroundGroup) {
+            const intro = holder._hsx2?.intro;
+            if (!intro)
+                continue;
+            intro.remove_all_transitions();
+            intro.set({scale_x: INTRO_ZOOM, scale_y: INTRO_ZOOM});
+            intro.ease({scale_x: 1, scale_y: 1, duration: 1000, mode: M.EASE_OUT_CUBIC});
+        }
         enter(dialog._clock?._hsx2?.row ?? dialog._clock?._time, {delay: 120, dy: -16, scale: 0.97, duration: 800});
         enter(dialog._clock?._date, {delay: 220, dy: 10, duration: 700});
         dialog._hsx2Overlay?._hsx2Strip?.intro();

@@ -47,6 +47,7 @@ import { migrateSettings } from './migration.js'
 import { PanelHost } from '../panel/host.js';
 import { DateMenuVisibility } from '../../../../lib/dateMenuVisibility.js';
 import { isLockAnimating } from '../../../../lib/shieldFx.js';
+import { GpuReader } from './gpuReader.js';
 
 const NetworkManager = NM;
 const UPower = UPowerGlib;
@@ -3599,6 +3600,15 @@ const GPU_GLX_INTERVAL_US = 30 * 1000000;
 
 let _cachedGpuBackend = undefined;
 let _cachedNvRuntimeStatus = undefined;
+// One gpu_reader.sh process answers every refresh (gpuReader.js says why).
+// It outlives the Gpu element across a lock: the suite is disabled while the
+// screen is locked and rebuilt on unlock, and the idle reader keeps a spawn
+// out of every unlock. Any other teardown ends it.
+let _gpuReader = null;
+// A request still unanswered after this long means a wedged reader (the
+// script already stops nvidia-smi after 15 s): end it, a later tick starts
+// a new one.
+const GPU_READER_STUCK_US = 30 * 1000000;
 
 const Gpu = class SystemMonitor_Gpu extends ElementBase {
     constructor(extension) {
@@ -3617,8 +3627,9 @@ const Gpu = class SystemMonitor_Gpu extends ElementBase {
         this._gpuBackend = _cachedGpuBackend;
         this._gpuRetryAt = 0;
         this.tip_format();
-        // The first refresh spawns gpu_usage.sh; run it after the panel is
-        // built instead of inside the unlock-time enable() burst.
+        // The first refresh may spawn the reader (login, or after the reader
+        // ended); run it after the panel is built instead of inside the
+        // enable() burst.
         this._firstUpdateId = GLib.idle_add(GLib.PRIORITY_LOW, () => {
             this._firstUpdateId = 0;
             if (!this._gpuDestroyed)
@@ -3626,9 +3637,7 @@ const Gpu = class SystemMonitor_Gpu extends ElementBase {
             return GLib.SOURCE_REMOVE;
         });
         // a parent cascade destroys the actor without calling destroy()
-        this.actor.connect('destroy', () => {
-            this._gpuDestroyed = true;
-        });
+        this.actor.connect('destroy', () => this._gpuTeardown());
     }
     _unit(total) {
         this.total = total;
@@ -3642,6 +3651,13 @@ const Gpu = class SystemMonitor_Gpu extends ElementBase {
         }
     }
     destroy(skipActor = false) {
+        this._gpuTeardown();
+        super.destroy(skipActor);
+    }
+    // destroy() and a parent cascade (the actor's 'destroy') both end here.
+    _gpuTeardown() {
+        if (this._gpuDestroyed)
+            return;
         this._gpuDestroyed = true;
         if (this._firstUpdateId) {
             GLib.source_remove(this._firstUpdateId);
@@ -3649,32 +3665,40 @@ const Gpu = class SystemMonitor_Gpu extends ElementBase {
         }
         this._gpuCancellable?.cancel();
         this._gpuCancellable = null;
-        super.destroy(skipActor);
+        // A lock tears the suite down and the unlock builds it again: the
+        // idle reader waits for the new element, so the unlock spawns
+        // nothing. Any other teardown (disable, logout) ends it.
+        let locking = true;
+        try {
+            locking = Boolean(Main.sessionMode?.isLocked) || isLockAnimating();
+        } catch (_e) {
+            locking = false;
+        }
+        if (!locking) {
+            _gpuReader?.close();
+            _gpuReader = null;
+        }
+    }
+    _gpuScriptDir() {
+        return this.extension.dir
+            ? this.extension.dir.get_child('subsystems').get_child('system-monitor').get_path()
+            : (this.extension.path + '/subsystems/system-monitor');
     }
     refresh() {
-        // Run asynchronously, to avoid shell freeze. nvidia-smi can take
-        // longer than the refresh interval (driver wake-up, GPU in D3), so
-        // never stack a second process on top of a running one.
+        // The reader answers asynchronously, so a slow nvidia-smi (driver
+        // wake-up, GPU in D3) never blocks the shell, and it takes one
+        // request at a time: a request is never stacked on a running one.
         if (this._gpuDestroyed)
             return;
+        this._gpuCancellable ??= new Gio.Cancellable();
         // A runtime-suspended NVIDIA dGPU (hybrid laptop, nothing rendering
-        // on it) is idle by definition. Spawning nvidia-smi every refresh
+        // on it) is idle by definition. Running nvidia-smi every refresh
         // would wake it from D3 and keep it awake (battery + heat + fans).
         // Reading sysfs power state does not wake the device.
         this._pollNvidiaSuspendedAsync();
         if (this._nvSuspendedCached) {
             this.percentage = 0;
             this.mem = 0;
-            return;
-        }
-        if (this._gpuInFlight) {
-            // A wedged nvidia-smi (driver hang) would otherwise freeze the
-            // GPU readout forever; kill it so the next tick starts fresh.
-            if (GLib.get_monotonic_time() - this._gpuStartedAt > 15 * 1000000) {
-                try {
-                    this._gpuProc?.force_exit();
-                } catch (_) {}
-            }
             return;
         }
         // Nothing answered recently: wait before probing again, rather than
@@ -3684,38 +3708,35 @@ const Gpu = class SystemMonitor_Gpu extends ElementBase {
             return;
         if (this._gpuBackend === 'glx' && now < (this._glxNextAt ?? 0))
             return; // keep the last vRAM reading
-        if (this._gpuBackend === 'glx')
-            this._glxNextAt = now + GPU_GLX_INTERVAL_US;
-        try {
-            this._gpuCancellable ??= new Gio.Cancellable();
-            let argv;
-            if (this._gpuBackend === 'nvidia') {
-                // Known backend: call nvidia-smi directly, no bash and no probing.
-                argv = ['nvidia-smi', '-i', '0',
-                    '--query-gpu=memory.total,memory.used,utilization.gpu',
-                    '--format=csv,noheader,nounits'];
-                this._gpuRunMode = 'nvidia';
-            } else {
-                let path = this.extension.dir ? this.extension.dir.get_child('subsystems').get_child('system-monitor').get_path() : (this.extension.path + '/subsystems/system-monitor');
-                argv = ['/usr/bin/env', 'bash', path + '/gpu_usage.sh'];
-                // With a backend known, the script runs only that one: no
-                // lsmod, no glxinfo, no nvidia-smi probe on each tick.
-                this._gpuRunMode = this._gpuBackend ?? 'probe';
-                if (this._gpuBackend)
-                    argv.push(this._gpuBackend);
-            }
 
-            // Stderr is silenced: a failing nvidia-smi writes on every tick
-            let proc = Gio.Subprocess.new(argv,
-                Gio.SubprocessFlags.STDOUT_PIPE | Gio.SubprocessFlags.STDERR_SILENCE);
-            this._gpuInFlight = true;
-            this._gpuProc = proc;
-            this._gpuStartedAt = GLib.get_monotonic_time();
-            // Asynchronously call the output handler when script output is ready
-            proc.communicate_utf8_async(null, this._gpuCancellable, this._handleOutput.bind(this));
+        if (_gpuReader && !_gpuReader.alive)
+            _gpuReader = null;
+        const reader = _gpuReader;
+        if (reader?.busySince) {
+            // An answer is still due: this element's last request, or the
+            // one of the element a lock destroyed. The script stops a wedged
+            // nvidia-smi after 15 s; past this the reader itself hangs: end
+            // it (an own request then fails over), a later tick starts anew.
+            if (now - reader.busySince > GPU_READER_STUCK_US) {
+                reader.close();
+                if (_gpuReader === reader)
+                    _gpuReader = null;
+            }
+            return;
+        }
+        // Known backend: only that one runs (nvidia-smi directly, no bash
+        // and no probing); unknown: the script probes every backend.
+        const mode = this._gpuBackend ?? 'probe';
+        try {
+            // The only spawn: once per session, or after the reader ended.
+            _gpuReader ??= new GpuReader(this._gpuScriptDir() + '/gpu_reader.sh');
+            const sent = _gpuReader.request(mode, (output, ok) => this._handleOutput(mode, output, ok));
+            if (sent && mode === 'glx')
+                this._glxNextAt = now + GPU_GLX_INTERVAL_US;
         } catch (err) {
-            this._gpuInFlight = false;
-            // a missing binary would fail on every tick: probe again later instead
+            _gpuReader?.close();
+            _gpuReader = null;
+            // a reader that cannot start would fail on every tick: probe again later instead
             this._gpuBackend = undefined;
             _cachedGpuBackend = undefined;
             this._gpuRetryAt = GLib.get_monotonic_time() + GPU_RETRY_US;
@@ -3768,32 +3789,14 @@ const Gpu = class SystemMonitor_Gpu extends ElementBase {
             }
         });
     }
-    _handleOutput(proc, result) {
-        this._gpuInFlight = false;
-        this._gpuProc = null;
-        const mode = this._gpuRunMode;
-        let output;
-        try {
-            [, output] = proc.communicate_utf8_finish(result);
-        } catch (e) {
-            if (e.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.CANCELLED)) {
-                proc.force_exit();
-                return;
-            }
-            if (!this._gpuDestroyed) {
-                console.error('gpu_usage.sh invocation failed: ' + e.message);
-                this._gpuBackend = undefined;
-                _cachedGpuBackend = undefined;
-                this._gpuRetryAt = GLib.get_monotonic_time() + GPU_RETRY_US;
-            }
-            return;
-        }
+    // output: the command's stdout, or null when the reader ended before
+    // answering (killed, or ended by close()); succeeded: exit status 0.
+    _handleOutput(mode, output, succeeded) {
         if (this._gpuDestroyed)
             return;
+        if (output === null)
+            console.warn('[system-monitor] GPU reader ended before answering');
         output = output ?? '';
-        // The exit status is the real success signal; the communicate call only
-        // reports that the pipes were read.
-        const succeeded = proc.get_successful();
 
         if (mode === 'nvidia') {
             // Direct nvidia-smi prints "total, used, utilization". On failure

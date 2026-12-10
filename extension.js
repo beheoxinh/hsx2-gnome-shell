@@ -25,8 +25,8 @@ import {runMigrations} from './migrations.js';
 import {
     LockChromeFade, WARMUP_OPACITY, afterNextFrame, beginSuiteBuild,
     endSuiteBuild, installShieldFx, isLockAnimating, isLoginBuilding,
-    isUnlocking, setLoginBuilding, setSuiteActive, uninstallShieldFx,
-    whenSettled,
+    isUnlocking, setLoginBuilding, setRebuildPending, setSuiteActive,
+    uninstallShieldFx, whenSettled,
 } from './lib/shieldFx.js';
 import {prefetch_sensors} from './modules/alienware-topbar@hsx2coder/subsystems/system-monitor/common.js';
 import {Turns} from './lib/turns.js';
@@ -175,6 +175,8 @@ export default class AlienwareSuiteExtension extends Extension {
         this._buildToken = null;    // identifies the build in flight
         this._keyBaseline = null;   // Main.wm keybinding modes before the build
         this._startupCompleteId = 0;
+        this._overviewHiddenId = 0;
+        this._overviewHiddenTimeoutId = 0;
         this._heldStartupOverview = false;
         this._origStartInOverview = undefined;
         this._loginPanelHidden = false;
@@ -196,6 +198,12 @@ export default class AlienwareSuiteExtension extends Extension {
         // lock/unlock fades; they stay installed across a locked disable()
         installShieldFx();
         setSuiteActive(true);
+        // The lock's disable() announced this rebuild to the unlock fade. With
+        // no fade running (it already ended, or this unlock had none) nothing
+        // waits for it; a fade that is still waiting hears of it from
+        // _beginBuild() below.
+        if (!isUnlocking())
+            setRebuildPending(false);
 
         // Unlocked again before the lock's deferred teardown ran: the modules
         // and stylesheets are all still loaded, only their chrome is hidden.
@@ -255,9 +263,13 @@ export default class AlienwareSuiteExtension extends Extension {
                     Main.layoutManager.startInOverview = false;
                     this._heldStartupOverview = true;
                 } else {
-                    // runStartupAnimation() is already in flight (awaiting
-                    // ensureAllocation); hiding overviewGroup now would hang
-                    // _doStartupAnimation(). Hide cleanly on startup-complete.
+                    // The usual case: GNOME read hasOverview in
+                    // _prepareStartupAnimation() long before the shell got
+                    // to this extension (it loads after user-theme, ddterm
+                    // and wmclass-helper), so runStartupAnimation() is in
+                    // flight. Hiding overviewGroup now would freeze its
+                    // pending transitions and hang _doStartupAnimation().
+                    // Hide cleanly on startup-complete.
                     hideOverviewOnComplete = true;
                 }
             }
@@ -285,17 +297,18 @@ export default class AlienwareSuiteExtension extends Extension {
                     }
                     this._heldStartupOverview = false;
                 }
-                if (hideOverviewOnComplete && Main.overview?.visible)
+                if (hideOverviewOnComplete && Main.overview?.visibleTarget) {
                     Main.overview.hide();
-                if (!this._suiteSettings)
-                    return;
-                if (!this._isSessionSettled()) {
-                    this._pendingLoginBuild = true;
-                    this._waitForSettledSession();
-                    return;
+                    // The stylesheet loads and first module enables right
+                    // after startup-complete are the heaviest frames of the
+                    // login; run under the close animation they made it
+                    // stutter. Build once the Overview is off screen.
+                    if (Main.overview.visible && this._suiteSettings) {
+                        this._startLoginBuildAfterOverview();
+                        return;
+                    }
                 }
-                this._beginBuild();
-                this._enableModules({isLogin: true});
+                this._startLoginBuild();
             });
             return;
         }
@@ -318,6 +331,47 @@ export default class AlienwareSuiteExtension extends Extension {
         }
 
         this._enableModules();
+    }
+
+    _startLoginBuild() {
+        this._pendingLoginBuild = false;
+        if (!this._suiteSettings)
+            return;
+        if (!this._isSessionSettled()) {
+            this._pendingLoginBuild = true;
+            this._waitForSettledSession();
+            return;
+        }
+        this._beginBuild();
+        this._enableModules({isLogin: true});
+    }
+
+    _startLoginBuildAfterOverview() {
+        this._stopWaitingForOverview();
+        this._pendingLoginBuild = true;
+        const go = () => {
+            this._stopWaitingForOverview();
+            this._startLoginBuild();
+        };
+        this._overviewHiddenId = Main.overview.connect('hidden', go);
+        // 'hidden' is the normal path; this only covers a close that never
+        // completes (the Overview reopened mid-animation, say).
+        this._overviewHiddenTimeoutId = GLib.timeout_add(GLib.PRIORITY_DEFAULT, 1000, () => {
+            this._overviewHiddenTimeoutId = 0;
+            go();
+            return GLib.SOURCE_REMOVE;
+        });
+    }
+
+    _stopWaitingForOverview() {
+        if (this._overviewHiddenId) {
+            Main.overview.disconnect(this._overviewHiddenId);
+            this._overviewHiddenId = 0;
+        }
+        if (this._overviewHiddenTimeoutId) {
+            GLib.source_remove(this._overviewHiddenTimeoutId);
+            this._overviewHiddenTimeoutId = 0;
+        }
     }
 
     _shouldSkipStartupOverview() {
@@ -749,6 +803,7 @@ export default class AlienwareSuiteExtension extends Extension {
             Main.layoutManager.disconnect(this._startupCompleteId);
             this._startupCompleteId = 0;
         }
+        this._stopWaitingForOverview();
         this._pendingLoginBuild = false;
         this._toggleDirty = false;
         this._loginPrefetchCancel?.cancel();
@@ -821,7 +876,11 @@ export default class AlienwareSuiteExtension extends Extension {
         this._suiteSettings = null;
 
         setSuiteActive(false);
-        if (!this._isLockedState())
+        // 'user' is the suite's only session mode: a locked disable() is
+        // undone by the shell on unlock, and the unlock fade waits for that
+        if (this._isLockedState())
+            setRebuildPending(true);
+        else
             uninstallShieldFx();
     }
 

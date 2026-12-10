@@ -9,15 +9,13 @@ import * as PopupMenu from 'resource:///org/gnome/shell/ui/popupMenu.js'
 import * as Main from 'resource:///org/gnome/shell/ui/main.js'
 
 import { SETTINGS } from './extension.js'
+import { isRelevantSignal, parseManagedObjects } from './bluezObjects.js'
 import { isSuiteBuilding } from '../../lib/shieldFx.js'
 
 const TAG = '[BT]'
 const BLUEZ_SERVICE = 'org.bluez'
 const BLUEZ_ROOT = '/'
 const DBUS_OM_IFACE = 'org.freedesktop.DBus.ObjectManager'
-const DEVICE_IFACE = 'org.bluez.Device1'
-const BATTERY_IFACE = 'org.bluez.Battery1'
-const ADAPTER_IFACE = 'org.bluez.Adapter1'
 const CALL_TIMEOUT = 5000
 // Updates are driven by bluez signals; the poll is only a safety net for a
 // missed signal (bluez restart, adapter reset).
@@ -26,56 +24,11 @@ const SIGNAL_DEBOUNCE_MS = 400
 const PANEL_WIDTH = 200
 const BATT_H = 16
 
-function _deviceIconName(dev) {
-  const icon = gv(dev.Icon) || ''
-  const cls = gv(dev.Class) || 0
-  const major = (cls >> 8) & 0x1f
-  if (icon.includes('headset') || icon.includes('headphone')) return 'audio-headphones-symbolic'
-  if (icon.includes('audio') || icon.includes('speaker') || major === 4) return 'audio-speakers-symbolic'
-  if (icon.includes('keyboard')) return 'input-keyboard-symbolic'
-  if (icon.includes('mouse')) return 'input-mouse-symbolic'
-  if (icon.includes('phone') || major === 2) return 'phone-symbolic'
-  if (major === 5) {
-    const minor = (cls >> 2) & 0x3f
-    return minor === 1 || minor === 2 ? 'input-gaming-symbolic' : 'input-keyboard-symbolic'
-  }
-  return 'bluetooth-symbolic'
-}
-
 function _batteryColor(pct) {
   if (pct >= 70) return '#4caf50'
   if (pct >= 40) return '#ff9800'
   if (pct >= 20) return '#ff5722'
   return '#f44336'
-}
-
-const DEVICE_KEYS = ['Connected', 'Name', 'Alias', 'Icon', 'Class']
-
-// Discovery floods PropertiesChanged (RSSI, ManufacturerData...); only the
-// properties the indicator shows are worth a GetManagedObjects round trip.
-function _isRelevantSignal(signal, params) {
-  try {
-    if (signal === 'InterfacesAdded' || signal === 'InterfacesRemoved')
-      return true
-    if (signal !== 'PropertiesChanged') return false
-    const iface = params.get_child_value(0).unpack()
-    if (iface === BATTERY_IFACE) return true
-    if (iface !== DEVICE_IFACE && iface !== ADAPTER_IFACE) return false
-    const changed = params.get_child_value(1).deep_unpack()
-    const invalidated = params.get_child_value(2).deep_unpack()
-    if (iface === ADAPTER_IFACE)
-      return 'Powered' in changed || invalidated.includes('Powered')
-    return DEVICE_KEYS.some(k => k in changed || invalidated.includes(k))
-  } catch (_e) {
-    return true
-  }
-}
-
-function gv(v) {
-  if (v === null || v === undefined) return v
-  if (typeof v.value !== 'undefined') return v.value
-  if (typeof v.deep_unpack === 'function') return v.deep_unpack()
-  return v
 }
 
 export const BluetoothStatus = GObject.registerClass(
@@ -313,7 +266,7 @@ export const BluetoothStatus = GObject.registerClass(
                 BLUEZ_SERVICE, null, null, null, null,
                 Gio.DBusSignalFlags.NONE,
                 (_c, _s, _p, _i, signal, params) => {
-                  if (_isRelevantSignal(signal, params)) this._schedulePoll()
+                  if (isRelevantSignal(signal, params)) this._schedulePoll()
                 },
               )
             } catch (e) {
@@ -450,45 +403,12 @@ export const BluetoothStatus = GObject.registerClass(
       }
     }
 
+    // Reads only the keys shown, straight from the GVariant (bluezObjects.js).
     _applyObjects(result) {
-      let objects
-      try {
-        let unpacked = result.deep_unpack()
-        objects =
-          unpacked && unpacked[0] && typeof unpacked[0] === 'object'
-            ? unpacked[0]
-            : unpacked
-      } catch (e) {
-        logError(e, `${TAG} deep_unpack failed`)
-        return
-      }
-      if (!objects || typeof objects !== 'object') return
-
-      let devices = []
-      let powered = false
-      for (let [objPath, interfaces] of Object.entries(objects)) {
-        try {
-          const adapter = interfaces[ADAPTER_IFACE]
-          if (adapter && gv(adapter.Powered) === true) powered = true
-          let dev = interfaces[DEVICE_IFACE]
-          if (!dev) continue
-          if (gv(dev.Connected) !== true) continue
-          let iconName = _deviceIconName(dev)
-          let batteryIface = interfaces[BATTERY_IFACE]
-          let batteryPct = batteryIface ? gv(batteryIface.Percentage) : null
-          devices.push({
-            name: gv(dev.Name) || gv(dev.Alias) || 'Unknown',
-            battery: batteryPct,
-            iconName,
-            objPath,
-          })
-        } catch (e) {
-          logError(e, `${TAG} parse ${objPath}`)
-        }
-      }
-
-      this._btPowered = powered
-      this._devices = powered ? devices : []
+      const parsed = parseManagedObjects(result)
+      if (!parsed) return
+      this._btPowered = parsed.powered
+      this._devices = parsed.powered ? parsed.devices : []
       this._updateUI()
     }
 

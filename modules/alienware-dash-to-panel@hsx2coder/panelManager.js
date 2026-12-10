@@ -1249,6 +1249,7 @@ export const IconAnimator = class {
   }
 
   addAnimation(target, name) {
+    if (!this._animations) return
     // before adding a new animation, remove previous one to only have one running
     let animationNames = Object.keys(this._animations)
 
@@ -1279,7 +1280,10 @@ export const IconAnimator = class {
   }
 
   removeAnimation(target, name) {
-    const pairs = this._animations[name]
+    // Taskbar.destroy() tears the animator down before its icons are
+    // destroyed, and every TaskbarAppIcon._onDestroy() lands here after.
+    const pairs = this._animations?.[name]
+    if (!pairs) return
     for (let i = 0, iMax = pairs.length; i < iMax; i++) {
       const pair = pairs[i]
       if (pair.target === target) {
