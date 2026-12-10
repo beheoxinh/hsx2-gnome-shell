@@ -543,13 +543,22 @@ export const DBusClient = GObject.registerClass({
         } catch (e) {
             Util.Logger.debug('Error when calling \'AboutToShow()\' in ' +
                 `${this.gName}, ${this.gObjectPath}, ${this.gInterfaceName}`);
+            const remoteErr = e instanceof GLib.Error && Gio.DBusError.is_remote_error(e)
+                ? Gio.DBusError.get_remote_error(e) : '';
             if (e?.matches?.(Gio.DBusError, Gio.DBusError.UNKNOWN_METHOD) ||
-                e?.matches?.(Gio.DBusError, Gio.DBusError.FAILED)) {
+                e?.matches?.(Gio.DBusError, Gio.DBusError.FAILED) ||
+                /\.(UnknownMethod|Failed)$/i.test(remoteErr) ||
+                /\bUnknownMethod\b/i.test(e?.message ?? '')) {
                 this._hasAboutToShow = false;
                 return;
             }
-            if (!e?.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.CANCELLED))
-                logError(e);
+            if (e?.matches?.(Gio.DBusError, Gio.DBusError.NAME_HAS_NO_OWNER) ||
+                e?.matches?.(Gio.DBusError, Gio.DBusError.SERVICE_UNKNOWN) ||
+                e?.matches?.(Gio.DBusError, Gio.DBusError.UNKNOWN_OBJECT) ||
+                e?.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.TIMED_OUT) ||
+                e?.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.CANCELLED))
+                return;
+            logError(e);
         }
     }
 
