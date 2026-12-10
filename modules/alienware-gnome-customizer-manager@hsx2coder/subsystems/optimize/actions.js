@@ -137,6 +137,61 @@ KINDS.unit = {
     // no resetWithout: the state before an unrecorded change is unknown
 };
 
+function cursorOf(backends) {
+    if (!backends.cursor)
+        throw new Error('The pointer theme cannot be changed from here');
+    return backends.cursor;
+}
+
+/** target: the pointer theme in use is a still copy made by cursor.js */
+KINDS.cursor = {
+    async probe(action, backends) {
+        const cursor = cursorOf(backends);
+        const {theme} = await cursor.current();
+        const info = await cursor.info(theme);
+        if (info.stillOf)
+            return {available: true, reason: null, atTarget: true};
+        if (!info.found)
+            return {available: false, reason: `The pointer theme ${theme} was not found`, atTarget: false};
+        if (!info.animated)
+            return {available: false, reason: `The pointer theme ${theme} has no animated pointers`, atTarget: false};
+        return {available: true, reason: null, atTarget: false};
+    },
+    async capture(action, backends) {
+        const {theme, userSet} = await cursorOf(backends).current();
+        return {theme, userSet};
+    },
+    async write(action, backends) {
+        const cursor = cursorOf(backends);
+        const {theme} = await cursor.current();
+        const built = await cursor.build(theme);
+        if (!built.animated)
+            throw new Error(`The pointer theme ${theme} has no animated pointers`);
+        await cursor.set(built.name);
+    },
+    /** switch back first, then delete the still copy that is no longer in use */
+    async revert(action, prior, backends) {
+        const cursor = cursorOf(backends);
+        const {theme} = await cursor.current();
+        if (prior.userSet)
+            await cursor.set(prior.theme);
+        else
+            await cursor.reset();
+        if ((await cursor.info(theme)).stillOf)
+            await cursor.remove(theme);
+    },
+    /** the still copy names its base theme, so it can be undone without an entry */
+    async resetWithout(action, backends) {
+        const cursor = cursorOf(backends);
+        const {theme} = await cursor.current();
+        const {stillOf} = await cursor.info(theme);
+        if (!stillOf)
+            return;
+        await cursor.set(stillOf);
+        await cursor.remove(theme);
+    },
+};
+
 function kindOf(action) {
     const kind = KINDS[action?.kind];
     if (!kind)
