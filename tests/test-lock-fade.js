@@ -25,6 +25,14 @@ function body(src, head) {
     return src.slice(start, src.indexOf('\n}\n', start) + 2);
 }
 
+// a class method's source (four-space indent), up to its closing brace
+function method(src, head) {
+    const start = src.indexOf(head);
+    if (start === -1)
+        throw new Error(`${head} not found`);
+    return src.slice(start, src.indexOf('\n    }\n', start) + 6);
+}
+
 export function run({assert, assertEqual}) {
     const src = readText('lib/shieldFx.js');
     const fade = body(src, 'function fadeInLockScreen(shield, params) {');
@@ -122,7 +130,7 @@ export function run({assert, assertEqual}) {
             assert(enable.indexOf('setRebuildPending(false)') < enable.indexOf('this._beginBuild()'),
                 'the flag is cleared before an unlock build reports itself through _beginBuild()');
             const disable = ext.slice(ext.indexOf('    disable() {'), ext.indexOf('    _teardown() {'));
-            assert(/if \(this\._isLockedState\(\)\)\s*setRebuildPending\(true\);/.test(disable),
+            assert(/if \(this\._isLockedState\(\)\)\s*setRebuildPending\(true, this\.uuid\);/.test(disable),
                 'a locked disable() must announce the rebuild');
             const begin = body(src, 'export function beginSuiteBuild() {');
             assert(begin.includes('STATE.rebuildPending = false') && begin.includes('STATE.unlock?.buildStarted()'),
@@ -144,6 +152,93 @@ export function run({assert, assertEqual}) {
                 'each callback must run once and a throwing one must not stop the rest');
             assert(src.includes('export function onLockFadeStart(cb) {') && src.includes('return () => STATE.onFadeStart.delete(cb);'),
                 'onLockFadeStart must return a cancel function');
+        }],
+
+        ['leaving the lock revives the modules whose teardown is still pending, it does not tear them down', () => {
+            // Face unlock 2.8 s after locking, the user still in front of the
+            // screen (real hardware 2026-12-10, testbed R1-repro): popMode()
+            // -> LayoutManager._updateVisibility() re-showed the hidden
+            // panels, the visibility watcher scheduled the teardown, and its
+            // idle ran while the extension loop awaited ddterm, ahead of
+            // enable(). Every module was torn down and rebuilt under the
+            // unlock dialog (desktop back +2.13 s) instead of revive().
+            // sessionMode._sync() sets isLocked before it emits 'updated'.
+            const cls = src.slice(src.indexOf('export class LockChromeFade {'));
+            const hide = method(cls, '    _hide() {');
+            assert(/actor\.visible && Main\.sessionMode\.isLocked\)/.test(hide),
+                'the visibility watcher must only tear down while the session mode is still locked');
+            const sched = method(cls, '    _scheduleTeardown() {');
+            assert(/if \(!Main\.sessionMode\.isLocked && shellEnablesAgain\(this\._uuid\)\)\s*return GLib\.SOURCE_REMOVE;/.test(sched),
+                'a teardown idle that runs after the session left the lock must leave the modules to enable()');
+            const start = method(cls, '    start() {');
+            assert(start.includes('if (Main.sessionMode.isLocked) {') && start.includes('this._unlockedAt') &&
+                start.includes('< ENABLE_WAIT'),
+                'the fallback must still tear down a suite the shell did not enable again within ENABLE_WAIT of the unlock');
+            const revive = method(cls, '    revive() {');
+            assert(revive.includes('this._stopTriggers()'), 'revive() must stop the fallback');
+        }],
+
+        ['a suite switched off while locked is torn down at the unlock, behind the dialog', () => {
+            // testbed R3-off: suite removed from enabled-extensions while
+            // locked. Left to the fallback, its panels stayed on the desktop
+            // 1.9 s after the unlock and vanished after the dialog had faded.
+            const cls = src.slice(src.indexOf('export class LockChromeFade {'));
+            assert(method(cls, '    constructor(teardown, baseline, uuid) {').includes('this._uuid = uuid ?? null;'),
+                'LockChromeFade must know which extension the shell is to enable again');
+            const start = method(cls, '    start() {');
+            const onMode = start.slice(start.indexOf("this._modeId = Main.sessionMode.connect('updated'"));
+            assert(/if \(!shellEnablesAgain\(this\._uuid\)\)\s*this\._scheduleTeardown\(\);/.test(onMode),
+                'leaving the lock must tear down at once when the shell will not enable the suite again');
+            assert(/if \(Main\.sessionMode\.isLocked\) \{\s*this\._unlockedAt = 0;\s*return;\s*\}\s*this\._unlockedAt \|\|= GLib\.get_monotonic_time\(\);/.test(onMode),
+                'the unlock clock of the fallback starts at the unlock and starts over on a new lock');
+            const stop = method(cls, '    _stopTriggers() {');
+            assert(/if \(this\._modeId\) \{\s*Main\.sessionMode\.disconnect\(this\._modeId\);\s*this\._modeId = 0;/.test(stop),
+                'the session-mode handler goes with the other triggers');
+
+            const ext = readText('extension.js');
+            const disable = ext.slice(ext.indexOf('    disable() {'));
+            assert(disable.includes('}, this._keyBaseline, this.uuid);'), 'disable() must pass its uuid to LockChromeFade');
+            assert(disable.includes('setRebuildPending(true, this.uuid);'), 'the unlock fade must know the uuid as well');
+        }],
+
+        ['the suite is expected back on the shell\'s own rule, and unknown means expected', () => {
+            // ExtensionManager._getEnabledExtensions(): mode extensions, plus
+            // enabled-extensions unless disable-user-extensions, minus
+            // disabled-extensions (which wins).
+            const fn = body(src, 'export function shellEnablesAgain(uuid) {');
+            assert(fn.includes("get_strv('disabled-extensions').includes(uuid)") &&
+                fn.includes('Main.sessionMode.enabledExtensions') &&
+                fn.includes("get_boolean('disable-user-extensions')") &&
+                fn.includes("get_strv('enabled-extensions').includes(uuid)"),
+                'shellEnablesAgain() must follow the shell\'s enabled-extensions rule');
+            assert(fn.indexOf('disabled-extensions') < fn.indexOf('enabledExtensions'),
+                'disabled-extensions takes precedence, as in the shell');
+            assert(/if \(!uuid\)\s*return true;/.test(fn) && /catch \(e\) \{\s*return true;/.test(fn),
+                'without an answer the suite counts as coming back: the timers decide');
+
+            const pending = body(src, 'export function setRebuildPending(pending, uuid) {');
+            assert(pending.includes('STATE.suiteUuid = pending ? uuid ?? null : null;'),
+                'setRebuildPending() must keep the uuid for the unlock fade');
+            const cls = src.slice(src.indexOf('class UnlockFade {'));
+            const ufStart = method(cls, '    start() {');
+            assert(/if \(!shellEnablesAgain\(STATE\.suiteUuid\)\) \{\s*STATE\.rebuildPending = false;\s*this\.suiteReady\(\);\s*return;/.test(ufStart),
+                'the unlock fade must not hold the dialog ENABLE_WAIT for a suite that is not coming back');
+            assert(ufStart.indexOf('shellEnablesAgain') < ufStart.indexOf('this._enableWaitId = GLib.timeout_add'),
+                'the check goes before the enable wait is armed');
+        }],
+
+        ['the shield goes back next to a sibling that is still alive', () => {
+            // UnlockFade.finish() -> restoreShield() read get_parent() of the
+            // old dash-to-panel box a teardown had destroyed meanwhile:
+            // "St.BoxLayout ... has been already disposed" (shieldFx.js:372).
+            const raise = body(src, 'function raiseShield() {');
+            assert(/raise\.nextDestroyId = next\.connect\('destroy', \(\) => \{\s*raise\.next = null;\s*raise\.nextDestroyId = 0;/.test(raise),
+                'raiseShield() must forget its reference sibling when that actor is destroyed');
+            const restore = body(src, 'function restoreShield() {');
+            assert(/if \(raise\.nextDestroyId\)\s*raise\.next\.disconnect\(raise\.nextDestroyId\);/.test(restore),
+                'restoreShield() must drop the destroy handler of a sibling that is still alive');
+            assert(restore.indexOf('raise.nextDestroyId') < restore.indexOf('.find('),
+                'the handler goes before the sibling is used');
         }],
     ];
 }

@@ -27,6 +27,7 @@ color-shading-type
 
 # ── org.gnome.shell (not re-declared here) ────────────────────────────────
 current-workspace-only
+disable-user-extensions
 disabled-extensions
 enable-animations
 enable-hot-corners

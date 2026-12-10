@@ -867,7 +867,7 @@ export default class AlienwareSuiteExtension extends Extension {
                 if (this._lockFade === fade)
                     this._lockFade = null;
                 teardown();
-            }, this._keyBaseline);
+            }, this._keyBaseline, this.uuid);
             this._lockFade = fade;
             fade.start();
         } else {
@@ -879,7 +879,7 @@ export default class AlienwareSuiteExtension extends Extension {
         // 'user' is the suite's only session mode: a locked disable() is
         // undone by the shell on unlock, and the unlock fade waits for that
         if (this._isLockedState())
-            setRebuildPending(true);
+            setRebuildPending(true, this.uuid);
         else
             uninstallShieldFx();
     }
