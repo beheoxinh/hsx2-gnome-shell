@@ -108,12 +108,32 @@ Spike còn cho thấy 3 điều:
   lúc bấm Shift trong khi đang giữ Ctrl.
 - Mask của keybinding phải khớp chính xác. Vì vậy Ctrl+Alt+Shift không khớp.
 
-**Chưa kiểm chứng được trên testbed** (testbed giả IBus bằng stub):
+**Gate IBus thật (đạt, 2026-12-10).** Cấu hình testbed:
 
-- đường đi qua IBus thật, khi app gõ qua text-input: phím vào IBus rồi được
-  forward lại, và keybinding khớp trên sự kiện được forward. Đây là INFERENCE từ
-  `meta_wayland_text_input_update` và `clutter_input_method_forward_key`;
-- app nhận đúng Ctrl+Shift+C. Mục 7 có phép thử bằng client Wayland trên testbed.
+- `ibus-daemon` thật, với 2 nguồn `ibus:xkb:us::eng` và `ibus:xkb:de::deu`.
+  Đây là engine có sẵn của IBus; Ktelex không chạy;
+- một client GTK4 Wayland có ô nhập đang focus, nên text-input bật và mọi phím
+  đi qua IBus;
+- run `run-KB-ibus`, file chunk `gate.js` (file tạm).
+
+Kết quả (FACT):
+
+- Mọi sự kiện kích hoạt bộ dò mang cờ `FLAG_INPUT_METHOD`, tức là phím đã đi
+  qua IBus rồi được forward lại. Mỗi phím có đúng một lượt gọi IBus.
+- Tình huống A–K cho kết quả giống spike. Handler của keybinding không chạy
+  lần nào.
+- Client nhận đủ phím:
+  - Ctrl+Shift+C: client nhận `P C state=5` (Ctrl+Shift), bộ gõ không chuyển;
+  - gõ `a`: ô nhập có chữ "a";
+  - không phím Ctrl hay Shift nào bị mất.
+- Bấm Ctrl+Shift nhanh, 15 ms giữa các phím: vẫn chuyển.
+- Caps Lock chuyển bộ gõ. Shift+Caps Lock bật/tắt Caps Lock.
+- Kiểm tra bảo vệ: số thiết bị `/dev/input` không đổi (35), Ktelex thật vẫn là
+  1 tiến trình, mtime dconf thật không đổi, phiên thật không bị khóa.
+
+**Còn lại cho máy thật:** hành vi riêng của engine Ktelex, ví dụ engine giữ lại
+phím thứ ba (mục 5.5, giới hạn đã biết). Mục 7 kiểm tra điều này sau khi
+đăng nhập lại.
 
 ### 4.2 Ba tùy chọn còn lại
 
