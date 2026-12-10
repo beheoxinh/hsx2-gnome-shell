@@ -100,6 +100,11 @@ hơn 2 bộ gõ.
   `Shell.AppSystem.lookup_app`, rồi gọi `app.activate()`. Nếu app đang chạy,
   GNOME chỉ focus cửa sổ của nó. Việc tìm app diễn ra lúc bấm phím, nên app
   cài sau vẫn được dùng.
+- Khi phím đang bind, `TaskManagerApps` (`taskManagerApps.js`) nghe signal
+  `installed-changed` của `Shell.AppSystem`. Nó chỉ yêu cầu một pass khi app
+  task manager đầu tiên xuất hiện hoặc app cuối cùng bị gỡ. Nhờ vậy status
+  theo việc cài hoặc gỡ app mà không cần đổi setting nào (bản sửa sau final
+  review, c960bb9). Khi tắt tùy chọn, signal được ngắt.
 
 ### 4.6 Giao diện
 
@@ -187,6 +192,27 @@ engine xkb có sẵn của IBus (us, de), không chạy Ktelex.
     sau unlock. Sau khi sửa, stub chỉ tồn tại quanh mỗi lần bấm.
   - Lần chạy đầu so case 8 theo từng dòng dump. Sau khi sửa, case 8 so theo
     giá trị hiệu lực. Mọi dòng "reset về default cùng giá trị" vẫn được in ra.
+
+### Kết quả testbed bản sửa final review (2026-12-11, code c960bb9)
+
+Lần chạy `QK-fix`: 1 chu kỳ lock/unlock, IBus stub. "Gỡ" System Monitor nghĩa
+là ghi một file `.desktop` có `Hidden=true` vào data dir riêng của testbed.
+Không có thao tác nào đổi setting GCM giữa các bước F2, F3 và F6.
+
+| Case | Kết quả |
+|---|---|
+| F1 bật khi không có app: problem "Install Mission Center or System Monitor" | PASS |
+| F2 cài lại System Monitor: status thành active sau ~4,8 s, 1 lần ghi status | PASS |
+| F3 gỡ app cuối cùng: status báo problem sau ~5,0 s | PASS |
+| F4 cài một app không liên quan: không ghi status | PASS |
+| F5 tùy chọn tắt: gỡ app không ghi status | PASS |
+| F6 sau 1 chu kỳ lock/unlock: gỡ thì báo problem, cài thì active | PASS |
+| Log shell | WARN 0, JSERR 0 |
+| Live session trước/sau | dconf mtime không đổi, `dconf dump /` không có diff, LockedHint=no, `/dev/input` 35, số Ktelex không đổi |
+
+[Inference] Độ trễ ~5 s đến từ lúc GNOME nhận ra thay đổi app (`lookup_app`
+cũng chỉ đổi kết quả sau khoảng thời gian đó, PRE.1 đo 5,3 s). Không phải
+do pass của suite.
 
 ## 6. Builder tự quyết (các lựa chọn của Claude, người dùng xem lại)
 
