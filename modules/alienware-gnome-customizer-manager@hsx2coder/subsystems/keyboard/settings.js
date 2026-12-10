@@ -6,8 +6,12 @@
 import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
 
-import {isAcceleratorList} from './rules.js';
+import {CLIPBOARD_TOGGLE, isAcceleratorList} from './rules.js';
 import {ALT_TAB, MUTTER, XKB} from './planner.js';
+
+/** The suite's Top Bar switch: its schema sits in the suite's own schemas/ (dir is relative to modulesDir). */
+export const SUITE = Object.freeze({schema: 'org.gnome.shell.extensions.alienware-suite', dir: '..', path: null, key: 'enable-topbar'});
+const CLIPBOARD_KEYS = Object.freeze({...CLIPBOARD_TOGGLE, key: 'enable-keybindings'});
 
 export const SYSTEM_BINDING_SCHEMAS = Object.freeze([
     'org.gnome.desktop.wm.keybindings',
@@ -178,6 +182,8 @@ const WATCHED = Object.freeze([
     [MEDIA_KEYS, CUSTOM_LIST],
     [IBUS_HOTKEY, 'triggers'],
     [ALT_TAB.schema, ALT_TAB.key],
+    [SUITE.schema, SUITE.key],
+    [CLIPBOARD_KEYS.schema, CLIPBOARD_KEYS.key],
 ]);
 
 /**
@@ -220,6 +226,10 @@ export function readWorld(backends, refs, {fixOverlayKey}) {
             bindings.push({ref, value});
     }
     const mode = read(backends, ALT_TAB);
+    const flag = place => {
+        const v = read(backends, place);
+        return typeof v === 'boolean' ? v : null;
+    };
     return {
         xkbOptions: Array.isArray(xkb) ? xkb : [],
         sources: Array.isArray(sources) ? sources.length : 0,
@@ -227,5 +237,6 @@ export function readWorld(backends, refs, {fixOverlayKey}) {
         bindings,
         overlayKey: fixOverlayKey ? read(backends, MUTTER) ?? null : null,
         superKeyMode: typeof mode === 'number' ? mode : null,
+        clipboard: {topbar: flag(SUITE), keybindings: flag(CLIPBOARD_KEYS)},
     };
 }

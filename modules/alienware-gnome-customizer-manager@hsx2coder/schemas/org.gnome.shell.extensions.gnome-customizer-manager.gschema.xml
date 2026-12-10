@@ -382,6 +382,30 @@
         <default>false</default>
         <summary>Super opens the app grid instead of the overview</summary>
     </key>
+    <key type="b" name="keyboard-clipboard-history">
+        <default>false</default>
+        <summary>A key opens the clipboard history of the top bar</summary>
+    </key>
+    <key type="as" name="keyboard-clipboard-history-key">
+        <default>['&lt;Super&gt;v']</default>
+        <summary>The key that opens the clipboard history</summary>
+    </key>
+    <key type="b" name="keyboard-task-manager">
+        <default>false</default>
+        <summary>A key opens Mission Center, or System Monitor without it</summary>
+    </key>
+    <key type="as" name="keyboard-task-manager-key">
+        <default>['&lt;Control&gt;&lt;Shift&gt;Escape']</default>
+        <summary>The key that opens the task manager</summary>
+    </key>
+    <key type="b" name="keyboard-always-on-top">
+        <default>false</default>
+        <summary>A key turns always on top on and off for the focused window</summary>
+    </key>
+    <key type="as" name="keyboard-always-on-top-key">
+        <default>['&lt;Shift&gt;&lt;Super&gt;t']</default>
+        <summary>The key that turns always on top on and off</summary>
+    </key>
     <key type="s" name="keyboard-snapshot">
         <default>''</default>
         <summary>Keyboard Shortcut: values before each change</summary>

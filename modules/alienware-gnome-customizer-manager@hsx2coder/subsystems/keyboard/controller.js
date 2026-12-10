@@ -3,11 +3,33 @@
 // parts, and writes keyboard-status when its text changes. Pure: settings,
 // the ledger and the runtime parts are injected.
 
-import {KEYS, OPTIONS} from './rules.js';
+import {KEYS, KEY_OPTIONS, OPTIONS, keyProblem, optsFrom, sameKeyAs} from './rules.js';
 import {ownerOf, planConflicts, problemsOf, statusEntry} from './planner.js';
 
 const IDS = OPTIONS.map(o => o.id);
 const text = e => `${e?.message ?? e}`;
+const titleOf = id => OPTIONS.find(o => o.id === id).title;
+
+/**
+ * Key options that are on with the same key as an earlier one: the later
+ * one waits (treated as off) so the two never take the key from each other.
+ *
+ * @returns {Map<string, string>} option id → the problem text
+ */
+function sameKeyBlocked(on, keys) {
+    const blocked = new Map();
+    const holders = [];
+    for (const {id} of KEY_OPTIONS) {
+        if (!on[id] || keyProblem(keys[id]))
+            continue;
+        const first = sameKeyAs(id, keys, holders);
+        if (first)
+            blocked.set(id, `Same key as "${titleOf(first)}"`);
+        else
+            holders.push(id);
+    }
+    return blocked;
+}
 
 export class KeyboardController {
     /**
@@ -17,7 +39,8 @@ export class KeyboardController {
      * @param {import('./ledger.js').KeyboardLedger} p.ledger
      * @param {() => object[]} p.readRefs
      * @param {(refs: object[], o: {fixOverlayKey: boolean}) => object} p.readWorld
-     * @param {{ctrlShift: {sync(on: boolean): string|null}, screenshot: {sync(on: boolean): string|null}}} p.runtime
+     * @param {{ctrlShift: {sync(on: boolean): string|null}, screenshot: {sync(on: boolean): string|null},
+     *   taskManager: {sync(on: boolean): string|null}}} p.runtime
      */
     constructor({gcm, ledger, readRefs, readWorld, runtime}) {
         this._gcm = gcm;
@@ -81,9 +104,10 @@ export class KeyboardController {
     async _pass(fixOverlayKey) {
         const g = this._gcm;
         const on = Object.fromEntries(OPTIONS.map(o => [o.id, g.getBoolean(o.key)]));
-        const opts = {arm: g.getStrv(KEYS.arm), screenshotKey: g.getStrv(KEYS.screenshotKey)[0] ?? null};
-        const active = IDS.filter(id => on[id]);
-        const r = Object.fromEntries(IDS.map(id => [id, {problem: null, warning: null, runtimeProblem: null, failures: []}]));
+        const opts = optsFrom(k => g.getStrv(k));
+        const blocked = sameKeyBlocked(on, opts.keys);
+        const active = IDS.filter(id => on[id] && !blocked.has(id));
+        const r = Object.fromEntries(IDS.map(id => [id, {problem: blocked.get(id) ?? null, warning: null, runtimeProblem: null, failures: []}]));
 
         for (const id of IDS) {
             try {
@@ -116,9 +140,11 @@ export class KeyboardController {
                 return;
         }
 
-        const keyProblem = problemsOf('screenshot', null, opts).problem;
+        // a shell-bound key binds only while its option is active with a usable key
+        const bound = id => active.includes(id) && !keyProblem(opts.keys[id]);
         this._sync('ctrl-shift', 'ctrlShift', on['ctrl-shift'], r);
-        this._sync('screenshot', 'screenshot', on.screenshot && !keyProblem, r);
+        this._sync('screenshot', 'screenshot', bound('screenshot'), r);
+        this._sync('task-manager', 'taskManager', bound('task-manager'), r);
 
         const status = {};
         for (const id of IDS)

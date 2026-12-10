@@ -4,8 +4,9 @@ import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
 
 import {
-    CUSTOM_SCHEMA, SYSTEM_BINDING_SCHEMAS, bindingRefs, createKeyboardBackends, readWorld, watchedKey,
+    CUSTOM_SCHEMA, SUITE, SYSTEM_BINDING_SCHEMAS, bindingRefs, createKeyboardBackends, readWorld, watchedKey,
 } from '../modules/alienware-gnome-customizer-manager@hsx2coder/subsystems/keyboard/settings.js';
+import {CLIPBOARD_TOGGLE} from '../modules/alienware-gnome-customizer-manager@hsx2coder/subsystems/keyboard/rules.js';
 
 function assert(cond, msg) {
     if (!cond)
@@ -79,6 +80,23 @@ export default [
         const on = readWorld(b, [], {fixOverlayKey: true});
         eq(on.overlayKey, b.settings.open('org.gnome.mutter').get('overlay-key'), 'overlay-key read');
         assert(typeof on.overlayKey === 'string', 'overlay-key is text');
+    }],
+    ['world: clipboard', () => {
+        eq(SUITE, {schema: 'org.gnome.shell.extensions.alienware-suite', dir: '..', path: null, key: 'enable-topbar'}, 'suite place');
+        const src = Gio.SettingsSchemaSource.new_from_directory(`${GLib.get_current_dir()}/schemas`, null, false);
+        const topbarDefault = src.lookup(SUITE.schema, false).get_key(SUITE.key).get_default_value().deepUnpack();
+        const b = fresh();
+        eq(readWorld(b, [], {fixOverlayKey: false}).clipboard, {topbar: topbarDefault, keybindings: true}, 'defaults');
+        b.settings.open(SUITE.schema, SUITE.dir).set(SUITE.key, 'b', false);
+        b.settings.open(CLIPBOARD_TOGGLE.schema, CLIPBOARD_TOGGLE.dir).set('enable-keybindings', 'b', false);
+        eq(readWorld(b, [], {fixOverlayKey: false}).clipboard, {topbar: false, keybindings: false}, 'both off');
+        const none = createKeyboardBackends({modulesDir: '/nonexistent', backend: Gio.memory_settings_backend_new()});
+        eq(readWorld(none, [], {fixOverlayKey: false}).clipboard, {topbar: null, keybindings: null}, 'not installed');
+    }],
+    ['watchedKey: clipboard conditions', () => {
+        assert(watchedKey({schema: SUITE.schema, path: null}, 'enable-topbar', []), 'top bar');
+        assert(watchedKey({schema: CLIPBOARD_TOGGLE.schema, path: null}, 'enable-keybindings', []), 'clipboard keybindings');
+        assert(!watchedKey({schema: SUITE.schema, path: null}, 'enable-dock', []), 'other module');
     }],
     ['defaultValue', () => {
         const b = fresh();
