@@ -191,7 +191,13 @@ export function parseRequest(text, nowMs) {
     return {kind: 'start', id, seconds, note};
 }
 
-/** The stored results, dropping anything that is not a version-1 object */
+const isObject = x => x !== null && typeof x === 'object' && !Array.isArray(x);
+
+/**
+ * The stored results, dropping anything that is not a version-1 result: every
+ * saved result has a numeric id, a monitors array and a stalls object, so a
+ * record without them was edited by hand.
+ */
 export function parseResults(text) {
     let list;
     try {
@@ -201,7 +207,8 @@ export function parseResults(text) {
     }
     if (!Array.isArray(list))
         return [];
-    return list.filter(e => e && typeof e === 'object' && !Array.isArray(e) && e.v === 1);
+    return list.filter(e => isObject(e) && e.v === 1 && Number.isFinite(e.id) &&
+        Array.isArray(e.monitors) && isObject(e.stalls));
 }
 
 /** `result` first, then the older ones, at most `keep` */

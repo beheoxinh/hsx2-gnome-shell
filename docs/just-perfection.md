@@ -114,7 +114,7 @@ không nối handler nào và không có timer nào.
 | `frame-probe-request` | s | `''` | Prefs ghi JSON `{id, seconds, note}` để bắt đầu, `{id, stop: true}` để dừng. Shell chỉ xử lý khi key đổi; request cũ hơn 30 s bị bỏ qua. |
 | `frame-probe-state` | s | `''` | Shell ghi JSON `{id, phase, endsAt, error}`; `phase` là `waiting`, `recording`, `done` hoặc `error`. |
 | `frame-probe-results` | s | `'[]'` | 5 kết quả gần nhất, mới nhất trước. |
-| `frame-probe-next-login` | i | 0 | Số giây đo ở lần login sau (0 = tắt). Shell đặt lại 0 khi bắt đầu đo. |
+| `frame-probe-next-login` | i | 0 | Số giây đo ở lần login sau (0 = tắt). Shell đặt lại 0 khi bắt đầu đo; nếu màn hình đang khoá thì giữ nguyên cho lần login sau. |
 
 Cách dùng:
 
@@ -126,8 +126,10 @@ Cách dùng:
 Mỗi kết quả có, cho từng màn hình: thời gian main thread của frame (p50, p95,
 p99, max), số frame vượt ngân sách refresh, khoảng cách giữa các lần vẽ tính
 theo số vblank, 10 frame tệ nhất kèm 3 pha update/prepare/paint và sự kiện gần
-nhất. Kết quả còn có số lần main loop bị chặn ≥ 8 ms và chi phí của chính
-probe (`probeSelfPct`, gắn cờ `unreliable` khi > 2%).
+nhất. Kết quả còn có số lần main loop bị chặn ≥ 8 ms và thời gian nằm trong
+các handler của probe (`probeSelfPct`, gắn cờ `unreliable` khi > 2%). Số này
+không gồm các lần đánh thức của timer 4 ms; CPU shell (`shellCpuPct`) thì có.
+Mỗi màn hình giữ một dòng kể cả khi `monitors-changed` dựng lại các view.
 
 Giới hạn:
 

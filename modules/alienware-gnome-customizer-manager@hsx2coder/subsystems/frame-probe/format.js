@@ -30,6 +30,23 @@ export function isRunActive(state, nowMs) {
         nowMs <= s.endsAt + LIMITS.guardExtraMs + LIMITS.delayMs;
 }
 
+// state errors the controller writes; prefs translates the text
+const ERRORS = Object.freeze({
+    locked: 'Not started: the screen was locked',
+    cancelled: 'Cancelled before recording started',
+    disabled: 'Cancelled: the extension was turned off before recording started',
+    timeout: 'Cancelled: recording did not start in time',
+});
+
+/**
+ * Status text for a known state error, or null. Only own keys count: a
+ * hand-edited state such as {"error": "toString"} is an unknown error, not a
+ * function from the prototype.
+ */
+export function errorMessage(error) {
+    return typeof error === 'string' && Object.hasOwn(ERRORS, error) ? ERRORS[error] : null;
+}
+
 /**
  * Whether the shell acted on a request prefs wrote, judged from
  * frame-probe-state before and after. A start is answered by a state that
@@ -111,7 +128,12 @@ function stallsLine(stalls) {
     return line;
 }
 
-/** the expanded view of one result: a line per monitor, then main loop, worst frames, probe cost */
+/**
+ * The expanded view of one result: a line per monitor, then main loop, worst
+ * frames, probe cost. probeSelfPct is the time inside the probe's handlers
+ * only; the wakeups of the 4 ms stall timer cost more shell CPU than that and
+ * are not in it, so the line says so.
+ */
 export function detailLines(result) {
     const r = obj(result);
     const monitors = objects(r.monitors);
@@ -125,7 +147,7 @@ export function detailLines(result) {
         lines.push(`${r.viewsDropped} more monitor(s) not measured (limit ${LIMITS.maxViews})`);
     lines.push(stallsLine(r.stalls));
     lines.push(worstFramesLine(monitors));
-    lines.push(`Probe cost ${show(r.probeSelfPct)}%` +
+    lines.push(`Probe handlers ${show(r.probeSelfPct)}% of the run, 4 ms timer wakeups not counted` +
         `${r.unreliable ? ` (over ${LIMITS.unreliablePct}%: numbers less reliable)` : ''}` +
         ` · shell CPU ${show(r.shellCpuPct)}% of one core`);
     return lines;

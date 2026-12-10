@@ -5,7 +5,9 @@
 // read from JS on Shell 50 (un-annotated IN pointers), so "late" means a frame
 // whose main-thread time is over the refresh budget 1e6 / refreshHz, and
 // vblank gaps follow the after-paint cadence of the same view.
-import {FrameRecorder, liveHandles, readProcSelfTicks}
+import GLib from 'gi://GLib';
+
+import {FrameRecorder, liveHandles, readProcSelfTicks, clockTicksFromAuxv, clockTicksPerSec}
     from '../modules/alienware-gnome-customizer-manager@hsx2coder/subsystems/frame-probe/recorder.js';
 
 function assert(cond, msg) {
@@ -74,14 +76,17 @@ const FRAME = {get_count: () => 0};
 const view = (c, hz = 60) => ({c, hz});
 
 function setup(over = {}) {
-    const clock = {t: 1e9}, cpu = {ticks: 0}, stage = new Fake(), overview = new Fake();
+    const clock = {t: 1e9}, cpu = {ticks: 0}, stage = new Fake(), overview = new Fake(), layout = new Fake();
     const timers = fakeTimers(), errors = [];
     const rec = new FrameRecorder({
         stage, timers,
         now: () => clock.t,
         readCpuTicks: () => cpu.ticks,
         describeView: v => ({connector: v.c, name: v.c, refreshHz: v.hz, scale: 1}),
-        events: [{name: 'overview-showing', group: 'overview', target: overview, signal: 'showing'}],
+        events: [
+            {name: 'overview-showing', group: 'overview', target: overview, signal: 'showing'},
+            {name: 'monitors', group: 'monitors', target: layout, signal: 'monitors-changed'},
+        ],
         onError: e => errors.push(e),
         ...over,
     });
@@ -96,7 +101,7 @@ function setup(over = {}) {
         clock.t += d;
         stage.emit('after-paint', v, FRAME);
     };
-    return {clock, cpu, stage, overview, timers, errors, rec, paint};
+    return {clock, cpu, stage, overview, layout, timers, errors, rec, paint};
 }
 
 export default [
@@ -172,6 +177,61 @@ export default [
         eq(b.monitors[7].connector, 'V7', 'mid-run view has a slot');
         eq(b.viewsDropped, 1, 'dropped views');
         eq(errors.length, 0, 'no error');
+    }],
+    ['monitors-changed rebuilds the views: each monitor keeps its row', () => {
+        const {rec, paint, layout, errors} = setup();
+        rec.start({seconds: 60});
+        // every rebuild makes new view objects for the same connectors
+        for (let round = 0; round < 4; round++) {
+            if (round > 0)
+                layout.emit('monitors-changed');
+            for (const [i, c] of ['eDP-1', 'DP-1', 'HDMI-A-1'].entries())
+                paint(view(c), P + round * 1e6 + i * 1e5);
+        }
+        const b = rec.stop('time');
+        eq(b.monitors.map(m => [m.connector, m.frames]), [['eDP-1', 4], ['DP-1', 4], ['HDMI-A-1', 4]], 'one row each');
+        eq(b.viewsDropped, 0, 'no view dropped');
+        eq(errors.length, 0, 'no error');
+    }],
+    ['a frame left open by a rebuilt view does not run into the new one', () => {
+        const {rec, paint, stage, clock, layout} = setup();
+        rec.start({seconds: 60});
+        const old = view('DP-1');
+        paint(old, P);
+        clock.t = P + 1e6;
+        stage.emit('before-update', old, FRAME);
+        layout.emit('monitors-changed');
+        clock.t = P + 3e6;
+        const fresh = view('DP-1');
+        stage.emit('after-paint', fresh, FRAME);
+        paint(fresh, P + 3e6 + I);
+        const m = rec.stop('time').monitors;
+        eq(m.length, 1, 'one row');
+        eq(m[0].frames, 2, 'only whole frames');
+        eq(m[0].cpuMs.max, 1, 'no 2 s frame');
+        eq(Object.values(m[0].vblankGaps).reduce((a, n) => a + n, 0), 0, 'no gap across the rebuild');
+    }],
+    ['a monitor back at another refresh rate gets its own row', () => {
+        const {rec, paint, layout} = setup();
+        rec.start({seconds: 60});
+        paint(view('DP-1', 240), P);
+        layout.emit('monitors-changed');
+        paint(view('DP-1', 60), P + 1e6);
+        eq(rec.stop('time').monitors.map(m => [m.connector, m.refreshHz]), [['DP-1', 240], ['DP-1', 60]], 'rows');
+    }],
+    ['two live views of one connector (mirroring) are never merged', () => {
+        const {rec, paint, layout} = setup();
+        rec.start({seconds: 60});
+        const a = view('DP-1'), b = view('DP-1');
+        paint(a, P);
+        paint(b, P + 2000);
+        // a monitors-changed that keeps the views: both still paint
+        layout.emit('monitors-changed');
+        paint(a, P + I);
+        paint(b, P + I + 2000);
+        const c = view('DP-1');
+        paint(c, P + 2 * I);
+        eq(rec.stop('time').monitors.map(m => m.frames), [2, 2, 1], 'one row per live view');
     }],
     ['main-loop stalls from the 4 ms timer', () => {
         const {rec, timers, clock} = setup();
@@ -257,6 +317,37 @@ export default [
         eq(liveHandles(), 0, 'released');
         eq(ctx.rec.recording, false, 'not recording');
     }],
+    ['a handler that throws reports once and never throws into the shell', () => {
+        const cases = {
+            event: c => c.overview.emit('showing'),
+            frame: c => c.stage.emit('before-update', view('DP-1'), FRAME),
+            tick: c => c.timers.fire([...c.timers.live.keys()][0]),
+        };
+        for (const [name, fire] of Object.entries(cases)) {
+            const boom = {on: false};
+            const ctx = setup({
+                now: () => {
+                    if (boom.on)
+                        throw new Error('clock gone');
+                    return ctx.clock.t;
+                },
+            });
+            ctx.rec.start({seconds: 60});
+            boom.on = true;
+            let escaped = null;
+            try {
+                fire(ctx);
+            } catch (e) {
+                escaped = e;
+            }
+            eq([name, String(escaped)], [name, 'null'], 'nothing thrown to the emitter');
+            eq([name, ctx.errors.length], [name, 1], 'reported once');
+            boom.on = false;
+            const b = ctx.rec.stop('error');
+            assert(String(b.error).includes('clock gone'), `${name}: error ${b.error}`);
+            eq([name, liveHandles()], [name, 0], 'released');
+        }
+    }],
     ['shell cpu from proc ticks', () => {
         const {rec, clock, cpu} = setup();
         clock.t = P;
@@ -268,6 +359,31 @@ export default [
         eq(b.elapsed, 60, 'elapsed');
         assert(Number.isFinite(b.probeSelfPct), 'self finite');
         eq(b.unreliable, b.probeSelfPct > 2, 'unreliable flag');
+    }],
+    ['shell cpu divides by the clock tick rate it is given', () => {
+        const {rec, clock, cpu} = setup({ticksPerSec: 250});
+        clock.t = P;
+        rec.start({seconds: 60});
+        clock.t += 60e6;
+        cpu.ticks = 600;
+        eq(rec.stop('time').shellCpuPct, 4, 'cpu at 250 ticks/s');
+    }],
+    ['clock tick rate from the aux vector, 100 when it is missing or odd', () => {
+        const auxv64 = pairs => new Uint8Array(new BigUint64Array(pairs.flat().map(BigInt)).buffer);
+        const auxv32 = pairs => new Uint8Array(new Uint32Array(pairs.flat()).buffer);
+        eq(clockTicksFromAuxv(auxv64([[6, 4096], [17, 250], [0, 0]])), 250, 'AT_CLKTCK');
+        eq(clockTicksFromAuxv(auxv32([[6, 4096], [17, 1024], [0, 0]]), 4), 1024, '32-bit words');
+        eq(clockTicksFromAuxv(auxv64([[6, 4096], [0, 0]])), 100, 'missing');
+        eq(clockTicksFromAuxv(auxv64([[0, 0], [17, 250]])), 100, 'after AT_NULL');
+        eq(clockTicksFromAuxv(auxv64([[17, 0], [0, 0]])), 100, 'zero');
+        eq(clockTicksFromAuxv(auxv64([[17, 1e7], [0, 0]])), 100, 'absurd');
+        eq(clockTicksFromAuxv(new Uint8Array(13)), 100, 'odd size');
+        eq(clockTicksFromAuxv(new Uint8Array(0)), 100, 'empty');
+        eq(clockTicksFromAuxv(null), 100, 'null');
+    }],
+    ['clock tick rate of this process matches getconf CLK_TCK', () => {
+        const [, out] = GLib.spawn_command_line_sync('getconf CLK_TCK');
+        eq(clockTicksPerSec(), Number(new TextDecoder().decode(out).trim()), 'CLK_TCK');
     }],
     ['default cpu reader parses /proc/self/stat', () => {
         const t = readProcSelfTicks();

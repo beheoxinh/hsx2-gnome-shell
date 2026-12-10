@@ -11,7 +11,7 @@ import Gtk from 'gi://Gtk';
 import {gettext as _} from 'resource:///org/gnome/Shell/Extensions/js/extensions/prefs.js';
 
 import {LIMITS, parseResults} from './stats.js';
-import {summaryLine, detailLines, isRunActive, isAnswered} from './format.js';
+import {summaryLine, detailLines, isRunActive, isAnswered, errorMessage} from './format.js';
 
 const DURATIONS = [30, 60, 120, 300];
 
@@ -19,13 +19,6 @@ const DURATIONS = [30, 60, 120, 300];
 // No answer after 3 s means nothing in the shell is listening.
 const ANSWER_TIMEOUT_MS = 3000;
 const NO_ANSWER = 'No answer from GNOME Shell: it still runs the extension from before an update, or the extension is off. Log out and back in, then press Start again.';
-
-const ERRORS = {
-    locked: 'Not started: the screen was locked',
-    cancelled: 'Cancelled before recording started',
-    disabled: 'Cancelled: the extension was turned off before recording started',
-    timeout: 'Cancelled: recording did not start in time',
-};
 
 function parseState(text) {
     try {
@@ -56,8 +49,10 @@ function statusText(state, nowMs) {
             : _('Idle (the last run did not finish)');
     case 'done':
         return _('Done: the result is at the top of the list below');
-    case 'error':
-        return ERRORS[state.error] ? _(ERRORS[state.error]) : `${_('Stopped by an error:')} ${state.error ?? '–'}`;
+    case 'error': {
+        const known = errorMessage(state.error);
+        return known ? _(known) : `${_('Stopped by an error:')} ${state.error ?? '–'}`;
+    }
     default:
         return _('Idle');
     }

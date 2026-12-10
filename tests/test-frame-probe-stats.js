@@ -73,7 +73,13 @@ export default [
     ['results: malformed key and bad entries dropped', () => {
         eq(parseResults('nope'), [], 'json');
         eq(parseResults('{}'), [], 'object');
-        eq(parseResults(JSON.stringify([{v: 1, id: 1}, 3, null, {v: 2}, 'x'])).length, 1, 'entries');
+        eq(parseResults(JSON.stringify([{v: 1, id: 1, monitors: [], stalls: {}}, 3, null, {v: 2}, 'x'])).length, 1, 'entries');
+    }],
+    ['results: a v1 record without id, monitors or stalls is dropped', () => {
+        const full = {v: 1, id: 1, monitors: [], stalls: {}};
+        const list = [full, {v: 1, id: 2}, {v: 1, monitors: [], stalls: {}}, {v: 1, id: 'x', monitors: [], stalls: {}},
+            {v: 1, id: 4, monitors: {}, stalls: {}}, {v: 1, id: 5, monitors: [], stalls: 'x'}, {v: 1, id: 6, monitors: [], stalls: []}];
+        eq(parseResults(JSON.stringify(list)).map(r => r.id), [1], 'only the full record');
     }],
     ['results: newest first, keep 5', () => {
         let l = [];

@@ -147,6 +147,14 @@ Mọi buffer được cấp phát một lần lúc `start()` dưới dạng `Flo
 hiện lần đầu (view mới khi monitors-changed vẫn được theo dõi). View thứ 9
 trở đi bị bỏ qua và được đếm vào `viewsDropped`.
 
+`monitors-changed` dựng lại mọi stage view, nên mỗi màn hình có view mới.
+- Sau `monitors-changed`, mọi slot được đánh dấu trống.
+- View cũ vẽ lại thì slot của nó hết trống.
+- View mới cùng connector và cùng refresh rate nhận lại slot trống đó, nên mỗi
+  màn hình vẫn chỉ có một dòng. Frame dở của view cũ và mốc vblank cuối bị bỏ.
+- View mới có refresh rate khác thì có slot riêng, vì ngân sách frame khác.
+- Hai view cùng sống của một connector (mirror) không bao giờ dùng chung slot.
+
 **Theo từng view (màn hình):**
 
 - **Frame CPU time** = thời điểm `after-paint` (handler `connect_after`) trừ
@@ -214,8 +222,13 @@ Kết quả có số đếm cho từng loại sự kiện.
 **Chi phí của chính probe:**
 
 - Cộng dồn µs bên trong mọi handler của probe, rồi báo theo % thời gian ghi.
+  Con số này không gồm chi phí đánh thức main loop của timer 4 ms. Trên
+  testbed (AC2), phần đó thêm khoảng 0,5 điểm % CPU shell. Vì vậy UI ghi
+  "Probe handlers X% of the run, 4 ms timer wakeups not counted".
 - Báo CPU của tiến trình shell trong lúc đo, lấy delta `utime+stime` của
-  `/proc/self/stat`. Probe trên testbed đã làm cách này.
+  `/proc/self/stat`. Probe trên testbed đã làm cách này. Số tick mỗi giây là
+  `AT_CLKTCK` trong `/proc/self/auxv` (giá trị của `sysconf(_SC_CLK_TCK)`),
+  đọc một lần ở lần đo đầu, không spawn tiến trình; thiếu hoặc lạ thì dùng 100.
 - Nếu chi phí probe vượt 2% thời gian ghi, kết quả bị gắn cờ "probe tốn nhiều,
   số liệu kém tin cậy". Ngưỡng 2% là đề xuất, không lấy từ nguồn nào.
 
@@ -259,7 +272,8 @@ Stop sớm: request {stop: true} → recorder.stop('user') → lưu kết quả 
 disable(): recorder.stop('disable') → lưu kết quả dở dang trong một idle
        PRIORITY_LOW chạy một lần, không notify
 enable() lần đầu của tiến trình shell: nếu frame-probe-next-login > 0
-       → đặt lại 0 → đo N giây ngay, không chờ, trigger 'login'
+       và màn hình không khoá → đặt lại 0 → đo N giây ngay, không chờ,
+       trigger 'login' (đang khoá thì giữ key cho lần login sau)
 ```
 
 Nhận biết "lần đầu của tiến trình shell": dùng một cờ trên `globalThis`, ví dụ
@@ -311,7 +325,8 @@ tiếng Anh qua `_()`, giống phần còn lại của GCM.
 │     DP-1    60 Hz  ...                                         │
 │     Main loop blocked ≥16 ms: 5 · max 61 ms                    │
 │     Worst moments: 12.3 s overview-showing 14.2 ms (update 9.8)│
-│     Probe cost 0.6% · shell CPU 21.4%                          │
+│     Probe handlers 0.6% of the run, 4 ms timer wakeups not     │
+│     counted · shell CPU 21.4% of one core                      │
 └────────────────────────────────────────────────────────────────┘
 ```
 
@@ -333,8 +348,9 @@ Báo khi shell không trả lời (commit 49a1b0f):
 
 ### 5.7 Failsafe
 
-- Mọi handler của probe bọc trong `try/catch`. Lỗi đầu tiên gọi
-  `stop('error')`, ghi `error` vào kết quả và `logError`.
+- Mọi handler của probe (frame, sự kiện, timer 4 ms) bọc toàn bộ thân trong
+  `try/catch`, kể cả lần đọc đồng hồ. Lỗi đầu tiên gọi `stop('error')`, ghi
+  `error` vào kết quả và `logError`; lỗi không bao giờ lọt ra emission.
 - `stop()` idempotent. Nó gỡ mọi handler và source, rồi bỏ tham chiếu tới
   buffer. Probe không patch prototype nào, không có vfunc override, và không có
   closure nào sống quá `stop()`.
@@ -342,6 +358,10 @@ Báo khi shell không trả lời (commit 49a1b0f):
   với state `error: "locked"`.
 - JSON hỏng trong key thì bị bỏ qua và ghi log. Kết quả cũ không bao giờ bị
   xoá do lỗi parse; khi đó extension ghi một mảng mới.
+- Khi đọc `frame-probe-results`, phần tử `v: 1` thiếu `id` số, mảng
+  `monitors` hoặc object `stalls` bị bỏ như phần tử hỏng.
+- `error` trong state chỉ được dịch khi là một trong 4 mã đã biết (key riêng
+  của bảng, không lấy từ prototype); mã khác hiện nguyên văn.
 
 ## 6. Người dùng đã quyết
 

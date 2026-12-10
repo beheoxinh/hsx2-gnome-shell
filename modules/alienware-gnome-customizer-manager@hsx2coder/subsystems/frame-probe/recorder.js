@@ -21,6 +21,7 @@ import {LIMITS, VBLANK_KEYS, STALL_EDGES_MS, Histogram, TopN, round, vblankBucke
     from './stats.js';
 
 const GROUPS = ['overview', 'workspace', 'windowCreated', 'focus', 'monitors'];
+const MONITORS = GROUPS.indexOf('monitors');
 
 // frame row in TopN: t (µs since start), cpu, update, prepare, paint, late, event code
 const FRAME_ROW = 7;
@@ -45,6 +46,51 @@ let liveCount = 0;
 /** handlers and timers connected right now by every recorder of this module */
 export function liveHandles() {
     return liveCount;
+}
+
+const AT_NULL = 0;
+const AT_CLKTCK = 17;
+const DEFAULT_CLK_TCK = 100;
+
+/**
+ * The AT_CLKTCK entry of an aux vector (pairs of unsigned longs of
+ * `wordBytes` each, in native byte order, ended by AT_NULL), or 100 when it
+ * is missing or not a plausible tick rate.
+ */
+export function clockTicksFromAuxv(bytes, wordBytes = 8) {
+    if (!(bytes instanceof Uint8Array) || bytes.byteLength % (2 * wordBytes) !== 0)
+        return DEFAULT_CLK_TCK;
+    // copy: typed views need an aligned offset
+    const buffer = bytes.slice().buffer;
+    const words = wordBytes === 4
+        ? Array.from(new Uint32Array(buffer))
+        : Array.from(new BigUint64Array(buffer), Number);
+    for (let i = 0; i + 1 < words.length; i += 2) {
+        if (words[i] === AT_NULL)
+            break;
+        if (words[i] === AT_CLKTCK) {
+            const hz = words[i + 1];
+            return Number.isInteger(hz) && hz > 0 && hz <= 100000 ? hz : DEFAULT_CLK_TCK;
+        }
+    }
+    return DEFAULT_CLK_TCK;
+}
+
+let clockTicks = 0;
+
+/**
+ * Clock ticks per second of /proc/self/stat (sysconf(_SC_CLK_TCK)), read
+ * once from /proc/self/auxv on the first measurement: no process is spawned.
+ */
+export function clockTicksPerSec() {
+    if (!clockTicks) {
+        let bytes = null;
+        try {
+            [, bytes] = GLib.file_get_contents('/proc/self/auxv');
+        } catch {}
+        clockTicks = clockTicksFromAuxv(bytes, GLib.SIZEOF_LONG === 4 ? 4 : 8);
+    }
+    return clockTicks;
 }
 
 /** utime + stime of this process, in clock ticks, from /proc/self/stat */
@@ -78,6 +124,15 @@ class ViewSlot {
         this.hist = new Histogram();
         this.top = new TopN(LIMITS.topN, FRAME_ROW);
         this.gaps = new Uint32Array(VBLANK_KEYS.length);
+        // set by monitors-changed; cleared when the slot's view paints again
+        this.vacant = false;
+    }
+
+    /** a new view of the same monitor takes over: nothing pending carries over */
+    adopt() {
+        this.vacant = false;
+        this.marks.fill(0);
+        this.lastPaint = 0;
     }
 }
 
@@ -102,7 +157,7 @@ export class FrameRecorder {
     #startTicks = 0;
     #selfUs = 0;
     #slots = null;
-    #slotCount = 0;
+    #slotList = null;
     #viewsDropped = 0;
 
     #evT = null;
@@ -119,7 +174,7 @@ export class FrameRecorder {
     #stallTop = null;
 
     constructor({stage, describeView, events = [], now = GLib.get_monotonic_time, timers = GLIB_TIMERS,
-        readCpuTicks = readProcSelfTicks, ticksPerSec = 100, onError = () => {}}) {
+        readCpuTicks = readProcSelfTicks, ticksPerSec = clockTicksPerSec(), onError = () => {}}) {
         this.#stage = stage;
         this.#describeView = describeView;
         this.#events = events.slice(0, 255);
@@ -141,7 +196,7 @@ export class FrameRecorder {
         this.#error = null;
         this.#selfUs = 0;
         this.#slots = new Map();
-        this.#slotCount = 0;
+        this.#slotList = [];
         this.#viewsDropped = 0;
         this.#evT = new Float64Array(LIMITS.eventRing);
         this.#evC = new Uint8Array(LIMITS.eventRing);
@@ -196,7 +251,7 @@ export class FrameRecorder {
         this.#recording = false;
         this.#release();
         const body = this.#body(reason, endUs, endTicks);
-        this.#slots = null;
+        this.#slots = this.#slotList = null;
         this.#evT = this.#evC = this.#groupCounts = this.#groupOf = null;
         this.#stallBuckets = this.#stallTop = null;
         return body;
@@ -228,34 +283,49 @@ export class FrameRecorder {
         this.#onError(e);
     }
 
+    /**
+     * The slot of `view`. monitors-changed rebuilds every stage view, so a
+     * view seen for the first time takes over the vacant slot of the same
+     * connector and refresh rate; a slot is vacant only between a
+     * monitors-changed and the next paint of its own view, so two live views
+     * of one connector (mirroring) never share a slot.
+     */
     #slotFor(view) {
         let slot = this.#slots.get(view);
-        if (slot !== undefined)
+        if (slot !== undefined) {
+            if (slot)
+                slot.vacant = false;
             return slot;
-        if (this.#slotCount >= LIMITS.maxViews) {
+        }
+        const info = this.#describeView(view);
+        const connector = String(info.connector ?? ''), refreshHz = Number(info.refreshHz) || 0;
+        slot = this.#slotList.find(s => s.vacant && s.connector === connector && s.refreshHz === refreshHz) ?? null;
+        if (slot) {
+            slot.adopt();
+        } else if (this.#slotList.length >= LIMITS.maxViews) {
             this.#viewsDropped++;
-            slot = null;
         } else {
-            slot = new ViewSlot(this.#describeView(view));
-            this.#slotCount++;
+            slot = new ViewSlot(info);
+            this.#slotList.push(slot);
         }
         this.#slots.set(view, slot);
         return slot;
     }
 
+    // Every handler body, clock reads included, runs inside try: an error is
+    // reported once through #fail and never reaches the stage emission.
     #onFrame(kind, view) {
         if (!this.#recording || this.#failed)
             return;
-        const t = this.#now();
         try {
+            const t = this.#now();
             const slot = this.#slotFor(view);
             if (slot)
                 this.#frameMark(slot, kind, t);
+            this.#selfUs += this.#now() - t;
         } catch (e) {
             this.#fail(e);
-            return;
         }
-        this.#selfUs += this.#now() - t;
     }
 
     #frameMark(slot, kind, t) {
@@ -331,14 +401,22 @@ export class FrameRecorder {
     #onEvent(i) {
         if (!this.#recording || this.#failed)
             return;
-        const t = this.#now();
-        this.#evT[this.#evHead] = t;
-        this.#evC[this.#evHead] = i + 1;
-        this.#evHead = (this.#evHead + 1) % LIMITS.eventRing;
-        if (this.#evLen < LIMITS.eventRing)
-            this.#evLen++;
-        this.#groupCounts[this.#groupOf[i]]++;
-        this.#selfUs += this.#now() - t;
+        try {
+            const t = this.#now();
+            this.#evT[this.#evHead] = t;
+            this.#evC[this.#evHead] = i + 1;
+            this.#evHead = (this.#evHead + 1) % LIMITS.eventRing;
+            if (this.#evLen < LIMITS.eventRing)
+                this.#evLen++;
+            this.#groupCounts[this.#groupOf[i]]++;
+            if (this.#groupOf[i] === MONITORS) {
+                for (const slot of this.#slotList)
+                    slot.vacant = true;
+            }
+            this.#selfUs += this.#now() - t;
+        } catch (e) {
+            this.#fail(e);
+        }
     }
 
     /** code (index + 1) of the newest event at most 500 ms before `t`, or 0 */
@@ -357,8 +435,8 @@ export class FrameRecorder {
     #onTick() {
         if (!this.#recording || this.#failed)
             return false;
-        const t = this.#now();
         try {
+            const t = this.#now();
             const lagUs = t - this.#lastTick - LIMITS.stallPeriodMs * 1000;
             this.#lastTick = t;
             if (lagUs >= LIMITS.stallMinMs * 1000) {
@@ -374,11 +452,11 @@ export class FrameRecorder {
                     rows[o + 2] = this.#eventAt(t);
                 }
             }
+            this.#selfUs += this.#now() - t;
         } catch (e) {
             this.#fail(e);
             return false;
         }
-        this.#selfUs += this.#now() - t;
         return true;
     }
 
@@ -396,9 +474,7 @@ export class FrameRecorder {
         const sec = us => round(us / 1e6, 2);
 
         const monitors = [];
-        for (const slot of this.#slots.values()) {
-            if (!slot)
-                continue;
+        for (const slot of this.#slotList) {
             const timed = slot.frames - slot.noTiming;
             const vblankGaps = {};
             VBLANK_KEYS.forEach((k, i) => (vblankGaps[k] = slot.gaps[i]));

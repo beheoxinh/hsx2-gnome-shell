@@ -60,7 +60,9 @@ export class FrameProbeController {
             return;
         globalThis[BOOT_FLAG] = true;
         const n = this.#settings.get_int('frame-probe-next-login');
-        if (n > 0) {
+        // a first enable that finds the screen locked (not reached today: the
+        // suite is off while locked) leaves the flag for the next login
+        if (n > 0 && !this.#isLocked()) {
             this.#settings.set_int('frame-probe-next-login', 0);
             this.#startRun({id: this.#nowMs(), seconds: clampSeconds(n), note: '', trigger: 'login'}, 0);
         }

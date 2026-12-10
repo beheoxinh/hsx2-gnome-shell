@@ -2,7 +2,7 @@
 // one-line summary. Fake settings, recorders and timers; no shell.
 import {FrameProbeController, BOOT_FLAG}
     from '../modules/alienware-gnome-customizer-manager@hsx2coder/subsystems/frame-probe/controller.js';
-import {summaryLine, detailLines, isRunActive, isAnswered}
+import {summaryLine, detailLines, isRunActive, isAnswered, errorMessage}
     from '../modules/alienware-gnome-customizer-manager@hsx2coder/subsystems/frame-probe/format.js';
 
 function assert(cond, msg) {
@@ -255,6 +255,16 @@ export default [
         eq(b.rec.made[0].started.seconds, 10, 'clamped to 10');
         b.c.stop();
     }],
+    ['next login is kept when the first enable finds the screen locked', () => {
+        const {c, s, rec, env, timers} = setup({'frame-probe-next-login': 30});
+        env.locked = true;
+        c.start();
+        eq(s.v['frame-probe-next-login'], 30, 'key kept for the next login');
+        eq(rec.made.length, 0, 'no recorder');
+        eq(s.v['frame-probe-state'], '', 'state untouched');
+        eq(timers.live.size, 0, 'no timer');
+        c.stop();
+    }],
     ['recorder error saves an error result', () => {
         const {rec, state, results, timers} = recording();
         rec.made[0].onError(new Error('boom'));
@@ -357,6 +367,20 @@ export default [
         assert(!isAnswered({id: N + 1, stop: true}, before, before), 'stop, state unchanged');
         assert(!isAnswered(start, before, 'garbage'), 'malformed state');
         assert(!isAnswered(null, before, JSON.stringify({id: N, phase: 'waiting'})), 'no request');
+    }],
+    ['probe line names what it counts: handler time, not the timer wakeups', () => {
+        const lines = detailLines({v: 1, probeSelfPct: 0.4, shellCpuPct: 21, monitors: [], stalls: {}});
+        const line = lines.find(l => l.includes('0.4%'));
+        assert(line?.startsWith('Probe handlers 0.4% of the run'), `line ${line}`);
+        assert(line.includes('4 ms timer wakeups not counted'), `wakeups in ${line}`);
+        assert(line.includes('shell CPU 21% of one core'), `shell cpu in ${line}`);
+        assert(!lines.some(l => l.includes('Probe cost')), 'old label gone');
+    }],
+    ['status text only for the known errors, never for prototype keys', () => {
+        eq(errorMessage('locked'), 'Not started: the screen was locked', 'locked');
+        eq(errorMessage('cancelled'), 'Cancelled before recording started', 'cancelled');
+        for (const k of ['toString', 'constructor', '__proto__', 'hasOwnProperty', '', undefined, null, 42])
+            eq(errorMessage(k), null, `unknown ${String(k)}`);
     }],
     ['summary line prints – for missing numbers, not 0', () => {
         const line = summaryLine({v: 1, monitors: [{connector: 'DP-9'}], stalls: 'x'});
