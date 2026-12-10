@@ -5,9 +5,10 @@ import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
 
 import {
-    ARM_DEFAULT, CAPS_CONFLICTS, CAPS_TOGGLE, CTRL_SHIFT_CONFLICTS, KEYS, OPTIONS,
-    accelKeysym, bindingForbids, isAcceleratorList, isUsableShortcut, normalizeAccel,
-    xkbForbids, xkbRequires,
+    ALWAYS_ON_TOP, ARM_DEFAULT, CAPS_CONFLICTS, CAPS_TOGGLE, CLIPBOARD_TOGGLE, CTRL_SHIFT_CONFLICTS, KEYS,
+    KEY_OPTIONS, OPTIONS, TASK_MANAGER_APPS,
+    accelKeysym, bindingForbids, isAcceleratorList, isUsableShortcut, keyProblem, normalizeAccel, optsFrom,
+    sameKeyAs, xkbForbids, xkbRequires,
 } from '../modules/alienware-gnome-customizer-manager@hsx2coder/subsystems/keyboard/rules.js';
 
 const GCM_SCHEMAS = `${GLib.get_current_dir()}/modules/alienware-gnome-customizer-manager@hsx2coder/schemas`;
@@ -164,7 +165,7 @@ export default [
         assert(!xkbForbids('super', 'caps:escape'), 'super has no xkb');
     }],
     ['bindings', () => {
-        const opts = {arm: ARM_DEFAULT, screenshotKey: '<Shift><Super>s'};
+        const opts = {arm: ARM_DEFAULT, keys: {screenshot: '<Shift><Super>s'}};
         assert(bindingForbids('caps', '<Shift>Caps_Lock', opts), 'shift caps');
         assert(bindingForbids('caps', 'ISO_Next_Group', opts), 'next group');
         assert(!bindingForbids('caps', '<Super>space', opts), 'super space');
@@ -173,13 +174,68 @@ export default [
         assert(!bindingForbids('ctrl-shift', '<Control><Shift>c', opts), 'ctrl shift c');
         assert(bindingForbids('screenshot', '<Super><Shift>S', opts), 'screenshot key');
         assert(!bindingForbids('screenshot', '<Super>s', opts), 'other key');
-        assert(!bindingForbids('screenshot', '<Shift><Super>s', {...opts, screenshotKey: null}), 'no key');
+        assert(!bindingForbids('screenshot', '<Shift><Super>s', {...opts, keys: {screenshot: null}}), 'no key');
         assert(!bindingForbids('super', '<Super>a', opts), 'super forbids nothing');
     }],
     ['options and keys', () => {
-        eq(OPTIONS.map(o => o.id), ['ctrl-shift', 'caps', 'screenshot', 'super'], 'option order');
-        eq(OPTIONS.map(o => o.key), [KEYS.ctrlShift, KEYS.caps, KEYS.screenshot, KEYS.superAppGrid], 'option keys');
+        eq(OPTIONS.map(o => o.id),
+            ['ctrl-shift', 'caps', 'screenshot', 'super', 'clipboard', 'task-manager', 'always-on-top'], 'option order');
+        eq(OPTIONS.map(o => o.key), [KEYS.ctrlShift, KEYS.caps, KEYS.screenshot, KEYS.superAppGrid,
+            KEYS.clipboard, KEYS.taskManager, KEYS.alwaysOnTop], 'option keys');
         assert(Object.isFrozen(OPTIONS) && Object.isFrozen(KEYS), 'frozen');
+    }],
+    ['quick keys: options', () => {
+        eq(KEY_OPTIONS.map(o => o.id), ['screenshot', 'clipboard', 'task-manager', 'always-on-top'], 'key options');
+        eq(KEY_OPTIONS.map(o => o.accelKey),
+            [KEYS.screenshotKey, KEYS.clipboardKey, KEYS.taskManagerKey, KEYS.alwaysOnTopKey], 'accel keys');
+        eq(OPTIONS.find(o => o.id === 'clipboard').target, CLIPBOARD_TOGGLE, 'clipboard target');
+        eq(OPTIONS.find(o => o.id === 'always-on-top').target, ALWAYS_ON_TOP, 'wm target');
+        eq(OPTIONS.filter(o => o.target).map(o => o.id), ['clipboard', 'always-on-top'], 'only two targets');
+        eq(CLIPBOARD_TOGGLE, {schema: 'org.gnome.shell.extensions.clipboard-indicator',
+            dir: 'alienware-topbar@hsx2coder', path: null, key: 'toggle-menu'}, 'clipboard place');
+        eq(ALWAYS_ON_TOP, {schema: 'org.gnome.desktop.wm.keybindings', dir: null, path: null, key: 'always-on-top'}, 'wm place');
+        eq(TASK_MANAGER_APPS, ['io.missioncenter.MissionCenter.desktop', 'org.gnome.SystemMonitor.desktop'], 'apps');
+        eq(OPTIONS.map(o => o.title), ['Ctrl+Shift switches input source', 'Caps Lock switches input source',
+            'Area screenshot key', 'Super opens the app grid', 'Clipboard history', 'Task manager',
+            'Keep window on top'], 'titles');
+    }],
+    ['quick keys: schema defaults', () => {
+        const src = Gio.SettingsSchemaSource.new_from_directory(GCM_SCHEMAS, null, false);
+        const schema = src.lookup('org.gnome.shell.extensions.gnome-customizer-manager', false);
+        const def = k => schema.get_key(k).get_default_value().deepUnpack();
+        eq(def(KEYS.clipboardKey), ['<Super>v'], 'clipboard key');
+        eq(def(KEYS.taskManagerKey), ['<Control><Shift>Escape'], 'task manager key');
+        eq(def(KEYS.alwaysOnTopKey), ['<Shift><Super>t'], 'on top key');
+        for (const k of [KEYS.clipboard, KEYS.taskManager, KEYS.alwaysOnTop])
+            eq(def(k), false, k);
+    }],
+    ['optsFrom', () => {
+        const strv = {[KEYS.arm]: ['a'], [KEYS.screenshotKey]: ['<Super>s'], [KEYS.taskManagerKey]: ['<Control><Shift>Escape']};
+        eq(optsFrom(k => strv[k] ?? []), {arm: ['a'], keys: {
+            screenshot: '<Super>s', clipboard: null, 'task-manager': '<Control><Shift>Escape', 'always-on-top': null,
+        }}, 'opts');
+    }],
+    ['keyProblem', () => {
+        eq(keyProblem(null), 'Choose a key', 'none');
+        eq(keyProblem(''), 'Choose a key', 'empty');
+        eq(keyProblem('s'), 'The key needs Ctrl, Alt or Super', 'bare letter');
+        eq(keyProblem('<Super>v'), null, 'usable');
+    }],
+    ['sameKeyAs', () => {
+        const keys = {screenshot: '<Super>v', clipboard: '<super>V', 'task-manager': null, 'always-on-top': '<Shift><Super>t'};
+        eq(sameKeyAs('clipboard', keys, ['screenshot']), 'screenshot', 'normalized match');
+        eq(sameKeyAs('clipboard', keys, ['clipboard']), null, 'not itself');
+        eq(sameKeyAs('clipboard', keys, []), null, 'nobody before');
+        eq(sameKeyAs('task-manager', keys, ['screenshot', 'clipboard']), null, 'no key');
+        eq(sameKeyAs('always-on-top', keys, ['screenshot', 'clipboard']), null, 'different key');
+        eq(sameKeyAs('screenshot', {...keys, 'task-manager': '<Super>v'}, ['task-manager']), 'task-manager', 'other way');
+    }],
+    ['bindingForbids: key options', () => {
+        const o = {arm: [], keys: {screenshot: null, clipboard: '<Super>v', 'task-manager': '<Control><Shift>Escape', 'always-on-top': null}};
+        assert(bindingForbids('clipboard', '<super>v', o), 'clipboard');
+        assert(bindingForbids('task-manager', '<Shift><Control>Escape', o), 'task manager');
+        assert(!bindingForbids('always-on-top', '<Super>v', o), 'no key');
+        assert(!bindingForbids('screenshot', '<Super>v', o), 'other option');
     }],
     ['arm default matches schema', () => {
         const src = Gio.SettingsSchemaSource.new_from_directory(GCM_SCHEMAS, null, false);

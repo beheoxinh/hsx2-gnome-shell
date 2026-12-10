@@ -3,7 +3,7 @@
 // `world` and the ledger (ledger.js) carries out the actions.
 
 import {
-    OPTIONS, bindingForbids, isUsableShortcut, xkbForbids, xkbRequires,
+    OPTIONS, bindingForbids, isUsableShortcut, keyProblem, xkbForbids, xkbRequires,
 } from './rules.js';
 
 export const XKB = Object.freeze({schema: 'org.gnome.desktop.input-sources', dir: null, path: null, key: 'xkb-options'});
@@ -33,7 +33,7 @@ const isAt = (action, place) => action.schema === place.schema && action.key ===
 
 // the screenshot option clears nothing while its key is unusable
 function bindingOpts(id, opts) {
-    return id === 'screenshot' && !isUsableShortcut(opts.screenshotKey ?? '') ? null : opts;
+    return id === 'screenshot' && !isUsableShortcut(opts.keys?.screenshot ?? '') ? null : opts;
 }
 
 /**
@@ -122,13 +122,8 @@ export function ownerOf(action, prior, {active, self, opts}) {
  * @returns {{problem: string|null, warning: string|null}}
  */
 export function problemsOf(id, world, opts) {
-    if (id === 'screenshot') {
-        if (!opts.screenshotKey)
-            return {problem: 'Choose a key', warning: null};
-        if (!isUsableShortcut(opts.screenshotKey))
-            return {problem: 'The key needs Ctrl, Alt or Super', warning: null};
-        return {problem: null, warning: null};
-    }
+    if (id === 'screenshot')
+        return {problem: keyProblem(opts.keys?.screenshot ?? null), warning: null};
     if (id !== 'caps' && id !== 'ctrl-shift')
         return {problem: null, warning: null};
     const problem = world.sources < 2 ? SOURCES_PROBLEM : null;

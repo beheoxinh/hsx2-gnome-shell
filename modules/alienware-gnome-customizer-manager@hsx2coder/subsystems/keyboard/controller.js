@@ -3,7 +3,7 @@
 // parts, and writes keyboard-status when its text changes. Pure: settings,
 // the ledger and the runtime parts are injected.
 
-import {KEYS, OPTIONS} from './rules.js';
+import {KEYS, OPTIONS, optsFrom} from './rules.js';
 import {ownerOf, planConflicts, problemsOf, statusEntry} from './planner.js';
 
 const IDS = OPTIONS.map(o => o.id);
@@ -81,7 +81,7 @@ export class KeyboardController {
     async _pass(fixOverlayKey) {
         const g = this._gcm;
         const on = Object.fromEntries(OPTIONS.map(o => [o.id, g.getBoolean(o.key)]));
-        const opts = {arm: g.getStrv(KEYS.arm), screenshotKey: g.getStrv(KEYS.screenshotKey)[0] ?? null};
+        const opts = optsFrom(k => g.getStrv(k));
         const active = IDS.filter(id => on[id]);
         const r = Object.fromEntries(IDS.map(id => [id, {problem: null, warning: null, runtimeProblem: null, failures: []}]));
 

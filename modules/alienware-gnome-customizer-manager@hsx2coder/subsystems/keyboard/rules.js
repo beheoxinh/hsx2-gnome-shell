@@ -12,17 +12,51 @@ export const KEYS = Object.freeze({
     screenshot: 'keyboard-area-screenshot',
     screenshotKey: 'keyboard-area-screenshot-key',
     superAppGrid: 'keyboard-super-appgrid',
+    clipboard: 'keyboard-clipboard-history',
+    clipboardKey: 'keyboard-clipboard-history-key',
+    taskManager: 'keyboard-task-manager',
+    taskManagerKey: 'keyboard-task-manager-key',
+    alwaysOnTop: 'keyboard-always-on-top',
+    alwaysOnTopKey: 'keyboard-always-on-top-key',
     snapshot: 'keyboard-snapshot',
     status: 'keyboard-status',
 });
 
-/** The four options, in the order every pass walks them. */
+/** The list key the clipboard history of the topbar module binds. */
+export const CLIPBOARD_TOGGLE = Object.freeze({
+    schema: 'org.gnome.shell.extensions.clipboard-indicator', dir: 'alienware-topbar@hsx2coder', path: null,
+    key: 'toggle-menu',
+});
+/** The list key mutter binds to always on top. */
+export const ALWAYS_ON_TOP = Object.freeze({
+    schema: 'org.gnome.desktop.wm.keybindings', dir: null, path: null, key: 'always-on-top',
+});
+/** The task manager key opens the first of these that is installed. */
+export const TASK_MANAGER_APPS = Object.freeze(['io.missioncenter.MissionCenter.desktop', 'org.gnome.SystemMonitor.desktop']);
+
+/**
+ * The options, in the order every pass walks them. A key option (accelKey)
+ * has a key the user picks; one with a target adds that key to a list key
+ * someone else binds.
+ */
 export const OPTIONS = Object.freeze([
-    Object.freeze({id: 'ctrl-shift', key: KEYS.ctrlShift}),
-    Object.freeze({id: 'caps', key: KEYS.caps}),
-    Object.freeze({id: 'screenshot', key: KEYS.screenshot}),
-    Object.freeze({id: 'super', key: KEYS.superAppGrid}),
+    Object.freeze({id: 'ctrl-shift', key: KEYS.ctrlShift, title: 'Ctrl+Shift switches input source'}),
+    Object.freeze({id: 'caps', key: KEYS.caps, title: 'Caps Lock switches input source'}),
+    Object.freeze({id: 'screenshot', key: KEYS.screenshot, title: 'Area screenshot key', accelKey: KEYS.screenshotKey}),
+    Object.freeze({id: 'super', key: KEYS.superAppGrid, title: 'Super opens the app grid'}),
+    Object.freeze({
+        id: 'clipboard', key: KEYS.clipboard, title: 'Clipboard history', accelKey: KEYS.clipboardKey,
+        target: CLIPBOARD_TOGGLE,
+    }),
+    Object.freeze({id: 'task-manager', key: KEYS.taskManager, title: 'Task manager', accelKey: KEYS.taskManagerKey}),
+    Object.freeze({
+        id: 'always-on-top', key: KEYS.alwaysOnTop, title: 'Keep window on top', accelKey: KEYS.alwaysOnTopKey,
+        target: ALWAYS_ON_TOP,
+    }),
 ]);
+
+/** The options that have a key of the user's choice. */
+export const KEY_OPTIONS = Object.freeze(OPTIONS.filter(o => o.accelKey));
 
 export const CAPS_TOGGLE = 'grp:caps_toggle';
 
@@ -135,6 +169,40 @@ export function isUsableShortcut(text) {
 }
 
 /**
+ * @param {string|null} accel
+ * @returns {string|null} why a key option cannot use this key
+ */
+export function keyProblem(accel) {
+    if (!accel)
+        return 'Choose a key';
+    return isUsableShortcut(accel) ? null : 'The key needs Ctrl, Alt or Super';
+}
+
+/**
+ * @param {(key: string) => string[]} getStrv reads a GCM key
+ * @returns {{arm: string[], keys: Object<string, string|null>}} what the rules need
+ */
+export function optsFrom(getStrv) {
+    return {
+        arm: getStrv(KEYS.arm),
+        keys: Object.fromEntries(KEY_OPTIONS.map(o => [o.id, getStrv(o.accelKey)[0] ?? null])),
+    };
+}
+
+/**
+ * @param {string} id a key option
+ * @param {Object<string, string|null>} keys the key of each key option
+ * @param {string[]} ids the options to compare with
+ * @returns {string|null} the first of `ids` (not `id`) that has the same key
+ */
+export function sameKeyAs(id, keys, ids) {
+    const mine = normalizeAccel(keys[id] ?? '');
+    if (!mine)
+        return null;
+    return ids.find(other => other !== id && normalizeAccel(keys[other] ?? '') === mine) ?? null;
+}
+
+/**
  * @param {string} id option id
  * @param {string} option one element of xkb-options
  * @returns {boolean} the option must not be in xkb-options while `id` is on
@@ -155,7 +223,7 @@ export function xkbRequires(id) {
 /**
  * @param {string} id option id
  * @param {string} accel one accelerator of some keybinding
- * @param {{arm: string[], screenshotKey: string|null}} opts
+ * @param {{arm: string[], keys: Object<string, string|null>}} opts
  * @returns {boolean} the accelerator must be removed while `id` is on
  */
 export function bindingForbids(id, accel, opts) {
@@ -168,7 +236,6 @@ export function bindingForbids(id, accel, opts) {
     }
     if (id === 'ctrl-shift')
         return (opts.arm ?? []).some(a => normalizeAccel(a) === norm);
-    if (id === 'screenshot')
-        return !!opts.screenshotKey && normalizeAccel(opts.screenshotKey) === norm;
-    return false;
+    const mine = opts.keys?.[id];
+    return KEY_OPTIONS.some(o => o.id === id) && !!mine && normalizeAccel(mine) === norm;
 }

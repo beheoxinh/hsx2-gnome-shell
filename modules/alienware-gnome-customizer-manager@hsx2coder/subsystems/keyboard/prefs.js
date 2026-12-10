@@ -190,6 +190,8 @@ export function buildKeyboardPage(settings) {
         const now = GLib.get_monotonic_time() / 1000;
         let wait = null;
         for (const {id, key} of OPTIONS) {
+            if (!status.has(id))
+                continue;
             const on = settings.get_boolean(key);
             const entry = reported[id];
             if (!!entry?.on === on) {

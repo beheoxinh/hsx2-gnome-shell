@@ -19,7 +19,7 @@ const world = (over = {}) => ({
     xkbOptions: [], sources: 2, ibusTriggers: ['<Super>space'], bindings: [],
     overlayKey: null, superKeyMode: 1, ...over,
 });
-const opts = {arm: ARM_DEFAULT, screenshotKey: '<Shift><Super>s'};
+const opts = {arm: ARM_DEFAULT, keys: {screenshot: '<Shift><Super>s'}};
 const SHOT = {schema: 'org.gnome.shell.keybindings', dir: null, path: null, key: 'show-screenshot-ui', type: 'as'};
 const WM = {schema: 'org.gnome.desktop.wm.keybindings', dir: null, path: null, key: 'switch-input-source', type: 'as'};
 const C0 = {
@@ -61,7 +61,7 @@ export default [
     ['screenshot', () => {
         const w = world({bindings: [{ref: SHOT, value: ['<Super><Shift>S', 'Print']}]});
         eq(planConflicts('screenshot', w, opts), [lrm(SHOT, '<Super><Shift>S')], 'actions');
-        eq(planConflicts('screenshot', w, {...opts, screenshotKey: 's'}), [], 'unusable key clears nothing');
+        eq(planConflicts('screenshot', w, {...opts, keys: {screenshot: 's'}}), [], 'unusable key clears nothing');
     }],
     ['super', () => {
         eq(planConflicts('super', world({overlayKey: ''}), opts),
@@ -90,7 +90,7 @@ export default [
     }],
     ['owner after key change', () => {
         const a = lrm(SHOT, '<Shift><Super>s');
-        eq(ownerOf(a, null, {active: ['screenshot'], self: 'screenshot', opts: {...opts, screenshotKey: '<Super>p'}}), null, 'new key');
+        eq(ownerOf(a, null, {active: ['screenshot'], self: 'screenshot', opts: {...opts, keys: {screenshot: '<Super>p'}}}), null, 'new key');
         eq(ownerOf(a, null, {active: ['screenshot'], self: 'screenshot', opts}), 'screenshot', 'same key');
     }],
     ['problems', () => {
@@ -103,8 +103,8 @@ export default [
         assert(caps?.includes('Caps_Lock') && caps.includes('IBus Preferences'), `caps warning: ${caps}`);
         eq(problemsOf('ctrl-shift', world(), opts), {problem: null, warning: null}, 'live machine');
         eq(problemsOf('caps', world({ibusTriggers: null}), opts), {problem: null, warning: null}, 'no ibus');
-        eq(problemsOf('screenshot', world(), {...opts, screenshotKey: 's'}).problem, 'The key needs Ctrl, Alt or Super', 'unusable');
-        eq(problemsOf('screenshot', world(), {...opts, screenshotKey: null}).problem, 'Choose a key', 'none');
+        eq(problemsOf('screenshot', world(), {...opts, keys: {screenshot: 's'}}).problem, 'The key needs Ctrl, Alt or Super', 'unusable');
+        eq(problemsOf('screenshot', world(), {...opts, keys: {screenshot: null}}).problem, 'Choose a key', 'none');
         eq(problemsOf('screenshot', world(), opts), {problem: null, warning: null}, 'good key');
         eq(problemsOf('super', world({sources: 0}), opts), {problem: null, warning: null}, 'super');
     }],
