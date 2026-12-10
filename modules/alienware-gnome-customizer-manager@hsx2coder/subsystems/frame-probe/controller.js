@@ -173,6 +173,26 @@ export class FrameProbeController {
         } catch (e) {
             err ??= e;
         }
+        if (reason !== 'disable') {
+            this.#save(run, body, reason, err);
+            return;
+        }
+        // disable() runs in the lock path: only the recorder stops there. The
+        // two GSettings writes and the JSON work (1.3 ms of the 2.2 ms measured
+        // on the testbed) go to one low-priority idle. It holds the settings
+        // and the result only, and runs once; a shell killed first loses the
+        // cut run (spec §5.5).
+        this.#timers.idle(() => {
+            try {
+                this.#save(run, body, reason, err);
+            } catch (e) {
+                console.error('[frame-probe] saving the run cut by disable failed', e);
+            }
+            return false;
+        });
+    }
+
+    #save(run, body, reason, err) {
         if (!body) {
             this.#writeState({id: run.id, phase: 'error', error: errorText(err) ?? 'no data'});
             return;

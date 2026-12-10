@@ -17,6 +17,8 @@ import {FrameRecorder} from './recorder.js';
 const DEFAULT_TIMERS = Object.freeze({
     add: (ms, fn) => GLib.timeout_add(GLib.PRIORITY_DEFAULT, ms, fn),
     remove: id => GLib.source_remove(id),
+    /** one-shot, may outlive stop(): only the run cut by disable is saved here */
+    idle: fn => GLib.idle_add(GLib.PRIORITY_LOW, fn),
 });
 
 /** connector, display name, refresh rate and scale of a stage view */
@@ -84,7 +86,10 @@ export class FrameProbeSubsystem {
         this.#controller.start();
     }
 
-    /** saves a running measurement (stoppedBy 'disable'), then drops everything */
+    /**
+     * Stops a running measurement and drops everything. Its result
+     * (stoppedBy 'disable') is written from a low-priority idle afterwards.
+     */
     stop() {
         const controller = this.#controller;
         this.#controller = null;

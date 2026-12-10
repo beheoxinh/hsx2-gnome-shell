@@ -72,12 +72,20 @@ function fakeRecorders() {
 
 function fakeTimers() {
     const live = new Map();
+    const idles = [];
     let n = 0;
     return {
-        live,
+        live, idles,
         add(ms, fn) {
             live.set(++n, {ms, fn});
             return n;
+        },
+        idle(fn) {
+            idles.push(fn);
+        },
+        flushIdle() {
+            for (const fn of idles.splice(0))
+                fn();
         },
         remove(id) {
             live.delete(id);
@@ -202,13 +210,19 @@ export default [
         eq(state(), {id: N, phase: 'error', error: 'locked'}, 'locked');
         eq(timers.live.size, 0, 'no timer');
     }],
-    ['disable while recording saves partial without notify', () => {
-        const {c, s, timers, results, notes} = recording();
+    ['disable while recording saves partial from an idle, without notify', () => {
+        const {c, s, timers, results, state, rec, notes} = recording();
         c.stop();
-        eq(results()[0].stoppedBy, 'disable', 'stoppedBy');
-        eq(notes.length, 0, 'no notify');
-        eq(timers.live.size, 0, 'no timer');
+        eq(rec.made[0].recording, false, 'recorder stopped inside stop()');
         eq(s.h.length, 0, 'disconnected');
+        eq(timers.live.size, 0, 'no timer');
+        eq(results(), [], 'no settings write inside stop() (lock path)');
+        eq(state().phase, 'recording', 'state not written inside stop()');
+        eq(timers.idles.length, 1, 'one idle queued');
+        timers.flushIdle();
+        eq(results()[0].stoppedBy, 'disable', 'saved by the idle');
+        eq(state(), {id: N, phase: 'done'}, 'done');
+        eq(notes.length, 0, 'no notify');
     }],
     ['disable while waiting', () => {
         const {c, req, state, timers, results, s} = setup();
