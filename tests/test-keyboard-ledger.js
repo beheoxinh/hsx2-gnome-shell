@@ -109,6 +109,23 @@ export default [
             eq(t.snap(), {}, 'snapshot empty');
         }
     }],
+    // two options remove neighbours with no element left between them: the
+    // later entry only saw the list without the first removal, so the order
+    // must come from the earlier entry (testbed round trip, spec §7)
+    ['neighbours removed by two options: order back, any release order', async () => {
+        for (const start of [['x', 'y'], ['y', 'x']]) {
+            for (const order of [['p', 'q'], ['q', 'p']]) {
+                const t = setup(xkbKeys(start));
+                await t.ledger.apply('p', [rm('x')]);
+                await t.ledger.apply('q', [rm('y')]);
+                eq(t.value(XKB, 'xkb-options'), [], 'removed');
+                for (const id of order)
+                    eq(await t.ledger.release(id, none), [], `release ${id}`);
+                eq(t.value(XKB, 'xkb-options'), start, `start ${start}, release ${order}`);
+                eq(t.snap(), {}, 'snapshot empty');
+            }
+        }
+    }],
     ['user addition kept', async () => {
         const t = setup(xkbKeys(['grp:alt_shift_toggle', 'lv3:ralt_switch']));
         await t.ledger.apply('caps', [rm('grp:alt_shift_toggle'), add('grp:caps_toggle')]);

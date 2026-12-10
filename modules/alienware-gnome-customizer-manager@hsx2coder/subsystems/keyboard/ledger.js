@@ -6,7 +6,7 @@
 // An option may gain entries while it stays on (G2); Optimizer would replace
 // them, so the shell uses this ledger with the same change kinds.
 
-import {KINDS, parseSnapshot} from '../optimize/actions.js';
+import {KINDS, parseSnapshot, reinsert} from '../optimize/actions.js';
 
 /** the snapshot store over the GCM settings */
 export function keyboardStore(settings) {
@@ -86,6 +86,11 @@ export class KeyboardLedger {
             let entry;
             try {
                 entry = {action, prior: await kind.capture(action, this._backends)};
+                if (action.kind === 'gsetting-list') {
+                    const order = this._knownOrder(action, entry.prior.before);
+                    if (!same(order, entry.prior.before))
+                        entry.prior.order = order;
+                }
             } catch (e) {
                 failures.push(failText(action, e));
                 continue;
@@ -106,6 +111,30 @@ export class KeyboardLedger {
             }
         }
         return failures;
+    }
+
+    /**
+     * The list order as it was before any entry on this key: an earlier entry
+     * (of any option) saw the list before its own removal, a later one only
+     * after it. Without this, two options that removed neighbours and are
+     * released first-applied-first put them back swapped.
+     */
+    _knownOrder(action, before) {
+        let order = before;
+        for (const list of Object.values(this._read())) {
+            for (const {action: a, prior} of Array.isArray(list) ? list : []) {
+                if (a?.kind !== 'gsetting-list' || a.schema !== action.schema ||
+                    a.path !== action.path || a.key !== action.key)
+                    continue;
+                let merged = [...(prior?.order ?? prior?.before ?? [])];
+                for (const e of order) {
+                    if (!merged.includes(e))
+                        merged = reinsert(merged, e, order);
+                }
+                order = merged;
+            }
+        }
+        return order;
     }
 
     _drop(id, entry) {

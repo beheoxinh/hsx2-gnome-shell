@@ -145,6 +145,41 @@ export default [
         eq(t.get(XKB), ['grp:ctrl_shift_toggle', 'grp:alt_shift_toggle'], 'start list');
         eq(t.snapshot(), {}, 'snapshot empty');
     }],
+    // testbed round trip (spec §7): both options off in one pass must give
+    // the list back in its first order, whatever that order was
+    ['both on, both off in one pass: list order back', async () => {
+        for (const start of [['caps:escape', 'grp:ctrl_shift_toggle'], ['grp:ctrl_shift_toggle', 'caps:escape']]) {
+            const t = setup({xkb: start});
+            t.bools[KEYS.caps] = true;
+            t.bools[KEYS.ctrlShift] = true;
+            await t.controller.reconcile();
+            eq(t.get(XKB), ['grp:caps_toggle'], `both on from ${start}`);
+            t.bools[KEYS.caps] = false;
+            t.bools[KEYS.ctrlShift] = false;
+            await t.controller.reconcile();
+            eq(t.get(XKB), start, `both off from ${start}`);
+            eq(t.snapshot(), {}, 'snapshot empty');
+        }
+    }],
+    // the shell turns switches off one pass at a time (each key change runs a
+    // pass): any start order, any switch-off order
+    ['both on, then off one at a time: list order back', async () => {
+        for (const start of [['caps:escape', 'grp:ctrl_shift_toggle'], ['grp:ctrl_shift_toggle', 'caps:escape']]) {
+            for (const first of [KEYS.ctrlShift, KEYS.caps]) {
+                const t = setup({xkb: start});
+                t.bools[KEYS.caps] = true;
+                t.bools[KEYS.ctrlShift] = true;
+                await t.controller.reconcile();
+                t.bools[first] = false;
+                await t.controller.reconcile();
+                t.bools[KEYS.caps] = false;
+                t.bools[KEYS.ctrlShift] = false;
+                await t.controller.reconcile();
+                eq(t.get(XKB), start, `from ${start}, ${first} off first`);
+                eq(t.snapshot(), {}, 'snapshot empty');
+            }
+        }
+    }],
     ['G2 re-clear', async () => {
         const t = setup({xkb: ['grp:ctrl_shift_toggle']});
         t.bools[KEYS.ctrlShift] = true;

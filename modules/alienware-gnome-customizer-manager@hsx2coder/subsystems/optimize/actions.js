@@ -165,7 +165,7 @@ KINDS['gsetting-list'] = {
         const list = listOf(s, action);
         let next = list.filter(e => !action.add.includes(e));
         for (const e of action.remove)
-            next = reinsert(next, e, prior.before);
+            next = reinsert(next, e, prior.order ?? prior.before);
         if (same(next, list))
             return;
         const def = s.defaultValue?.(action.key);
