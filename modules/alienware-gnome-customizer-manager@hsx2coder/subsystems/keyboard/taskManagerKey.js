@@ -1,7 +1,8 @@
 // Keyboard Shortcut: a key of the user's choice opens the task manager,
-// Mission Center or else System Monitor (quick keys spec §3). Shell only.
+// Mission Center or else System Monitor (quick keys spec §4.5). Shell only.
 // mutter follows later changes of the key's value by itself, so a new key
-// needs no re-bind.
+// needs no re-bind. While bound, an install or a removal that changes whether
+// a task manager app exists asks for a pass, so the status follows it.
 
 import Meta from 'gi://Meta';
 import Shell from 'gi://Shell';
@@ -9,24 +10,19 @@ import Shell from 'gi://Shell';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 
 import {MODES} from './ctrlShift.js';
-import {KEYS, TASK_MANAGER_APPS} from './rules.js';
+import {KEYS} from './rules.js';
+import {TaskManagerApps} from './taskManagerApps.js';
 
 const NO_APP = 'Install Mission Center or System Monitor';
 
-/** @returns {Shell.App|null} the first task manager that is installed */
-function taskManager() {
-    const apps = Shell.AppSystem.get_default();
-    for (const id of TASK_MANAGER_APPS) {
-        const app = apps.lookup_app(id);
-        if (app)
-            return app;
-    }
-    return null;
-}
-
 export class TaskManagerKey {
-    constructor(settings) {
+    /**
+     * @param {Gio.Settings} settings the GCM settings
+     * @param {() => void} onAppsChanged asks for a pass
+     */
+    constructor(settings, onAppsChanged) {
         this._settings = settings;
+        this._apps = new TaskManagerApps(Shell.AppSystem.get_default(), onAppsChanged);
         this._bound = false;
     }
 
@@ -49,18 +45,19 @@ export class TaskManagerKey {
                 return 'GNOME refused the task manager key';
             this._bound = true;
         }
-        return taskManager() ? null : NO_APP;
+        return this._apps.watch() ? null : NO_APP;
     }
 
     _press() {
         try {
-            taskManager()?.activate();
+            this._apps.find()?.activate();
         } catch (e) {
             logError(e, '[GCM] task manager key failed');
         }
     }
 
     _unbind() {
+        this._apps.unwatch();
         if (!this._bound)
             return;
         Main.wm.removeKeybinding(KEYS.taskManagerKey);

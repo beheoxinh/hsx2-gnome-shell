@@ -1,6 +1,7 @@
 // Keyboard Shortcut: the shell side (spec §3, §5.4). Reconciles on enable,
-// on a change of a keyboard-* switch or key, and on a change of a setting a
-// pass judges. Idle cost: signal handlers only.
+// on a change of a keyboard-* switch or key, on a change of a setting a pass
+// judges, and when the task manager key's app appears or goes. Idle cost:
+// signal handlers only.
 
 import {Turns} from '../../../../lib/turns.js';
 
@@ -45,7 +46,7 @@ export class KeyboardSubsystem {
         const s = this._settings;
         this._ctrlShift = new CtrlShiftSwitcher(s);
         this._area = new AreaScreenshotKey(s);
-        this._taskManager = new TaskManagerKey(s);
+        this._taskManager = new TaskManagerKey(s, () => this._reconcile(false));
         this._controller = new KeyboardController({
             gcm: {
                 getBoolean: k => s.get_boolean(k),
