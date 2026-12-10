@@ -416,7 +416,7 @@ export const PanelManager = class {
         ],
         (settings, settingChanged) => {
           PanelSettings.clearCache(settingChanged)
-          this._reset()
+          this._scheduleReset()
         },
       ],
       [
