@@ -3,7 +3,7 @@
 // `world` and the ledger (ledger.js) carries out the actions.
 
 import {
-    OPTIONS, bindingForbids, isUsableShortcut, keyProblem, xkbForbids, xkbRequires,
+    KEY_OPTIONS, OPTIONS, bindingForbids, keyProblem, normalizeAccel, xkbForbids, xkbRequires,
 } from './rules.js';
 
 export const XKB = Object.freeze({schema: 'org.gnome.desktop.input-sources', dir: null, path: null, key: 'xkb-options'});
@@ -17,6 +17,8 @@ export const ALT_TAB = Object.freeze({
 export const NO_ANSWER_MS = 3000;
 
 const SOURCES_PROBLEM = 'Needs at least 2 input sources';
+const TOPBAR_PROBLEM = 'Turn on Top Bar: the clipboard history is part of it';
+const CLIPBOARD_KEYS_PROBLEM = 'Turn on keyboard shortcuts in Top Bar, Clipboard';
 
 /**
  * @typedef {{schema: string, dir: string|null, path: string|null, key: string, type: 'as'|'s'}} BindingRef
@@ -24,16 +26,20 @@ const SOURCES_PROBLEM = 'Needs at least 2 input sources';
  *   xkbOptions: string[], sources: number, ibusTriggers: string[]|null,
  *   bindings: {ref: BindingRef, value: string[]|string}[],
  *   overlayKey: string|null, superKeyMode: number|null,
- * }} World  overlayKey null: not repaired in this pass; superKeyMode null: no Alt-Tab
- * @typedef {{arm: string[], screenshotKey: string|null}} Opts
+ *   clipboard: {topbar: boolean|null, keybindings: boolean|null},
+ * }} World  overlayKey null: not repaired in this pass; superKeyMode null: no Alt-Tab;
+ *   clipboard null values: the key could not be read
+ * @typedef {{arm: string[], keys: Object<string, string|null>}} Opts
  */
 
 const where = r => ({schema: r.schema, dir: r.dir ?? null, path: r.path ?? null});
 const isAt = (action, place) => action.schema === place.schema && action.key === place.key;
+const isKeyOption = id => KEY_OPTIONS.some(o => o.id === id);
+const targetOf = id => OPTIONS.find(o => o.id === id)?.target ?? null;
 
-// the screenshot option clears nothing while its key is unusable
+// a key option clears nothing while its key is unusable
 function bindingOpts(id, opts) {
-    return id === 'screenshot' && !isUsableShortcut(opts.keys?.screenshot ?? '') ? null : opts;
+    return isKeyOption(id) && keyProblem(opts.keys?.[id] ?? null) ? null : opts;
 }
 
 /**
@@ -64,7 +70,19 @@ export function planConflicts(id, world, opts) {
     const o = bindingOpts(id, opts);
     if (!o)
         return actions;
+    // a key option with a target adds its key there (a missing target
+    // still gets the action: the ledger reports why it failed)
+    const target = targetOf(id);
+    if (target) {
+        const key = o.keys[id];
+        const at = world.bindings.find(b => isAt(b.ref, target));
+        const has = Array.isArray(at?.value) && at.value.some(e => normalizeAccel(e) === normalizeAccel(key));
+        if (!has)
+            actions.push({kind: 'gsetting-list', ...where(target), key: target.key, remove: [], add: [key]});
+    }
     for (const {ref, value} of world.bindings) {
+        if (target && isAt(ref, target))
+            continue;
         if (ref.type === 's') {
             if (typeof value === 'string' && bindingForbids(id, value, o))
                 actions.push({kind: 'gsetting', ...where(ref), key: ref.key, type: 's', target: ''});
@@ -89,6 +107,10 @@ function needs(id, action, prior, opts) {
     const o = bindingOpts(id, opts);
     if (!o)
         return false;
+    // its own target: only the add of its current key is its own
+    const target = targetOf(id);
+    if (target && isAt(action, target))
+        return action.kind === 'gsetting-list' && (action.add ?? []).some(e => bindingForbids(id, e, o));
     if (action.kind === 'gsetting-list')
         return (action.remove ?? []).some(e => bindingForbids(id, e, o));
     if (action.kind === 'gsetting' && action.type === 's')
@@ -117,13 +139,22 @@ export function ownerOf(action, prior, {active, self, opts}) {
 
 /**
  * @param {string} id option id
- * @param {World} world
+ * @param {World|null} world null: only the key of a key option is judged
  * @param {Opts} opts
  * @returns {{problem: string|null, warning: string|null}}
  */
 export function problemsOf(id, world, opts) {
-    if (id === 'screenshot')
-        return {problem: keyProblem(opts.keys?.screenshot ?? null), warning: null};
+    if (isKeyOption(id)) {
+        const problem = keyProblem(opts.keys?.[id] ?? null);
+        if (problem || id !== 'clipboard' || !world)
+            return {problem, warning: null};
+        // the switch still adds the key: it works once Top Bar is back
+        if (world.clipboard?.topbar === false)
+            return {problem: TOPBAR_PROBLEM, warning: null};
+        if (world.clipboard?.keybindings === false)
+            return {problem: CLIPBOARD_KEYS_PROBLEM, warning: null};
+        return {problem: null, warning: null};
+    }
     if (id !== 'caps' && id !== 'ctrl-shift')
         return {problem: null, warning: null};
     const problem = world.sources < 2 ? SOURCES_PROBLEM : null;

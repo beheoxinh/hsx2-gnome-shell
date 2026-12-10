@@ -1,6 +1,8 @@
 // Keyboard Shortcut: which changes each option plans, who owns an undo entry,
 // and the status texts. Pure: worlds are plain objects.
-import {ARM_DEFAULT} from '../modules/alienware-gnome-customizer-manager@hsx2coder/subsystems/keyboard/rules.js';
+import {
+    ALWAYS_ON_TOP, ARM_DEFAULT, CLIPBOARD_TOGGLE,
+} from '../modules/alienware-gnome-customizer-manager@hsx2coder/subsystems/keyboard/rules.js';
 import {
     ALT_TAB, MUTTER, NO_ANSWER_MS, XKB, ownerOf, planConflicts, problemsOf, statusEntry, statusText, summarize,
 } from '../modules/alienware-gnome-customizer-manager@hsx2coder/subsystems/keyboard/planner.js';
@@ -17,9 +19,16 @@ function eq(a, b, msg) {
 
 const world = (over = {}) => ({
     xkbOptions: [], sources: 2, ibusTriggers: ['<Super>space'], bindings: [],
-    overlayKey: null, superKeyMode: 1, ...over,
+    overlayKey: null, superKeyMode: 1, clipboard: {topbar: true, keybindings: true}, ...over,
 });
 const opts = {arm: ARM_DEFAULT, keys: {screenshot: '<Shift><Super>s'}};
+const qk = {arm: ARM_DEFAULT, keys: {
+    screenshot: '<Shift><Super>s', clipboard: '<Super>v', 'task-manager': '<Control><Shift>Escape',
+    'always-on-top': '<Shift><Super>t',
+}};
+const TRAY = {schema: 'org.gnome.shell.keybindings', dir: null, path: null, key: 'toggle-message-tray', type: 'as'};
+const CLIP = {...CLIPBOARD_TOGGLE, type: 'as'};
+const TOP = {...ALWAYS_ON_TOP, type: 'as'};
 const SHOT = {schema: 'org.gnome.shell.keybindings', dir: null, path: null, key: 'show-screenshot-ui', type: 'as'};
 const WM = {schema: 'org.gnome.desktop.wm.keybindings', dir: null, path: null, key: 'switch-input-source', type: 'as'};
 const C0 = {
@@ -29,6 +38,7 @@ const C0 = {
 const xrm = e => ({kind: 'gsetting-list', ...XKB, remove: [e], add: []});
 const xadd = e => ({kind: 'gsetting-list', ...XKB, remove: [], add: [e]});
 const lrm = (ref, e) => ({kind: 'gsetting-list', schema: ref.schema, dir: ref.dir, path: ref.path, key: ref.key, remove: [e], add: []});
+const ladd = (ref, e) => ({kind: 'gsetting-list', schema: ref.schema, dir: ref.dir, path: ref.path, key: ref.key, remove: [], add: [e]});
 
 export default [
     ['caps, live machine', () => {
@@ -72,6 +82,53 @@ export default [
             [{kind: 'gsetting', ...ALT_TAB, type: 'i', target: 1}], 'alt-tab mode');
         eq(planConflicts('super', world({superKeyMode: null}), opts), [], 'no alt-tab');
         eq(planConflicts('super', world({bindings: [{ref: WM, value: ['<Super>a']}]}), opts), [], 'no bindings');
+    }],
+    ['clipboard, live machine', () => {
+        const w = world({bindings: [{ref: TRAY, value: ['<Super>v', '<Super>m']}, {ref: CLIP, value: ['<Control>F9']}]});
+        eq(planConflicts('clipboard', w, qk), [ladd(CLIP, '<Super>v'), lrm(TRAY, '<Super>v')], 'add to target, clear tray');
+    }],
+    ['clipboard, key already in target', () => {
+        eq(planConflicts('clipboard', world({bindings: [{ref: CLIP, value: ['<super>V']}]}), qk), [], 'own target untouched');
+    }],
+    ['clipboard, target not installed', () => {
+        eq(planConflicts('clipboard', world(), qk), [ladd(CLIP, '<Super>v')], 'the ledger reports the failure');
+    }],
+    ['always-on-top clears a custom shortcut', () => {
+        const w = world({bindings: [{ref: TOP, value: []}, {ref: C0, value: '<Shift><Super>t'}]});
+        eq(planConflicts('always-on-top', w, qk), [ladd(TOP, '<Shift><Super>t'),
+            {kind: 'gsetting', schema: C0.schema, dir: null, path: C0.path, key: 'binding', type: 's', target: ''}], 'add + clear');
+    }],
+    ['task-manager clears only', () => {
+        const w = world({bindings: [{ref: TRAY, value: ['<Control><Shift>Escape']}]});
+        eq(planConflicts('task-manager', w, qk), [lrm(TRAY, '<Control><Shift>Escape')], 'no target');
+    }],
+    ['key options with an unusable key plan nothing', () => {
+        for (const id of ['clipboard', 'task-manager', 'always-on-top'])
+            eq(planConflicts(id, world({bindings: [{ref: TRAY, value: ['v']}]}), {...qk, keys: {...qk.keys, [id]: 'v'}}), [], id);
+    }],
+    ['owner: a key change gives the old key back', () => {
+        const ctx = key => ({active: ['clipboard'], self: 'clipboard', opts: {...qk, keys: {...qk.keys, clipboard: key}}});
+        for (const a of [ladd(CLIP, '<Super>v'), lrm(TRAY, '<Super>v')]) {
+            eq(ownerOf(a, {}, ctx('<Super>v')), 'clipboard', `kept ${a.key}`);
+            eq(ownerOf(a, {}, ctx('<Super>c')), null, `released ${a.key}`);
+        }
+        // nobody else keeps a target add
+        eq(ownerOf(ladd(CLIP, '<Super>v'), {}, {active: ['screenshot', 'task-manager', 'always-on-top'], self: 'clipboard',
+            opts: {...qk, keys: {...qk.keys, 'task-manager': '<Super>v'}}}), null, 'clipboard off');
+    }],
+    ['problems: key options', () => {
+        const p = (id, over, keys = {}) => problemsOf(id, over === null ? null : world(over), {...qk, keys: {...qk.keys, ...keys}}).problem;
+        eq(p('clipboard', {clipboard: {topbar: false, keybindings: true}}), 'Turn on Top Bar: the clipboard history is part of it', 'top bar');
+        eq(p('clipboard', {clipboard: {topbar: true, keybindings: false}}), 'Turn on keyboard shortcuts in Top Bar, Clipboard', 'keybindings');
+        eq(p('clipboard', {clipboard: {topbar: null, keybindings: null}}), null, 'unknown is not a problem');
+        eq(p('clipboard', {}), null, 'fine');
+        eq(p('clipboard', {clipboard: {topbar: false, keybindings: true}}, {clipboard: null}), 'Choose a key', 'key first');
+        eq(p('task-manager', null, {'task-manager': 's'}), 'The key needs Ctrl, Alt or Super', 'no world needed');
+        eq(p('always-on-top', {clipboard: {topbar: false, keybindings: false}}), null, 'top bar is a clipboard matter');
+    }],
+    ['summary lines for the quick keys', () => {
+        eq(summarize([{action: ladd(CLIP, '<Super>v')}, {action: lrm(TRAY, '<Super>v')}]),
+            ['toggle-menu +<Super>v', 'toggle-message-tray −<Super>v'], 'lines');
     }],
     ['owner hand-over', () => {
         eq(ownerOf(xrm('grp:ctrl_shift_toggle'), null, {active: ['ctrl-shift'], self: 'caps', opts}), 'ctrl-shift', 'taken over');
