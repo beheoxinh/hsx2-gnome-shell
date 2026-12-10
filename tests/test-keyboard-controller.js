@@ -3,7 +3,9 @@
 import {KeyboardController} from '../modules/alienware-gnome-customizer-manager@hsx2coder/subsystems/keyboard/controller.js';
 import {KeyboardLedger} from '../modules/alienware-gnome-customizer-manager@hsx2coder/subsystems/keyboard/ledger.js';
 import {ALT_TAB, MUTTER, XKB} from '../modules/alienware-gnome-customizer-manager@hsx2coder/subsystems/keyboard/planner.js';
-import {ARM_DEFAULT, KEYS} from '../modules/alienware-gnome-customizer-manager@hsx2coder/subsystems/keyboard/rules.js';
+import {
+    ALWAYS_ON_TOP, ARM_DEFAULT, CLIPBOARD_TOGGLE, KEYS, OPTIONS,
+} from '../modules/alienware-gnome-customizer-manager@hsx2coder/subsystems/keyboard/rules.js';
 
 function assert(cond, msg) {
     if (!cond)
@@ -17,13 +19,17 @@ function eq(a, b, msg) {
 
 const WM = {schema: 'org.gnome.desktop.wm.keybindings', dir: null, path: null, key: 'switch-input-source', type: 'as'};
 const SHOT = {schema: 'org.gnome.shell.keybindings', dir: null, path: null, key: 'show-screenshot-ui', type: 'as'};
+const TRAY = {schema: 'org.gnome.shell.keybindings', dir: null, path: null, key: 'toggle-message-tray', type: 'as'};
+const CLIP = {...CLIPBOARD_TOGGLE, type: 'as'};
+const TOP = {...ALWAYS_ON_TOP, type: 'as'};
 
 /** @param {{xkb?: string[], shot?: string[], overlay?: string}} start */
 function setup({xkb = [], shot = ['Print'], overlay} = {}) {
     const keys = {
         [XKB.schema]: {'xkb-options': {default: [], value: xkb, userSet: true}},
-        [WM.schema]: {[WM.key]: {default: ['<Super>space']}},
-        [SHOT.schema]: {[SHOT.key]: {default: ['Print'], value: shot, userSet: true}},
+        [WM.schema]: {[WM.key]: {default: ['<Super>space']}, [TOP.key]: {default: []}},
+        [SHOT.schema]: {[SHOT.key]: {default: ['Print'], value: shot, userSet: true}, [TRAY.key]: {default: ['<Super>v', '<Super>m']}},
+        [CLIP.schema]: {[CLIP.key]: {default: ['<Control>F9']}},
         [MUTTER.schema]: {[MUTTER.key]: {default: 'Super_L', value: overlay, userSet: overlay !== undefined}},
         [ALT_TAB.schema]: {[ALT_TAB.key]: {default: 1}},
     };
@@ -58,8 +64,16 @@ function setup({xkb = [], shot = ['Print'], overlay} = {}) {
         keys[place.schema][place.key].userSet = true;
     };
 
+    // every fake key as the pass sees it: value and whether it is user set
+    const dump = () => JSON.stringify(Object.entries(keys).map(([schema, k]) =>
+        [schema, Object.keys(k).map(key => [key, k[key].userSet ? k[key].value : k[key].default, !!k[key].userSet])]));
+
     const bools = {};
-    const strv = {[KEYS.arm]: [...ARM_DEFAULT], [KEYS.screenshotKey]: ['<Shift><Super>s']};
+    const strv = {
+        [KEYS.arm]: [...ARM_DEFAULT], [KEYS.screenshotKey]: ['<Shift><Super>s'], [KEYS.clipboardKey]: ['<Super>v'],
+        [KEYS.taskManagerKey]: ['<Control><Shift>Escape'], [KEYS.alwaysOnTopKey]: ['<Shift><Super>t'],
+    };
+    const clip = {topbar: true, keybindings: true};
     const strings = {[KEYS.snapshot]: '', [KEYS.status]: ''};
     const gcmLog = {reads: 0, setString: []};
     const gcm = {
@@ -86,6 +100,7 @@ function setup({xkb = [], shot = ['Print'], overlay} = {}) {
             bindings: refs.map(ref => ({ref, value: get(ref)})),
             overlayKey: fixOverlayKey ? get(MUTTER) : null,
             superKeyMode: get(ALT_TAB),
+            clipboard: {...clip},
         };
     };
     const part = () => ({calls: [], fail: null, sync(on) {
@@ -94,10 +109,10 @@ function setup({xkb = [], shot = ['Print'], overlay} = {}) {
             throw new Error(this.fail);
         return null;
     }});
-    const runtime = {ctrlShift: part(), screenshot: part()};
-    const controller = new KeyboardController({gcm, ledger, readRefs: () => [WM, SHOT], readWorld, runtime});
+    const runtime = {ctrlShift: part(), screenshot: part(), taskManager: part()};
+    const controller = new KeyboardController({gcm, ledger, readRefs: () => [WM, SHOT, TRAY, CLIP, TOP], readWorld, runtime});
     return {
-        controller, ledger, runtime, log, hooks, bools, strv, gcmLog, get, external,
+        controller, ledger, runtime, log, hooks, bools, strv, gcmLog, get, external, clip, dump,
         status: () => JSON.parse(strings[KEYS.status] || '{}'),
         snapshot: () => JSON.parse(strings[KEYS.snapshot] || '{}'),
         worldReads: () => worldReads,
@@ -220,6 +235,109 @@ export default [
         eq(t.runtime.screenshot.calls, [false], 'runtime off');
         eq(t.status().screenshot.state, 'problem', 'problem');
         eq(t.get(SHOT), ['s'], 'nothing cleared');
+    }],
+    ['clipboard on, then off: tray and menu back', async () => {
+        const t = setup();
+        t.bools[KEYS.clipboard] = true;
+        await t.controller.reconcile();
+        eq(t.get(TRAY), ['<Super>m'], 'tray cleared');
+        eq(t.get(CLIP), ['<Control>F9', '<Super>v'], 'menu key added');
+        eq(t.status().clipboard.state, 'active', 'active');
+        eq(t.status().clipboard.changed, ['toggle-menu +<Super>v', 'toggle-message-tray −<Super>v'], 'changed');
+        t.bools[KEYS.clipboard] = false;
+        await t.controller.reconcile();
+        eq(t.get(TRAY), ['<Super>v', '<Super>m'], 'tray back in order');
+        eq(t.get(CLIP), ['<Control>F9'], 'menu back');
+        eq(t.snapshot(), {}, 'snapshot empty');
+    }],
+    ['clipboard key change while on', async () => {
+        const t = setup();
+        t.bools[KEYS.clipboard] = true;
+        await t.controller.reconcile();
+        t.strv[KEYS.clipboardKey] = ['<Super>c'];
+        await t.controller.reconcile();
+        eq(t.get(TRAY), ['<Super>v', '<Super>m'], 'old key back');
+        eq(t.get(CLIP), ['<Control>F9', '<Super>c'], 'only the new key');
+        eq(t.status().clipboard.changed, ['toggle-menu +<Super>c'], 'changed');
+    }],
+    ['key already in target stays after off', async () => {
+        const t = setup();
+        t.external(CLIP, ['<Control>F9', '<Super>v']);
+        t.bools[KEYS.clipboard] = true;
+        await t.controller.reconcile();
+        t.bools[KEYS.clipboard] = false;
+        await t.controller.reconcile();
+        eq(t.get(CLIP), ['<Control>F9', '<Super>v'], 'not ours, not removed');
+        eq(t.get(TRAY), ['<Super>v', '<Super>m'], 'tray back');
+    }],
+    ['same key twice: the later option waits', async () => {
+        const t = setup();
+        t.strv[KEYS.alwaysOnTopKey] = ['<Super>v'];
+        t.bools[KEYS.clipboard] = t.bools[KEYS.alwaysOnTop] = true;
+        await t.controller.reconcile();
+        eq(t.status()['always-on-top'], {on: true, state: 'problem', reason: 'Same key as "Clipboard history"', changed: []}, 'problem');
+        eq(t.status().clipboard.state, 'active', 'the first one works');
+        eq(t.get(TOP), [], 'nothing added');
+        const writes = t.log.length;
+        await t.controller.reconcile();
+        eq(t.log.length, writes, 'no writes on the next pass');
+        // the first one off: the second one takes the key
+        t.bools[KEYS.clipboard] = false;
+        await t.controller.reconcile();
+        eq(t.get(TOP), ['<Super>v'], 'on top key added');
+        eq(t.get(CLIP), ['<Control>F9'], 'menu back');
+        eq(t.get(TRAY), ['<Super>m'], 'tray still cleared');
+        eq(t.status()['always-on-top'].state, 'active', 'active');
+    }],
+    ['same key twice: runtime options wait too', async () => {
+        const t = setup();
+        t.strv[KEYS.taskManagerKey] = ['<Shift><Super>s'];
+        t.bools[KEYS.screenshot] = t.bools[KEYS.taskManager] = true;
+        await t.controller.reconcile();
+        eq(t.runtime.screenshot.calls.at(-1), true, 'screenshot bound');
+        eq(t.runtime.taskManager.calls.at(-1), false, 'task manager not bound');
+        eq(t.status()['task-manager'].reason, 'Same key as "Area screenshot key"', 'reason');
+    }],
+    ['task manager runtime follows switch and key', async () => {
+        const t = setup();
+        t.bools[KEYS.taskManager] = true;
+        await t.controller.reconcile();
+        eq(t.runtime.taskManager.calls.at(-1), true, 'bound');
+        t.strv[KEYS.taskManagerKey] = ['s'];
+        await t.controller.reconcile();
+        eq(t.runtime.taskManager.calls.at(-1), false, 'unbound');
+        eq(t.status()['task-manager'].reason, 'The key needs Ctrl, Alt or Super', 'problem');
+        t.bools[KEYS.taskManager] = false;
+        await t.controller.reconcile();
+        eq(t.runtime.taskManager.calls.at(-1), false, 'off');
+    }],
+    ['top bar off: clipboard problem but changes kept', async () => {
+        const t = setup();
+        t.clip.topbar = false;
+        t.bools[KEYS.clipboard] = true;
+        await t.controller.reconcile();
+        eq(t.status().clipboard.reason, 'Turn on Top Bar: the clipboard history is part of it', 'problem');
+        eq(t.get(CLIP), ['<Control>F9', '<Super>v'], 'still added');
+        t.clip.topbar = true;
+        await t.controller.reconcile();
+        eq(t.status().clipboard.state, 'active', 'active once Top Bar is back');
+    }],
+    ['all seven on, then all off: every key back', async () => {
+        const t = setup({xkb: ['grp:alt_shift_toggle', 'caps:escape'], shot: ['<Shift><Super>s', 'Print'], overlay: 'Super_L'});
+        t.external(TRAY, ['<Super>v', '<Control><Shift>Escape', '<Super>m', '<Shift><Super>t']);
+        const start = t.dump();
+        for (const o of OPTIONS)
+            t.bools[o.key] = true;
+        await t.controller.reconcile({fixOverlayKey: true});
+        eq(OPTIONS.map(o => t.status()[o.id].state), OPTIONS.map(() => 'active'), 'all active');
+        eq(t.get(TRAY), ['<Super>m'], 'tray cleared of three keys');
+        eq(t.get(TOP), ['<Shift><Super>t'], 'on top key');
+        eq(t.get(SHOT), ['Print'], 'screenshot key cleared');
+        for (const o of OPTIONS)
+            t.bools[o.key] = false;
+        await t.controller.reconcile();
+        eq(t.dump(), start, 'every key back');
+        eq(t.snapshot(), {}, 'snapshot empty');
     }],
     ['failsafe: runtime throws', async () => {
         const t = setup({xkb: ['caps:escape']});
