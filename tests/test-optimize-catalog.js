@@ -91,6 +91,15 @@ export default [
             assert(item.loss !== 'function' && (item.evidence.kind !== 'none' || item.loss === 'none'), `${item.id} cannot be recommended`);
         assert(CATALOG.find(i => i.id === 'still-busy-pointer')?.recommended, 'the still pointer is recommended');
     }],
+    ['the testbed A/B decides the three "by testbed" items (spec §5.3, Task 7)', () => {
+        const by = id => CATALOG.find(i => i.id === id);
+        for (const id of ['animation-faster', 'no-app-grid-workspaces', 'sysmon-slower'])
+            assert(by(id).evidence.kind === 'testbed' && /^Measured on the testbed/.test(by(id).evidence.text), `${id}: testbed evidence`);
+        assert(by('sysmon-slower').recommended, 'sysmon-slower passed: idle frames/s 6 -> 3.75, ranges apart');
+        assert(!by('animation-faster').recommended, 'animation-faster failed: late frames 23 -> 21, ranges overlap');
+        assert(!by('no-app-grid-workspaces').recommended && /no difference/.test(by('no-app-grid-workspaces').evidence.text),
+            'no-app-grid-workspaces failed and says so');
+    }],
     ['the evidence label never claims a measurement without numbers', () => {
         for (const item of CATALOG.filter(i => i.evidence.kind !== 'none'))
             assert(/\d/.test(item.evidence.text) && /^Measured/.test(item.evidence.text), `${item.id}: "${item.evidence.text}"`);

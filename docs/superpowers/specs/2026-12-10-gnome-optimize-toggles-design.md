@@ -138,9 +138,9 @@ vẫn biết app đang bận; chỉ chuyển động mất đi.
 
 | id | Đổi gì | Đích | Bằng chứng | Đánh đổi | Đề xuất |
 |---|---|---|---|---|---|
-| `index-not-on-battery` | `org.freedesktop.Tracker3.Miner.Files index-on-battery` | true → false | Chưa đo. LocalSearch dùng 3,6 s CPU và 70,7 MB trong 18,7 phút đầu | Khi chạy pin, file mới chưa tìm được cho đến khi cắm sạc | Không (chưa đo, và đánh đổi là chức năng) |
+| ~~`index-not-on-battery`~~ | `org.freedesktop.Tracker3.Miner.Files index-on-battery` | true → false | [sau khi làm] **Bỏ khỏi danh mục.** FACT: schema đánh dấu key này deprecated, và `/usr/libexec/localsearch-3` không chứa chuỗi `index-on-battery`. Toggle sẽ đổi một key không ai đọc | — | — |
 | `index-personal-folders` | `index-recursive-directories` | `['$HOME']` (mặc định của distro) → 6 thư mục XDG (`&DESKTOP`, `&DOCUMENTS`, `&DOWNLOAD`, `&MUSIC`, `&PICTURES`, `&VIDEOS`) | FACT: đang index cả các repo và `node_modules`; CPU đo được nhỏ | Files và overview tìm được ít file hơn | Không |
-| `no-calendar-reminders` | autostart `org.gnome.Evolution-alarm-notify` | đang chạy → không chạy | Đo trên máy này: 37,4 MB, 0,7 s CPU trong 18,7 phút | Mất popup nhắc lịch | Không |
+| `no-calendar-reminders` | autostart `org.gnome.Evolution-alarm-notify`; [sau khi làm] chặn bằng mask unit `evolution-alarm-notify.service` rồi stop | đang chạy → không chạy | Đo trên máy này: 37,4 MB, 0,7 s CPU trong 18,7 phút | Mất popup nhắc lịch | Không |
 | `no-remote-desktop` | `org.gnome.desktop.remote-desktop.rdp enable`, `.vnc enable`, unit `gnome-remote-desktop.service` | đang bật → tắt | Đo trên máy này: 26,0 MB, 0,14 s CPU trong 18,7 phút | Không truy cập máy này từ xa được nữa (RDP và VNC hiện đang bật) | Không |
 
 Với hai dòng service cuối, trang đọc RAM và CPU của unit qua D-Bus một lần mỗi
@@ -179,6 +179,46 @@ Chỉ số cho từng mục:
   cập nhật (lúc đó mỗi khung là một lần redraw top bar).
 
 Builder chạy phép đo này trong lúc làm, không chờ người dùng.
+
+**[sau khi làm] Kết quả testbed (2026-12-10).** Shell headless có 3 màn ảo
+240/60/100 Hz và bộ extension thật. Có 4 trạng thái, mỗi trạng thái 3 lần,
+chạy xen kẽ. Trạng thái "base" (`animation` 1, `workspaces-in-app-grid` true,
+net 1000 ms, cpu 1500 ms) là trạng thái tắt của cả ba mục. Mỗi lần đo có ba
+lượt probe:
+
+- mở và đóng overview 10 lần;
+- mở và đóng app grid 10 lần;
+- 12 s đứng yên, chỉ system monitor cập nhật.
+
+Số trong bảng là trung vị, trong ngoặc là min–max. Script nằm ở
+`.git/claude-wip/testbed/probe/opt-ab.js` và `tools/opt-sum.py`.
+
+| Mục | Chỉ số | Tắt | Bật | Kết luận |
+|---|---|---|---|---|
+| `animation-faster` | overview `late.sumMs` | 133.5 (109.6–200.4) | 95.9 (91.4–96.1) | giảm 28%, không chồng |
+| | overview số khung trễ | 23 (21–25) | 21 (21–22) | giảm 9%, chồng |
+| | app grid `late.sumMs` | 143.2 (134.7–162.4) | 165.5 (140.9–170.7) | tăng 16%, chồng |
+| | app grid số khung trễ | 34 (28–39) | 28 (27–29) | giảm 18%, chồng |
+| `no-app-grid-workspaces` | app grid `late.sumMs` | 143.2 (134.7–162.4) | 129.9 (91.7–143.5) | giảm 9%, chồng |
+| | app grid số khung trễ | 34 (28–39) | 40 (36–45) | tăng 18%, chồng |
+| `sysmon-slower` | frame/s khi đứng yên (3 màn) | 6 (5.5–6.5) | 3.75 (3.75–4.25) | giảm 38%, không chồng |
+
+Cách đọc quy tắc: mục 5.3 liệt kê hai chỉ số, nên cả hai phải đạt trên cùng
+một thao tác.
+
+Theo cách đọc đó:
+
+- `sysmon-slower` có tác dụng, nên là đề xuất.
+- `animation-faster` không có tác dụng. Overview vẽ ít hơn 37% frame và tổng
+  ms trễ giảm, nhưng số khung trễ không đổi. App grid không khác. Mục này
+  không là đề xuất.
+- `no-app-grid-workspaces` không có tác dụng. Nhãn của nó ghi "no difference".
+
+Round trip trên testbed: Apply recommended, rồi áp dụng 7 mục không có unit,
+rồi Restore all. `dconf dump /` trước và sau giống hệt nhau, trừ
+`optimize-snapshot`, và theme `-static` đã bị xoá. Hai mục có unit được kiểm
+bằng test với backend giả và bằng self-test trên systemd user thật. Bus
+testbed không có systemd user manager.
 
 ### 5.4 Áp dụng và khôi phục
 
@@ -297,7 +337,8 @@ Gnome Optimize
 ### Quyết định của người viết doc (người dùng đã duyệt cùng spec)
 
 - Danh mục 10 mục ở mục 5.2 và giá trị đích: Faster (4); net 2000 ms; cpu
-  3000 ms; 6 thư mục XDG.
+  3000 ms; 6 thư mục XDG. [sau khi làm] Còn 9 mục: `index-not-on-battery` bị
+  bỏ (xem dòng của nó ở mục 5.2).
 - Quy tắc "đề xuất" ở mục 5.3, ngưỡng "có tác dụng" (giảm ≥ 20%, 3 lần đo,
   không chồng khoảng); ba mục chờ testbed.
 - `index-not-on-battery` không là đề xuất: chưa đo, và khi chạy pin file mới
@@ -348,7 +389,8 @@ Gnome Optimize
 - Bố cục widget chi tiết, chữ hiển thị chính xác, cách tách hàm.
 - Đường khởi động của `evolution-alarm-notify` và cách chặn nó (mục 5.4).
 - LocalSearch có đọc lại setting ngay không. Nếu không, dòng ghi "takes
-  effect after the next login".
+  effect after the next login". [sau khi làm] Có đọc lại ngay: LocalSearch 3
+  nối `changed::index-recursive-directories`, nên dòng không cần ghi chú này.
 
 Đã kiểm tra (reviewer): system monitor của topbar đọc
 `system-monitor-next-applet` và khởi động lại timer khi

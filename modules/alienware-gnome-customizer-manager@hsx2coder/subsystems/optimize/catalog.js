@@ -13,7 +13,9 @@
  * Rule for `recommended` (spec §5.3): the loss is only in the look, and the
  * effect was measured (here or on the testbed) or there is no loss at all.
  * Titles name the optimization, so a switch that is on means "optimized".
- * "Here" numbers: live audit and probe run of 2026-12-10.
+ * "Here" numbers: live audit and probe run of 2026-12-10. "Testbed" numbers:
+ * headless shell A/B of 2026-12-10, 3 runs per state; an effect needs both
+ * metrics of an item to drop by 20% or more at the median with apart ranges.
  *
  * Left out: Tracker3 `index-on-battery` (deprecated; LocalSearch 3 no longer
  * reads it, so switching it would change nothing).
@@ -40,7 +42,7 @@ export const CATALOG = [
         subtitle: N_('Animation speed (animation): GNOME default → Faster'),
         tradeoff: N_('shorter effects'),
         loss: 'look',
-        evidence: {kind: 'none', text: N_('Not measured yet. Shorter effects leave fewer frames that can run late; the first frame of the overview (70.5 ms here) does not get lighter')},
+        evidence: {kind: 'testbed', text: N_('Measured on the testbed, 10 openings, median of 3 runs: the overview draws 37% fewer frames and spends 133.5 → 95.9 ms over the frame budget, but as many frames run late (23 → 21); the app grid shows no difference')},
         recommended: false,
         actions: [{kind: 'gsetting', schema: GCM, dir: 'gcm', key: 'animation', type: 'i', target: 4}],
     },
@@ -51,7 +53,7 @@ export const CATALOG = [
         subtitle: N_('workspaces-in-app-grid: on → off'),
         tradeoff: N_('no workspace row above the app grid'),
         loss: 'look',
-        evidence: {kind: 'none', text: N_('Not measured yet. The app grid should draw fewer workspace thumbnails')},
+        evidence: {kind: 'testbed', text: N_('Measured on the testbed: no difference. 10 app grid openings, median of 3 runs: 34 → 40 late frames, 143.2 → 129.9 ms over the frame budget, and the ranges overlap')},
         recommended: false,
         actions: [{kind: 'gsetting', schema: GCM, dir: 'gcm', key: 'workspaces-in-app-grid', type: 'b', target: false}],
     },
@@ -73,8 +75,8 @@ export const CATALOG = [
         subtitle: N_('System monitor refresh: network 1 → 2 s, CPU 1.5 → 3 s'),
         tradeoff: N_('the numbers update half as often'),
         loss: 'look',
-        evidence: {kind: 'here', text: N_('Measured here before the no-relayout fix: each update redrew the top bar of every panel, about 3 relayouts/s. After the fix the testbed shows 0 relayouts; redraws are not measured yet')},
-        recommended: false,
+        evidence: {kind: 'testbed', text: N_('Measured on the testbed: with only the system monitor updating, an idle desktop draws 6 → 3.75 frames/s on 3 monitors (median of 3 runs)')},
+        recommended: true,
         actions: [
             {kind: 'gsetting', schema: 'org.gnome.shell.extensions.system-monitor-next-applet', dir: 'topbar', key: 'net-refresh-time', type: 'i', target: 2000},
             {kind: 'gsetting', schema: 'org.gnome.shell.extensions.system-monitor-next-applet', dir: 'topbar', key: 'cpu-refresh-time', type: 'i', target: 3000},

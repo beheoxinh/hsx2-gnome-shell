@@ -104,7 +104,48 @@ Schema: `org.gnome.shell.extensions.just-perfection` (73 keys)
 | `alt-tab-small-icon-size` | i | 0 | Small icon size |
 | `alt-tab-window-preview-size` | i | 0 | Window preview size |
 
-### 2.9 Gnome Optimize: smoothness probe
+### 2.9 Gnome Optimize
+
+Trang Gnome Optimize trong prefs là danh sách tùy chỉnh làm GNOME nhẹ hơn
+(`subsystems/optimize/`). Code này chỉ chạy trong prefs; shell không có code
+nào của nó. Mỗi dòng có một switch và nói đổi gì, bằng chứng đo, đánh đổi.
+Hai dịch vụ nền hiện RAM và CPU hiện tại của unit. "Apply recommended (N)" và
+"Restore all" hiện dialog liệt kê từng mục trước khi làm. Probe đo độ mượt nằm
+trong mục gập "Measure before/after (frame probe)" ở cuối trang.
+
+| Key | Type | Default | Mô tả |
+|-----|------|---------|-------|
+| `optimize-snapshot` | s | `'{}'` | Prefs ghi JSON `{<id mục>: <giá trị cũ>}` trước lần ghi đầu của mỗi mục. Restore đọc giá trị cũ rồi xoá mục đó khỏi snapshot. |
+
+Danh mục (`catalog.js`), 9 mục:
+
+| Mục | Đổi gì | Đánh đổi | Bằng chứng | Đề xuất |
+|-----|--------|----------|------------|---------|
+| `animation-faster` | GCM `animation` 1 → 4 (Faster) | Hiệu ứng ngắn hơn | Testbed: overview vẽ ít hơn 37% frame, tổng ms vượt ngân sách 133.5 → 95.9; số frame trễ gần như không đổi (23 → 21); app grid không khác | Không |
+| `no-app-grid-workspaces` | GCM `workspaces-in-app-grid` true → false | Mất hàng workspace trên app grid | Testbed: không thấy khác biệt | Không |
+| `overview-search-apps-only` | `org.gnome.desktop.search-providers disable-external` false → true | Mất kết quả từ Files và app khác | Chưa đo | Không |
+| `sysmon-slower` | `system-monitor-next-applet` `net-refresh-time` 1000 → 2000, `cpu-refresh-time` 1500 → 3000 | Số liệu cập nhật chậm gấp đôi | Testbed: desktop đứng yên vẽ 6 → 3.75 frame/s trên 3 màn | Có |
+| `clone-bars-no-status` | topbar `clone-show-tray` true → false | Màn phụ mất tray và system monitor | Máy này: redraw top bar trên HDMI gây 17/22 frame eDP trễ > 2 ms | Không |
+| `still-busy-pointer` | `cursor-theme` → `<theme>-static` (bản sinh ra, giữ frame đầu của mỗi con trỏ động) | Con trỏ "đang bận" không quay | Máy này: 42 ms/s upload con trỏ (62 lần/s trên 3 màn) | Có |
+| `index-personal-folders` | Tracker3 `index-recursive-directories` `['$HOME']` → 6 thư mục XDG | Files và overview tìm được ít file hơn | Chưa đo | Không |
+| `no-calendar-reminders` | mask và stop `evolution-alarm-notify.service` | Mất popup nhắc lịch | Máy này: 37.4 MB, 0.7 s CPU | Không |
+| `no-remote-desktop` | RDP và VNC `enable` false; disable và stop `gnome-remote-desktop.service` | Không truy cập máy từ xa được | Máy này: 26.0 MB, 0.14 s CPU | Không |
+
+Một mục là "đề xuất" khi chỉ mất phần nhìn và có tác dụng đo được. Quy tắc chi
+tiết ở spec `docs/superpowers/specs/2026-12-10-gnome-optimize-toggles-design.md`
+§5.3. Mục mất chức năng không bao giờ là đề xuất.
+
+Áp dụng một mục chỉ đổi setting, unit hay theme của user. Restore làm như sau:
+
+- Key user đã đặt thì được ghi lại giá trị cũ.
+- Key đang ở mặc định thì được `reset`.
+- Unit trở về trạng thái enable/mask và chạy/dừng như cũ.
+- Theme con trỏ tĩnh (`<theme>-static` trong `~/.local/share/icons`) bị xoá.
+
+Switch luôn hiện trạng thái thật: dòng đọc lại khi key bị đổi ở nơi khác. Khi
+mở lại trang, mọi dòng được đọc lại, kể cả trạng thái service.
+
+#### Smoothness probe
 
 Probe đo độ mượt theo yêu cầu (`subsystems/frame-probe/`). Khi không đo, probe
 không nối handler nào và không có timer nào.
@@ -118,7 +159,8 @@ không nối handler nào và không có timer nào.
 
 Cách dùng:
 
-1. Prefs → Gnome Optimize → chọn thời lượng (10–300 s), ghi chú, bấm Start.
+1. Prefs → Gnome Optimize → mở "Measure before/after (frame probe)" → chọn
+   thời lượng (10–300 s), ghi chú, bấm Start.
 2. Probe chờ 5 s để người dùng chuyển sang thao tác cần đo, rồi ghi.
 3. Hết giờ, kết quả được lưu và shell hiện một notification tóm tắt.
    Stop sớm, hoặc disable extension giữa chừng, vẫn lưu kết quả dở dang.
