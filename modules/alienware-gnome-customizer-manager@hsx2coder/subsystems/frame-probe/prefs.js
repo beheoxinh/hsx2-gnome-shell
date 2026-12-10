@@ -1,6 +1,7 @@
 /**
- * Gnome Optimize › Smoothness probe. The shell measures (subsystem.js); this
- * page writes frame-probe-request and frame-probe-next-login and reads
+ * Gnome Optimize › Smoothness probe, folded at the bottom of the page
+ * (optimize/prefs.js). The shell measures (subsystem.js); these
+ * rows write frame-probe-request and frame-probe-next-login and read
  * frame-probe-state and frame-probe-results. The status changes only when the
  * shell writes a new state; the one timer is a one-shot after Start or Stop
  * that says so when nothing in the shell answered.
@@ -78,11 +79,14 @@ function plainRow(Row, props) {
     return new Row({use_markup: false, ...props});
 }
 
-function buildProbeGroup(settings, connect, onDestroy) {
-    const group = new Adw.PreferencesGroup({
+/** the rows that start a run: about, Duration, Note, Status/Start, at next login */
+function buildProbeRows(settings, connect, onDestroy) {
+    const rows = [];
+    rows.push(plainRow(Adw.ActionRow, {
         title: _('Smoothness probe'),
-        description: _('Measures how long GNOME Shell takes to build each frame on every monitor, and how often its main loop is blocked. Press Start, switch to the screen within 5 s and do what feels janky. The result is saved when the time is up.'),
-    });
+        subtitle: _('Measures how long GNOME Shell takes to build each frame on every monitor, and how often its main loop is blocked. Press Start, switch to the screen within 5 s and do what feels janky. The result is saved when the time is up.'),
+        subtitle_lines: 0,
+    }));
 
     const duration = new Adw.ComboRow({
         title: _('Duration'),
@@ -90,18 +94,18 @@ function buildProbeGroup(settings, connect, onDestroy) {
         selected: Math.max(0, DURATIONS.indexOf(LIMITS.defaultSeconds)),
     });
     const seconds = () => DURATIONS[duration.selected] ?? LIMITS.defaultSeconds;
-    group.add(duration);
+    rows.push(duration);
 
     const note = new Adw.EntryRow({
         title: _('Note (for example "before turning off blur")'),
         max_length: LIMITS.noteMax,
     });
-    group.add(note);
+    rows.push(note);
 
     const status = plainRow(Adw.ActionRow, {title: _('Status'), subtitle_lines: 0});
     const button = new Gtk.Button({valign: Gtk.Align.CENTER});
     status.add_suffix(button);
-    group.add(status);
+    rows.push(status);
 
     let active = false;
     let pending = null; // {request, before}: the last request, until the shell answers it
@@ -160,23 +164,22 @@ function buildProbeGroup(settings, connect, onDestroy) {
     atLogin.connect('notify::active', storeLogin);
     duration.connect('notify::selected', () => atLogin.active && storeLogin());
     connect('changed::frame-probe-next-login', syncLogin);
-    group.add(atLogin);
-    return group;
+    rows.push(atLogin);
+    return rows;
 }
 
-function buildResultsGroup(settings, connect) {
+/** one expander holding the last results, newest first; each result is one row */
+function buildResultsRow(settings, connect) {
     const copy = new Gtk.Button({label: _('Copy JSON'), valign: Gtk.Align.CENTER});
     const clear = new Gtk.Button({label: _('Clear'), valign: Gtk.Align.CENTER});
     clear.add_css_class('destructive-action');
-    const buttons = new Gtk.Box({spacing: 6});
-    buttons.append(copy);
-    buttons.append(clear);
 
-    const group = new Adw.PreferencesGroup({
+    const results = plainRow(Adw.ExpanderRow, {
         title: _('Results (last 5)'),
-        description: _('Newest first. Expand a result for every monitor.'),
-        header_suffix: buttons,
+        subtitle: _('Newest first, with every monitor.'),
     });
+    results.add_suffix(copy);
+    results.add_suffix(clear);
 
     copy.connect('clicked', () => copy.get_clipboard().set(settings.get_string('frame-probe-results')));
     clear.connect('clicked', () => settings.set_string('frame-probe-results', '[]'));
@@ -184,61 +187,63 @@ function buildResultsGroup(settings, connect) {
     let rows = [];
     const rebuild = () => {
         for (const row of rows)
-            group.remove(row);
+            results.remove(row);
         rows = [];
-        const results = parseResults(settings.get_string('frame-probe-results'));
-        copy.sensitive = clear.sensitive = results.length > 0;
-        if (!results.length) {
+        const list = parseResults(settings.get_string('frame-probe-results'));
+        copy.sensitive = clear.sensitive = list.length > 0;
+        if (!list.length) {
             rows.push(plainRow(Adw.ActionRow, {title: _('No results yet')}));
         } else {
-            for (const [i, result] of results.entries()) {
-                const row = plainRow(Adw.ExpanderRow, {
+            for (const result of list) {
+                rows.push(plainRow(Adw.ActionRow, {
                     title: resultTitle(result),
-                    subtitle: summaryLine(result),
-                    // the run just finished is the one the user wants to read
-                    expanded: i === 0,
-                });
-                for (const line of detailLines(result)) {
-                    row.add_row(plainRow(Adw.ActionRow, {
-                        title: line,
-                        title_lines: 0,
-                        title_selectable: true,
-                    }));
-                }
-                rows.push(row);
+                    subtitle: [summaryLine(result), ...detailLines(result)].join('\n'),
+                    subtitle_lines: 0,
+                    subtitle_selectable: true,
+                }));
             }
         }
         for (const row of rows)
-            group.add(row);
+            results.add_row(row);
+        // the run just finished is the one the user wants to read
+        results.expanded = list.length > 0;
     };
     connect('changed::frame-probe-results', rebuild);
     rebuild();
-    return group;
+    return results;
 }
 
-/** @param {Gio.Settings} settings gnome-customizer-manager settings */
-export function buildFrameProbePage(settings) {
-    const page = new Adw.PreferencesPage({
-        title: _('Gnome Optimize'),
-        icon_name: 'power-profile-performance-symbolic',
-    });
+/**
+ * The probe as rows for the folded "Measure before/after" section of the
+ * Gnome Optimize page: Duration, Note, Status/Start, at next login, Results
+ * and how to read them.
+ * @param {Gio.Settings} settings gnome-customizer-manager settings
+ * @returns {{widgets: Gtk.Widget[], destroy: function}} destroy undoes every
+ *   settings handler and the answer timer
+ */
+export function buildFrameProbeSection(settings) {
     const ids = [];
     const cleanups = [];
     const connect = (signal, fn) => ids.push(settings.connect(signal, fn));
-    page.add(buildProbeGroup(settings, connect, fn => cleanups.push(fn)));
-    page.add(buildResultsGroup(settings, connect));
-    page.add(new Adw.PreferencesGroup({
-        title: _('How to read the results'),
-        description: _('Over budget: frames whose main-thread time was longer than one refresh interval (4.2 ms at 240 Hz). This is a lower bound: a frame can still miss the screen for other reasons, such as the GPU or a late start.\nVblank gaps 2–4: paints that came 2–4 refresh intervals after the previous one. During an animation that is likely a dropped frame. This is an inference: an idle screen also paints rarely.\nMain loop blocked: the shell could not run anything for that long, so input and animations stalled.'),
-    }));
-    page.connect('destroy', () => {
-        for (const fn of cleanups.splice(0))
-            fn();
-        for (const id of ids.splice(0)) {
-            try {
-                settings.disconnect(id);
-            } catch {}
-        }
-    });
-    return page;
+    const widgets = [
+        ...buildProbeRows(settings, connect, fn => cleanups.push(fn)),
+        buildResultsRow(settings, connect),
+        plainRow(Adw.ActionRow, {
+            title: _('How to read the results'),
+            subtitle: _('Over budget: frames whose main-thread time was longer than one refresh interval (4.2 ms at 240 Hz). This is a lower bound: a frame can still miss the screen for other reasons, such as the GPU or a late start.\nVblank gaps 2–4: paints that came 2–4 refresh intervals after the previous one. During an animation that is likely a dropped frame. This is an inference: an idle screen also paints rarely.\nMain loop blocked: the shell could not run anything for that long, so input and animations stalled.'),
+            subtitle_lines: 0,
+        }),
+    ];
+    return {
+        widgets,
+        destroy() {
+            for (const fn of cleanups.splice(0))
+                fn();
+            for (const id of ids.splice(0)) {
+                try {
+                    settings.disconnect(id);
+                } catch {}
+            }
+        },
+    };
 }

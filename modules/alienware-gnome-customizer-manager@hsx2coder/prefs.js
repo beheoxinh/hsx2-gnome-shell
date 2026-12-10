@@ -9,7 +9,7 @@ import {enableComboRowSearch} from '../../lib/ui/choiceSelector.js';
 import NotificationConfiguratorPreferences from './subsystems/notification-configurator/prefs.js';
 import {buildShellThemeGroup} from './subsystems/user-shell-theme/theme-prefs.js';
 import {buildClockPage, buildQuickSettingsPage} from './subsystems/panel-menus/prefs.js';
-import {buildFrameProbePage} from './subsystems/frame-probe/prefs.js';
+import {buildOptimizePage} from './subsystems/optimize/prefs.js';
 
 const FLAGS = Gio.SettingsBindFlags.DEFAULT;
 
@@ -139,12 +139,13 @@ export default class GnomeCustomizerManagerPreferences extends ExtensionPreferen
             },
         });
 
-        // on-demand smoothness probe (the shell side is subsystems/frame-probe)
+        // toggles that make GNOME lighter, with the frame probe folded at the
+        // bottom (the probe's shell side is subsystems/frame-probe)
         sections.push({
             id: 'gnome-optimize',
             title: _('Gnome Optimize'),
             iconName: 'power-profile-performance-symbolic',
-            buildContent: () => buildFrameProbePage(settings),
+            buildContent: () => buildOptimizePage(settings, this.path),
         });
 
         const split = new SplitPreferencesView({
