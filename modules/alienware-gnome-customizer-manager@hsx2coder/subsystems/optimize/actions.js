@@ -46,6 +46,9 @@ function gsettingOpen(action, backends) {
  *   revert(action, prior) moves back to the prior
  *   resetWithout(action) undoes an action that has no snapshot entry; a kind
  *   without it cannot be undone then, because its prior is unknown
+ *   changed(action, prior), optional: part of the change is still in place
+ *   although the action is not at its target (a write that stopped halfway);
+ *   such an entry is kept and undone like one at its target
  */
 const KINDS = {
     gsetting: {
@@ -103,35 +106,35 @@ KINDS.unit = {
         const {fileState, active} = await unitState(action, backends);
         return {fileState, active};
     },
-    /** file change, then stop; a failed stop takes the file change back */
+    /** file change, then stop; after a failed stop, changed() lets the
+     * Optimizer take the file change back and report an undo that fails */
     async write(action, backends) {
         const units = backends.units;
         const st = await unitState(action, backends);
         const mask = action.mode === 'mask';
-        let changed = false;
-        if (mask ? !MASKED.includes(st.fileState) : ENABLED.includes(st.fileState)) {
+        if (mask ? !MASKED.includes(st.fileState) : ENABLED.includes(st.fileState))
             await (mask ? units.mask(action.unit) : units.disable(action.unit));
-            changed = true;
-        }
-        if (!st.active)
-            return;
-        try {
+        if (st.active)
             await units.stop(action.unit);
-        } catch (e) {
-            if (changed)
-                await (mask ? units.unmask(action.unit) : units.enable(action.unit)).catch(() => {});
-            throw e;
-        }
     },
+    /** the file change of this action is still in place: masked, or no longer enabled */
+    async changed(action, prior, backends) {
+        const st = await unitState(action, backends);
+        return action.mode === 'mask'
+            ? MASKED.includes(st.fileState) && !MASKED.includes(prior.fileState)
+            : ENABLED.includes(prior.fileState) && !ENABLED.includes(st.fileState);
+    },
+    /** back to the prior, touching only what differs from it now */
     async revert(action, prior, backends) {
         const units = backends.units;
+        const st = await unitState(action, backends);
         if (action.mode === 'mask') {
-            if (!MASKED.includes(prior.fileState))
+            if (MASKED.includes(st.fileState) && !MASKED.includes(prior.fileState))
                 await units.unmask(action.unit);
-        } else if (ENABLED.includes(prior.fileState)) {
+        } else if (ENABLED.includes(prior.fileState) && !ENABLED.includes(st.fileState)) {
             await units.enable(action.unit);
         }
-        if (prior.active)
+        if (prior.active && !st.active)
             await units.start(action.unit);
     },
     // no resetWithout: the state before an unrecorded change is unknown
@@ -218,6 +221,7 @@ export class Optimizer {
         this._store = store;
         this._backends = backends;
         this._busy = new Set(); // item ids with an apply or restore in flight
+        this._runs = 0; // counts applies and restores, so a slow status() sees one started
     }
 
     _read() {
@@ -250,35 +254,55 @@ export class Optimizer {
         return same(entry.action, actions?.[entry.i]) ? probes[entry.i] : this._probe(entry.action);
     }
 
+    /** an entry whose action is off its target but partly still in place */
+    async _changed(entry) {
+        const kind = KINDS[entry.action?.kind];
+        if (!kind?.changed)
+            return false;
+        try {
+            return await kind.changed(entry.action, entry.prior, this._backends);
+        } catch {
+            return false;
+        }
+    }
+
     /**
-     * Applied: every action at its target. Partly applied: some are. An entry
-     * whose action is no longer at its target was undone elsewhere (or never
-     * written): it is dropped, so Restore never undoes a later choice.
+     * Applied: every action at its target. Partly applied: some are, or an
+     * entry's change is partly still in place. Any other entry whose action is
+     * no longer at its target was undone elsewhere (or never written): it is
+     * dropped, so Restore never undoes a later choice. The drop is skipped when
+     * an apply or restore started while this ran, since the probes are older.
      */
     async status(item) {
+        const runs = this._runs;
+        const before = JSON.stringify(this._read()[item.id] ?? null);
         const probes = await this._probeAll(item.actions);
         const unavailable = probes.find(p => !p.available);
-        const snap = this._read();
-        let entries = snap[item.id] ?? [];
-        if (entries.length && !this._busy.has(item.id)) {
-            const kept = [];
-            for (const entry of entries) {
-                if ((await this._probeEntry(entry, item.actions, probes)).atTarget)
-                    kept.push(entry);
+        let entries = this._read()[item.id] ?? [];
+        const kept = [];
+        let moved = false;
+        for (const entry of entries) {
+            if ((await this._probeEntry(entry, item.actions, probes)).atTarget) {
+                kept.push(entry);
+            } else if (await this._changed(entry)) {
+                kept.push(entry);
+                moved = true;
             }
-            if (kept.length !== entries.length) {
-                entries = kept;
-                const latest = this._read();
-                if (kept.length)
-                    latest[item.id] = kept;
-                else
-                    delete latest[item.id];
-                this._write(latest);
-            }
+        }
+        const unchanged = () => this._runs === runs && !this._busy.has(item.id) &&
+            JSON.stringify(this._read()[item.id] ?? null) === before;
+        if (kept.length !== entries.length && unchanged()) {
+            entries = kept;
+            const latest = this._read();
+            if (kept.length)
+                latest[item.id] = kept;
+            else
+                delete latest[item.id];
+            this._write(latest);
         }
         const at = probes.map(p => p.atTarget);
         const applied = at.length > 0 && at.every(Boolean);
-        const some = at.some(Boolean);
+        const some = at.some(Boolean) || moved;
         const hasEntry = i => entries.some(e => e.i === i && same(e.action, item.actions[i]));
         const restorable = some && item.actions.every((a, i) =>
             !at[i] || hasEntry(i) || !!kindOf(a).resetWithout);
@@ -302,6 +326,7 @@ export class Optimizer {
             return; // nothing to change, and a snapshot of the target is no prior
 
         this._busy.add(item.id);
+        this._runs++;
         try {
             // write-ahead: every prior is saved before the first change
             const snap = this._read();
@@ -333,6 +358,7 @@ export class Optimizer {
         if (this._busy.has(item.id))
             throw new Error(IN_PROGRESS);
         this._busy.add(item.id);
+        this._runs++;
         try {
             const left = await this._revert(item.id, item.actions);
             if (left.length)
@@ -345,8 +371,9 @@ export class Optimizer {
     /**
      * Undo an item, last action first: entries go back to their prior; with
      * `actions`, an action without an entry is reset when its kind can. Only
-     * actions still at their target are touched. The item's entries are
-     * dropped, except those whose undo failed.
+     * actions still at their target, or whose entry's change is partly still
+     * in place, are touched. The item's entries are dropped, except those
+     * whose undo failed.
      * @param {string} id item id
      * @param {object[]|null} actions the catalog actions, null for entries only
      * @returns {Promise<string[]>} failures, empty when everything went back
@@ -359,7 +386,7 @@ export class Optimizer {
         const failed = [];
         const keep = [];
         for (const {action, entry} of steps.reverse()) {
-            if (!(await this._probe(action)).atTarget)
+            if (!(await this._probe(action)).atTarget && !(entry && await this._changed(entry)))
                 continue;
             try {
                 const kind = kindOf(action);
@@ -411,6 +438,7 @@ export class Optimizer {
                 continue;
             }
             this._busy.add(id);
+            this._runs++;
             try {
                 const left = await this._revert(id, null);
                 if (left.length)

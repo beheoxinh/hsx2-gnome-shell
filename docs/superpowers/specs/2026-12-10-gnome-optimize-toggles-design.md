@@ -199,6 +199,7 @@ Số trong bảng là trung vị, trong ngoặc là min–max. Script nằm ở
 | | overview số khung trễ | 23 (21–25) | 21 (21–22) | giảm 9%, chồng |
 | | app grid `late.sumMs` | 143.2 (134.7–162.4) | 165.5 (140.9–170.7) | tăng 16%, chồng |
 | | app grid số khung trễ | 34 (28–39) | 28 (27–29) | giảm 18%, chồng |
+| | overview số frame vẽ | 2179 (2164–2179) | 1382 (1377–1401) | giảm 37%, hệ quả của hiệu ứng ngắn hơn, không phải chỉ số của quy tắc |
 | `no-app-grid-workspaces` | app grid `late.sumMs` | 143.2 (134.7–162.4) | 129.9 (91.7–143.5) | giảm 9%, chồng |
 | | app grid số khung trễ | 34 (28–39) | 40 (36–45) | tăng 18%, chồng |
 | `sysmon-slower` | frame/s khi đứng yên (3 màn) | 6 (5.5–6.5) | 3.75 (3.75–4.25) | giảm 38%, không chồng |
@@ -209,8 +210,9 @@ một thao tác.
 Theo cách đọc đó:
 
 - `sysmon-slower` có tác dụng, nên là đề xuất.
-- `animation-faster` không có tác dụng. Overview vẽ ít hơn 37% frame và tổng
-  ms trễ giảm, nhưng số khung trễ không đổi. App grid không khác. Mục này
+- `animation-faster` không có tác dụng. Overview vẽ 2179 → 1382 frame (ít hơn
+  37%) và tổng ms trễ giảm, nhưng số khung trễ không đổi. App grid không có
+  khác biệt rõ: các khoảng chồng nhau, dù trung vị ms trễ tăng 16%. Mục này
   không là đề xuất.
 - `no-app-grid-workspaces` không có tác dụng. Nhãn của nó ghi "no difference".
 

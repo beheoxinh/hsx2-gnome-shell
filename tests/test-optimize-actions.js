@@ -95,10 +95,12 @@ function optimizer(t, catalog, units = undefined) {
     return new Optimizer({catalog, store: t.store, backends: {settings: t.settings, units}});
 }
 
-/** units: {name: {fileState, active}}; fail[op] makes that operation throw */
+/** units: {name: {fileState, active}}; fail[op] makes that operation throw;
+ * holdNext() makes the next state() read now and answer when released */
 function fakeUnits(units) {
     const calls = [];
     const fail = {};
+    let hold = null;
     const op = (name, unit, change) => {
         calls.push(`${name} ${unit}`);
         if (fail[name])
@@ -107,9 +109,20 @@ function fakeUnits(units) {
     };
     return {
         calls, fail, units,
+        holdNext() {
+            let release;
+            hold = new Promise(r => (release = r));
+            return () => release();
+        },
         async state(unit) {
             const u = units[unit];
-            return u ? {fileState: u.fileState, active: u.active, memoryBytes: 1000, cpuNs: 2000} : null;
+            const st = u ? {fileState: u.fileState, active: u.active, memoryBytes: 1000, cpuNs: 2000} : null;
+            if (hold) {
+                const wait = hold;
+                hold = null;
+                await wait;
+            }
+            return st;
         },
         stop: async unit => op('stop', unit, u => (u.active = false)),
         start: async unit => op('start', unit, u => (u.active = true)),
@@ -350,6 +363,48 @@ export default [
         await rejects(optimizer(t, [it], u).apply(it), 'apply');
         eq(u.units['rd.service'], {fileState: 'enabled', active: true}, 'back as it was');
         eq(u.calls, ['disable rd.service', 'stop rd.service', 'enable rd.service'], 'calls');
+    }],
+    ['a failed undo of a mask keeps the snapshot, says so, and Restore all unmasks later', async () => {
+        const t = setup({});
+        const u = fakeUnits({'alarm.service': {fileState: 'disabled', active: true}});
+        u.fail.stop = new Error('timeout');
+        u.fail.unmask = new Error('unmask denied');
+        const it = item('alarm', [ALARM]);
+        const opt = optimizer(t, [it], u);
+        const e = await rejects(opt.apply(it), 'apply');
+        assert(/timeout/.test(e.message) && /Undo also failed: .*alarm\.service: unmask denied/.test(e.message), `message: ${e.message}`);
+        eq(u.units['alarm.service'].fileState, 'masked', 'still masked');
+        const st = await opt.status(it);
+        eq([st.applied, st.partial, st.restorable], [false, true, true], 'partly applied, restorable');
+        eq(parseSnapshot(t.store.read()).alarm?.[0]?.prior, {fileState: 'disabled', active: true}, 'entry kept through status');
+        delete u.fail.unmask;
+        delete u.fail.stop;
+        eq(await opt.restoreAll(), {done: ['alarm'], failed: []}, 'restoreAll');
+        eq(u.units['alarm.service'].fileState, 'disabled', 'unmasked');
+        eq(u.units['alarm.service'].active, true, 'still running');
+        eq(t.store.read(), '{}', 'snapshot empty');
+    }],
+    ['a status whose probe is slower than an apply of the same item keeps the apply\'s entries', async () => {
+        const t = setup({anim: {default: 1, value: 2, userSet: true}});
+        const u = fakeUnits({'rd.service': {fileState: 'enabled', active: true}});
+        const animPrior = {value: 2, userSet: true};
+        // left from an earlier apply that was undone elsewhere; this apply reuses them as they are
+        t.store.text = JSON.stringify({two: [
+            {i: 0, action: ANIM, prior: animPrior},
+            {i: 1, action: RD, prior: {fileState: 'enabled', active: true}},
+        ]});
+        const it = item('two', [ANIM, RD]);
+        const opt = optimizer(t, [it], u);
+        const release = u.holdNext();
+        const checking = opt.status(it); // anim read as 2, the unit read as running; answers late
+        await ticks();
+        await opt.apply(it);
+        release();
+        await checking;
+        eq(parseSnapshot(t.store.read()).two?.[0]?.prior, animPrior, 'anim entry of the apply kept');
+        await opt.restore(it);
+        eq([t.s().get('anim'), t.s().isUserSet('anim')], [2, true], 'user value back, not the default');
+        eq(u.units['rd.service'], {fileState: 'enabled', active: true}, 'unit back');
     }],
     ['settingsStore round-trips optimize-snapshot', () => {
         const here = GLib.path_get_dirname(GLib.filename_from_uri(import.meta.url)[0]);

@@ -121,7 +121,7 @@ Danh mục (`catalog.js`), 9 mục:
 
 | Mục | Đổi gì | Đánh đổi | Bằng chứng | Đề xuất |
 |-----|--------|----------|------------|---------|
-| `animation-faster` | GCM `animation` 1 → 4 (Faster) | Hiệu ứng ngắn hơn | Testbed: overview vẽ ít hơn 37% frame, tổng ms vượt ngân sách 133.5 → 95.9; số frame trễ gần như không đổi (23 → 21); app grid không khác | Không |
+| `animation-faster` | GCM `animation` 1 → 4 (Faster) | Hiệu ứng ngắn hơn | Testbed: overview vẽ 2179 → 1382 frame (ít hơn 37%), tổng ms vượt ngân sách 133.5 → 95.9; số frame trễ gần như không đổi (23 → 21); app grid không có khác biệt rõ (các khoảng chồng nhau) | Không |
 | `no-app-grid-workspaces` | GCM `workspaces-in-app-grid` true → false | Mất hàng workspace trên app grid | Testbed: không thấy khác biệt | Không |
 | `overview-search-apps-only` | `org.gnome.desktop.search-providers disable-external` false → true | Mất kết quả từ Files và app khác | Chưa đo | Không |
 | `sysmon-slower` | `system-monitor-next-applet` `net-refresh-time` 1000 → 2000, `cpu-refresh-time` 1500 → 3000 | Số liệu cập nhật chậm gấp đôi | Testbed: desktop đứng yên vẽ 6 → 3.75 frame/s trên 3 màn | Có |

@@ -42,7 +42,7 @@ export const CATALOG = [
         subtitle: N_('Animation speed (animation): GNOME default → Faster'),
         tradeoff: N_('shorter effects'),
         loss: 'look',
-        evidence: {kind: 'testbed', text: N_('Measured on the testbed, 10 openings, median of 3 runs: the overview draws 37% fewer frames and spends 133.5 → 95.9 ms over the frame budget, but as many frames run late (23 → 21); the app grid shows no difference')},
+        evidence: {kind: 'testbed', text: N_('Measured on the testbed, 10 openings, median of 3 runs: the overview draws 2179 → 1382 frames (37% fewer) and spends 133.5 → 95.9 ms over the frame budget, but as many frames run late (23 → 21); the app grid shows no clear difference (ranges overlap)')},
         recommended: false,
         actions: [{kind: 'gsetting', schema: GCM, dir: 'gcm', key: 'animation', type: 'i', target: 4}],
     },

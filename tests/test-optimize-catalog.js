@@ -97,6 +97,9 @@ export default [
             assert(by(id).evidence.kind === 'testbed' && /^Measured on the testbed/.test(by(id).evidence.text), `${id}: testbed evidence`);
         assert(by('sysmon-slower').recommended, 'sysmon-slower passed: idle frames/s 6 -> 3.75, ranges apart');
         assert(!by('animation-faster').recommended, 'animation-faster failed: late frames 23 -> 21, ranges overlap');
+        const anim = by('animation-faster').evidence.text;
+        assert(anim.includes('2179 → 1382 frames (37% fewer)'), `animation-faster frames are the medians of the 3 runs: ${anim}`);
+        assert(anim.includes('the app grid shows no clear difference (ranges overlap)'), `animation-faster app grid: ${anim}`);
         assert(!by('no-app-grid-workspaces').recommended && /no difference/.test(by('no-app-grid-workspaces').evidence.text),
             'no-app-grid-workspaces failed and says so');
     }],
