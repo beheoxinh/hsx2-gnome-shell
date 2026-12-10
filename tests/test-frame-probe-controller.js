@@ -2,7 +2,7 @@
 // one-line summary. Fake settings, recorders and timers; no shell.
 import {FrameProbeController, BOOT_FLAG}
     from '../modules/alienware-gnome-customizer-manager@hsx2coder/subsystems/frame-probe/controller.js';
-import {summaryLine, detailLines, isRunActive}
+import {summaryLine, detailLines, isRunActive, isAnswered}
     from '../modules/alienware-gnome-customizer-manager@hsx2coder/subsystems/frame-probe/format.js';
 
 function assert(cond, msg) {
@@ -332,6 +332,31 @@ export default [
             cpuMs: {p50: 4.1999999999999, p95: 1, p99: 1, max: 1}}]});
         const text = lines.join(' | ');
         assert(text.includes('4.2') && text.includes('60 Hz') && !text.includes('4.1999') && !text.includes('59.99'), text);
+    }],
+    ['prefs sees the shell answer a start, a stop and a refused start', () => {
+        const {c, s, req, env} = setup();
+        c.start();
+        const ask = request => {
+            const before = s.v['frame-probe-state'];
+            req(request);
+            return isAnswered(request, before, s.v['frame-probe-state']);
+        };
+        assert(ask({id: N, seconds: 60, note: ''}), 'start answered by waiting');
+        assert(ask({id: N + 1, stop: true}), 'stop answered by cancelled');
+        env.locked = true;
+        assert(ask({id: N + 2, seconds: 60, note: ''}), 'start answered by locked');
+    }],
+    ['prefs sees no answer when nothing in the shell acts on the request', () => {
+        // the shell still runs code from before the update, or the extension is off
+        const {s, req} = setup();
+        const start = {id: N, seconds: 60, note: ''};
+        const before = s.v['frame-probe-state'];
+        req(start);
+        assert(!isAnswered(start, before, s.v['frame-probe-state']), 'start, state unchanged');
+        assert(!isAnswered(start, before, JSON.stringify({id: N - 5, phase: 'done'})), 'another run\'s state');
+        assert(!isAnswered({id: N + 1, stop: true}, before, before), 'stop, state unchanged');
+        assert(!isAnswered(start, before, 'garbage'), 'malformed state');
+        assert(!isAnswered(null, before, JSON.stringify({id: N, phase: 'waiting'})), 'no request');
     }],
     ['summary line prints – for missing numbers, not 0', () => {
         const line = summaryLine({v: 1, monitors: [{connector: 'DP-9'}], stalls: 'x'});

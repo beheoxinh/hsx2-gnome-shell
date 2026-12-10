@@ -30,6 +30,27 @@ export function isRunActive(state, nowMs) {
         nowMs <= s.endsAt + LIMITS.guardExtraMs + LIMITS.delayMs;
 }
 
+/**
+ * Whether the shell acted on a request prefs wrote, judged from
+ * frame-probe-state before and after. A start is answered by a state that
+ * carries its id (waiting, or error: locked); a stop by any new state of the
+ * run it stops (done, or error: cancelled). Nothing answers when the running
+ * shell has code from before an update, or the extension is off.
+ */
+export function isAnswered(request, beforeText, nowText) {
+    if (!request || typeof request !== 'object' || nowText === beforeText)
+        return false;
+    if (request.stop)
+        return true;
+    let state = null;
+    try {
+        state = JSON.parse(nowText);
+    } catch {
+        return false;
+    }
+    return obj(state).id === request.id;
+}
+
 /** blocks of the main loop of 50 ms or more; NaN when the result has no stall counts */
 export function longStalls(result) {
     return sumOf(obj(result?.stalls), ['50', '100', '200']);

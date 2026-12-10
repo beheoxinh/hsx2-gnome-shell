@@ -1,8 +1,9 @@
 /**
  * Gnome Optimize › Smoothness probe. The shell measures (subsystem.js); this
  * page writes frame-probe-request and frame-probe-next-login and reads
- * frame-probe-state and frame-probe-results. Nothing here runs on a timer:
- * the status changes only when the shell writes a new state.
+ * frame-probe-state and frame-probe-results. The status changes only when the
+ * shell writes a new state; the one timer is a one-shot after Start or Stop
+ * that says so when nothing in the shell answered.
  */
 import Adw from 'gi://Adw';
 import GLib from 'gi://GLib';
@@ -10,9 +11,14 @@ import Gtk from 'gi://Gtk';
 import {gettext as _} from 'resource:///org/gnome/Shell/Extensions/js/extensions/prefs.js';
 
 import {LIMITS, parseResults} from './stats.js';
-import {summaryLine, detailLines, isRunActive} from './format.js';
+import {summaryLine, detailLines, isRunActive, isAnswered} from './format.js';
 
 const DURATIONS = [30, 60, 120, 300];
+
+// The shell answers a request with one settings write, within milliseconds.
+// No answer after 3 s means nothing in the shell is listening.
+const ANSWER_TIMEOUT_MS = 3000;
+const NO_ANSWER = 'No answer from GNOME Shell: it still runs the extension from before an update, or the extension is off. Log out and back in, then press Start again.';
 
 const ERRORS = {
     locked: 'Not started: the screen was locked',
@@ -77,7 +83,7 @@ function plainRow(Row, props) {
     return new Row({use_markup: false, ...props});
 }
 
-function buildProbeGroup(settings, connect) {
+function buildProbeGroup(settings, connect, onDestroy) {
     const group = new Adw.PreferencesGroup({
         title: _('Smoothness probe'),
         description: _('Measures how long GNOME Shell takes to build each frame on every monitor, and how often its main loop is blocked. Press Start, switch to the screen within 5 s and do what feels janky. The result is saved when the time is up.'),
@@ -103,8 +109,19 @@ function buildProbeGroup(settings, connect) {
     group.add(status);
 
     let active = false;
+    let pending = null; // {request, before}: the last request, until the shell answers it
+    let answerId = 0;
+    const stopWaiting = () => {
+        if (answerId)
+            GLib.source_remove(answerId);
+        answerId = 0;
+        pending = null;
+    };
     const refresh = () => {
-        const state = parseState(settings.get_string('frame-probe-state'));
+        const text = settings.get_string('frame-probe-state');
+        if (pending && isAnswered(pending.request, pending.before, text))
+            stopWaiting();
+        const state = parseState(text);
         const now = Date.now();
         active = isRunActive(state, now);
         status.subtitle = statusText(state, now);
@@ -116,9 +133,18 @@ function buildProbeGroup(settings, connect) {
         const request = active
             ? {id: Date.now(), stop: true}
             : {id: Date.now(), seconds: seconds(), note: note.text.trim().slice(0, LIMITS.noteMax)};
+        stopWaiting();
+        pending = {request, before: settings.get_string('frame-probe-state')};
+        answerId = GLib.timeout_add(GLib.PRIORITY_DEFAULT, ANSWER_TIMEOUT_MS, () => {
+            answerId = 0;
+            pending = null;
+            status.subtitle = _(NO_ANSWER);
+            return GLib.SOURCE_REMOVE;
+        });
         settings.set_string('frame-probe-request', JSON.stringify(request));
     });
     connect('changed::frame-probe-state', refresh);
+    onDestroy(stopWaiting);
     refresh();
 
     const atLogin = new Adw.SwitchRow({
@@ -202,14 +228,17 @@ export function buildFrameProbePage(settings) {
         icon_name: 'power-profile-performance-symbolic',
     });
     const ids = [];
+    const cleanups = [];
     const connect = (signal, fn) => ids.push(settings.connect(signal, fn));
-    page.add(buildProbeGroup(settings, connect));
+    page.add(buildProbeGroup(settings, connect, fn => cleanups.push(fn)));
     page.add(buildResultsGroup(settings, connect));
     page.add(new Adw.PreferencesGroup({
         title: _('How to read the results'),
         description: _('Over budget: frames whose main-thread time was longer than one refresh interval (4.2 ms at 240 Hz). This is a lower bound: a frame can still miss the screen for other reasons, such as the GPU or a late start.\nVblank gaps 2–4: paints that came 2–4 refresh intervals after the previous one. During an animation that is likely a dropped frame. This is an inference: an idle screen also paints rarely.\nMain loop blocked: the shell could not run anything for that long, so input and animations stalled.'),
     }));
     page.connect('destroy', () => {
+        for (const fn of cleanups.splice(0))
+            fn();
         for (const id of ids.splice(0)) {
             try {
                 settings.disconnect(id);
