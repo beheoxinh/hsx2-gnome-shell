@@ -1,7 +1,8 @@
 /**
- * Gnome Optimize › apply and restore. Prefs only: nothing here runs in the
- * shell. Backends are injected (backends.js has the real ones), so this file
- * imports no Gio and runs under plain gjs with fakes.
+ * Gnome Optimize › apply and restore. The Optimizer runs in prefs only. The
+ * shell imports KINDS and parseSnapshot for the Keyboard Shortcut ledger
+ * (subsystems/keyboard/ledger.js). Backends are injected (backends.js has the
+ * real ones), so this file imports no Gio and runs under plain gjs with fakes.
  *
  * Snapshot (GCM key optimize-snapshot): {"<item id>": [{i, action, prior}]}.
  * An entry carries the action it undoes, so Restore works from the snapshot
@@ -30,7 +31,7 @@ export function settingsStore(settings) {
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 
 function gsettingOpen(action, backends) {
-    const s = backends.settings.open(action.schema, action.dir ?? null);
+    const s = backends.settings.open(action.schema, action.dir ?? null, action.path ?? null);
     if (!s)
         return {reason: `The settings ${action.schema} are not installed`};
     if (!s.has(action.key))
@@ -50,7 +51,7 @@ function gsettingOpen(action, backends) {
  *   although the action is not at its target (a write that stopped halfway);
  *   such an entry is kept and undone like one at its target
  */
-const KINDS = {
+export const KINDS = {
     gsetting: {
         async probe(action, backends) {
             const {s, reason} = gsettingOpen(action, backends);
@@ -66,9 +67,11 @@ const KINDS = {
             const {s} = gsettingOpen(action, backends);
             await s.set(action.key, action.type, action.target);
         },
+        // action.restore 'default': the prior is not worth giving back (a
+        // broken value the action repaired), so the undo resets the key
         async revert(action, prior, backends) {
             const {s} = gsettingOpen(action, backends);
-            if (prior.userSet)
+            if (prior.userSet && action.restore !== 'default')
                 await s.set(action.key, action.type, prior.value);
             else
                 await s.reset(action.key);
@@ -77,6 +80,101 @@ const KINDS = {
             const {s} = gsettingOpen(action, backends);
             await s.reset(action.key);
         },
+    },
+};
+
+/**
+ * Put `element` back into `list` next to the neighbours it had in `before`:
+ * after the nearest earlier one still present, else before the nearest later
+ * one, else at the end. Undoing removals one by one in any order this way
+ * gives back the order of `before`.
+ *
+ * @param {string[]} list
+ * @param {string} element
+ * @param {string[]} before the list as it was when `element` was removed
+ * @returns {string[]} a new list
+ */
+export function reinsert(list, element, before) {
+    if (list.includes(element))
+        return [...list];
+    const out = [...list];
+    const at = before.indexOf(element);
+    for (let i = at - 1; at >= 0 && i >= 0; i--) {
+        const j = out.indexOf(before[i]);
+        if (j >= 0) {
+            out.splice(j + 1, 0, element);
+            return out;
+        }
+    }
+    for (let i = at + 1; at >= 0 && i < before.length; i++) {
+        const j = out.indexOf(before[i]);
+        if (j >= 0) {
+            out.splice(j, 0, element);
+            return out;
+        }
+    }
+    out.push(element);
+    return out;
+}
+
+function listOf(s, action) {
+    const value = s.get(action.key);
+    if (!Array.isArray(value))
+        throw new Error(`${action.key} is not a list`);
+    return value;
+}
+
+/**
+ * One element of an `as` key: {schema, dir, path, key, remove: [e], add: [e]}.
+ * Prior: {before: the whole list, userSet}. The undo touches only the
+ * elements of the action, so other changes to the list are kept; a list that
+ * ends up equal to its default is reset instead of written.
+ */
+KINDS['gsetting-list'] = {
+    async probe(action, backends) {
+        const {s, reason} = gsettingOpen(action, backends);
+        if (!s)
+            return {available: false, reason, atTarget: false};
+        const list = listOf(s, action);
+        return {
+            available: true,
+            reason: null,
+            atTarget: action.remove.every(e => !list.includes(e)) && action.add.every(e => list.includes(e)),
+        };
+    },
+    async capture(action, backends) {
+        const {s} = gsettingOpen(action, backends);
+        return {before: listOf(s, action), userSet: s.isUserSet(action.key)};
+    },
+    async write(action, backends) {
+        const {s} = gsettingOpen(action, backends);
+        const list = listOf(s, action);
+        const next = list.filter(e => !action.remove.includes(e));
+        for (const e of action.add) {
+            if (!next.includes(e))
+                next.push(e);
+        }
+        if (!same(next, list))
+            await s.set(action.key, 'as', next);
+    },
+    async changed(action, prior, backends) {
+        const {s} = gsettingOpen(action, backends);
+        const list = listOf(s, action);
+        return action.remove.some(e => !list.includes(e)) || action.add.some(e => list.includes(e));
+    },
+    async revert(action, prior, backends) {
+        const {s} = gsettingOpen(action, backends);
+        const list = listOf(s, action);
+        let next = list.filter(e => !action.add.includes(e));
+        for (const e of action.remove)
+            next = reinsert(next, e, prior.order ?? prior.before);
+        if (same(next, list))
+            return;
+        const def = s.defaultValue?.(action.key);
+        if (def !== undefined && same(next, def))
+            await s.reset(action.key);
+        else
+            await s.set(action.key, 'as', next);
     },
 };
 

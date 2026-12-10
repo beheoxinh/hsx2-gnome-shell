@@ -20,6 +20,9 @@ slowkeys-enable
 stickykeys-enable
 text-scaling-factor
 
+# ── org.gnome.desktop.input-sources (Keyboard Shortcut) ───────────────────
+xkb-options
+
 # ── org.gnome.desktop.background ──────────────────────────────────────────
 primary-color
 secondary-color

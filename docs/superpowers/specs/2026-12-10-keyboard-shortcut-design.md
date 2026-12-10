@@ -108,12 +108,32 @@ Spike còn cho thấy 3 điều:
   lúc bấm Shift trong khi đang giữ Ctrl.
 - Mask của keybinding phải khớp chính xác. Vì vậy Ctrl+Alt+Shift không khớp.
 
-**Chưa kiểm chứng được trên testbed** (testbed giả IBus bằng stub):
+**Gate IBus thật (đạt, 2026-12-10).** Cấu hình testbed:
 
-- đường đi qua IBus thật, khi app gõ qua text-input: phím vào IBus rồi được
-  forward lại, và keybinding khớp trên sự kiện được forward. Đây là INFERENCE từ
-  `meta_wayland_text_input_update` và `clutter_input_method_forward_key`;
-- app nhận đúng Ctrl+Shift+C. Mục 7 có phép thử bằng client Wayland trên testbed.
+- `ibus-daemon` thật, với 2 nguồn `ibus:xkb:us::eng` và `ibus:xkb:de::deu`.
+  Đây là engine có sẵn của IBus; Ktelex không chạy;
+- một client GTK4 Wayland có ô nhập đang focus, nên text-input bật và mọi phím
+  đi qua IBus;
+- run `run-KB-ibus`, file chunk `gate.js` (file tạm).
+
+Kết quả (FACT):
+
+- Mọi sự kiện kích hoạt bộ dò mang cờ `FLAG_INPUT_METHOD`, tức là phím đã đi
+  qua IBus rồi được forward lại. Mỗi phím có đúng một lượt gọi IBus.
+- Tình huống A–K cho kết quả giống spike. Handler của keybinding không chạy
+  lần nào.
+- Client nhận đủ phím:
+  - Ctrl+Shift+C: client nhận `P C state=5` (Ctrl+Shift), bộ gõ không chuyển;
+  - gõ `a`: ô nhập có chữ "a";
+  - không phím Ctrl hay Shift nào bị mất.
+- Bấm Ctrl+Shift nhanh, 15 ms giữa các phím: vẫn chuyển.
+- Caps Lock chuyển bộ gõ. Shift+Caps Lock bật/tắt Caps Lock.
+- Kiểm tra bảo vệ: số thiết bị `/dev/input` không đổi (35), Ktelex thật vẫn là
+  1 tiến trình, mtime dconf thật không đổi, phiên thật không bị khóa.
+
+**Còn lại cho máy thật:** hành vi riêng của engine Ktelex, ví dụ engine giữ lại
+phím thứ ba (mục 5.5, giới hạn đã biết). Mục 7 kiểm tra điều này sau khi
+đăng nhập lại.
 
 ### 4.2 Ba tùy chọn còn lại
 
@@ -493,6 +513,49 @@ Keyboard Shortcut
   (kiểm tra giới hạn engine IBus ở mục 5.5).
 
 `./tools/check-all.sh` phải in `ALL CHECKS PASSED`.
+
+**Kết quả testbed** (2026-12-10, Task 10):
+
+- Cách chạy: `shield.sh` với `REALIBUS=1`, dconf cô lập chỉ có engine
+  `xkb:us::eng` và `xkb:de::deu`, không có Ktelex. dconf ban đầu có sẵn xung
+  đột: `xkb-options=['caps:escape', 'grp:ctrl_shift_toggle']`,
+  `toggle-message-tray` có `<Shift><Super>s`, `overlay-key=''`.
+- Lần 1 (`run-KB-verify`, commit d4230ef): mọi mục đạt, trừ round trip.
+  `xkb-options` sau khi tắt là `['grp:ctrl_shift_toggle', 'caps:escape']`,
+  bị đảo thứ tự. Nguyên nhân: Ctrl+Shift gỡ phần tử của nó trước, nên entry
+  của Caps chỉ thấy danh sách đã thiếu phần tử đó. Khi Ctrl+Shift được trả
+  trước, không còn phần tử nào làm mốc. Sửa ở commit f073a4b: entry danh sách
+  ghi thêm thứ tự biết từ các entry cũ hơn trên cùng key (`prior.order`).
+- Lần chạy cuối (commit f073a4b): 53 mục, xem bảng. Mục round trip in `FAIL`
+  vì bộ so sánh tính cả key của GCM. Các dòng khác chỉ nằm trong
+  `org/gnome/shell/extensions/gnome-customizer-manager`: 2 key switch do
+  chính test ghi `false` rồi reset, và `keyboard-snapshot`.
+- Lỗi của bộ test, không phải của tính năng: đường dẫn socket IBus của
+  testbed dài 161 ký tự, bị cắt còn 108 byte thành `<repo>/.git/clau`. Socket
+  cũ còn lại làm `ibus-daemon` lần sau lỗi `Address already in use`. Wrapper
+  giờ xóa socket này trước và sau mỗi lần chạy.
+
+| Mục | Kết quả |
+|---|---|
+| 11 tình huống spike (1A, 1C–1M) | đạt |
+| Ctrl+Shift+C (tình huống 2) | client nhận 6/6 phím, không chuyển bộ gõ |
+| Ctrl+Shift khi overview mở (1N) | chuyển 1 lần |
+| Ghi lại xung đột khi switch bật (3a–3d) | bị gỡ lại; sau đó Ctrl+Shift chuyển đúng 1 lần |
+| Super (4a, 4b) | mở app grid (state 2); bấm lần nữa thì đóng |
+| Phím chụp vùng (5) | Selection false → true; đối chứng `open()` thường giữ false |
+| Round trip | `dconf dump /` giống nhau, trừ key riêng `keyboard-snapshot` (`''` → `'{}'`), cùng cách đo với Optimize Task 7 |
+| Khóa rồi mở khóa 3 lần | status và snapshot giống từng byte; dconf testbed không bị ghi; 2 handler `filter-keybinding` mỗi lần (không rò); Ctrl+Shift chạy sau mỗi lần mở khóa |
+| Disable suite | không còn keybinding; watch đang chờ bị gỡ; handler 2 → 1, handler cũ đã ngắt; nhả Ctrl+Shift không chuyển; phím chụp vùng không chạy; Super về window picker |
+| Enable lại | handler 1 → 2; Ctrl+Shift chuyển được |
+| Idle 10 s | 0 callback của keyboard trong số 42507 callback ghi được |
+
+- Kiểm tra bảo vệ: `/dev/input` 35 → 35, ktelex 1 → 1, phiên thật không bị
+  khóa. Ở lần 1, mtime dconf thật đổi (1796916051 → 1796916718). Mtime mới
+  trùng giây 22:31:58 với dòng `Enable ktelex` trong log Ktelex của phiên thật.
+  Suy luận: người dùng chuyển bộ gõ trên phiên thật. Các lần chạy sau, mtime
+  không đổi.
+- Phát hiện nhỏ, để sau: sau khi gỡ lại xung đột, danh sách `changed` trong
+  status lặp dòng (ví dụ `xkb-options −caps:escape` 2 lần).
 
 ## 8. Builder tự quyết
 

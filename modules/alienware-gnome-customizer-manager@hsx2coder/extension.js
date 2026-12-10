@@ -42,6 +42,7 @@ import {DateMenuCustomizer} from './subsystems/panel-menus/date-menu.js';
 import {LockScreenSubsystem} from './subsystems/lock-screen/subsystem.js';
 import {ProxyController} from './subsystems/proxy/indicator.js';
 import {FrameProbeSubsystem} from './subsystems/frame-probe/subsystem.js';
+import {KeyboardSubsystem} from './subsystems/keyboard/subsystem.js';
 
 /**
  * slow_down_factor for animation values 2..8 (0 = off, 1 = GNOME default).
@@ -74,6 +75,7 @@ export default class GnomeCustomizerManagerExtension extends Extension {
     #dateMenu = null;
     #lockScreen = null;
     #frameProbe = null;
+    #keyboard = null;
     #enabled = false;
     #enableGen = 0;
     #turns = null;
@@ -110,7 +112,7 @@ export default class GnomeCustomizerManagerExtension extends Extension {
         if (!isSuiteBuilding()) {
             this.#startStep1(settings, shellVersion);
             this.#startStep2(settings, shellVersion);
-            this.#startStep3();
+            this.#startStep3(settings);
             log('[gnome-customizer-manager] API engine active');
             return;
         }
@@ -125,7 +127,7 @@ export default class GnomeCustomizerManagerExtension extends Extension {
                 return;
             if (this.#turns === turns)
                 this.#turns = null;
-            this.#startStep3();
+            this.#startStep3(settings);
             log('[gnome-customizer-manager] API engine active');
         })();
     }
@@ -174,7 +176,14 @@ export default class GnomeCustomizerManagerExtension extends Extension {
         }
     }
 
-    #startStep3() {
+    #startStep3(settings) {
+        try {
+            // first pass queued in a turn of its own (lib/turns.js)
+            this.#keyboard = new KeyboardSubsystem(settings, {modulesDir: GLib.path_get_dirname(this.path)});
+            this.#keyboard.start();
+        } catch (e) {
+            logError(e, '[GCM] keyboard shortcut start failed');
+        }
         try {
             const notifSettings = this.getSettings('org.gnome.shell.extensions.notification-configurator');
             this.#notifications = new NotificationConfiguratorSubsystem(notifSettings);
@@ -208,6 +217,7 @@ export default class GnomeCustomizerManagerExtension extends Extension {
         for (const [name, part] of [
             // first: a running measurement is saved before anything else goes
             ['frame probe', this.#frameProbe],
+            ['keyboard shortcut', this.#keyboard],
             ['notification subsystem', this.#notifications],
             ['shell theme', this.#shellTheme],
             ['lock screen', this.#lockScreen],
@@ -223,6 +233,7 @@ export default class GnomeCustomizerManagerExtension extends Extension {
             }
         }
         this.#frameProbe = null;
+        this.#keyboard = null;
         this.#notifications = null;
         this.#shellTheme = null;
         this.#lockScreen = null;

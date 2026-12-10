@@ -12,6 +12,7 @@ import {
     setFocusOnDemand,
 } from './attentionHandlers.js';
 import {addWorkspacesBoxPatch} from '../../../lib/workspacesBoxLayout.js';
+import {superAppGridPress} from '../subsystems/keyboard/superKey.js';
 
 const XY_POSITION = {
     TOP_START: 0,
@@ -1171,6 +1172,42 @@ export class API
 
         this._isDoubleSuperToAppGrid = false;
             } catch (e) {
+            logError(e, 'GCM-API');
+        }
+    }
+
+    /**
+     * Super opens the app grid (Keyboard Shortcut). GNOME's handler is
+     * blocked while this one is connected.
+     *
+     * @param {() => boolean} isStickyKeys
+     * @returns {void}
+     */
+    superToAppGridEnable(isStickyKeys)
+    {
+        try {
+            if (this._superAppGridSignalId)
+                return;
+            this.blockOverlayKey();
+            this._superAppGridSignalId = global.display.connect('overlay-key',
+                () => superAppGridPress(this._main.overview, isStickyKeys()));
+        } catch (e) {
+            logError(e, 'GCM-API');
+        }
+    }
+
+    /**
+     * @returns {void}
+     */
+    superToAppGridDisable()
+    {
+        try {
+            if (!this._superAppGridSignalId)
+                return;
+            global.display.disconnect(this._superAppGridSignalId);
+            delete this._superAppGridSignalId;
+            this.unblockOverlayKey();
+        } catch (e) {
             logError(e, 'GCM-API');
         }
     }

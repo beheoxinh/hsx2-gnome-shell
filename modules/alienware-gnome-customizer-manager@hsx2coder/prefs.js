@@ -10,6 +10,7 @@ import NotificationConfiguratorPreferences from './subsystems/notification-confi
 import {buildShellThemeGroup} from './subsystems/user-shell-theme/theme-prefs.js';
 import {buildClockPage, buildQuickSettingsPage} from './subsystems/panel-menus/prefs.js';
 import {buildOptimizePage} from './subsystems/optimize/prefs.js';
+import {buildKeyboardPage} from './subsystems/keyboard/prefs.js';
 
 const FLAGS = Gio.SettingsBindFlags.DEFAULT;
 
@@ -70,6 +71,14 @@ export default class GnomeCustomizerManagerPreferences extends ExtensionPreferen
                 buildContent: () => buildPage(settings, def, this.path),
             });
         }
+
+        // quick hotkeys; the shell side is subsystems/keyboard
+        sections.push({
+            id: 'keyboard-shortcut',
+            title: _('Keyboard Shortcut'),
+            iconName: 'input-keyboard-symbolic',
+            buildContent: () => buildKeyboardPage(settings),
+        });
 
         // GNOME's own top bar menus (moved from the Topbar module)
         sections.push({
@@ -168,9 +177,10 @@ const OSD_POSITIONS = ['GNOME default', 'Top left', 'Top center', 'Top right',
  * [key, title, subtitle, kind]; kind is 'b', 'spin:<min>:<max>',
  * 'combo:<choices>' (index stored in an int key) or 'file' (an image path in a
  * string key, empty = none). `special` groups are built by code instead (the
- * shell theme picker reads another schema).
+ * shell theme picker reads another schema). A group with `managedBy` (a
+ * boolean key) is locked while that key is on.
  */
-const PAGES = [
+export const PAGES = [
     {
         id: 'appearance', title: 'Appearance', icon: 'applications-graphics-symbolic',
         groups: [
@@ -253,6 +263,7 @@ const PAGES = [
             },
             {
                 title: 'Super key',
+                managedBy: 'keyboard-super-appgrid',
                 rows: [
                     ['overlay-key', 'Super opens the overview', null, 'b'],
                     ['double-super-to-appgrid', 'Press Super twice for the app grid', null, 'b', 'overlay-key'],
@@ -323,8 +334,33 @@ function makeFileRow(settings, key, title, subtitle) {
     return bindPathRow(settings, key, row);
 }
 
-function buildPage(settings, def, moduleDir) {
+const MANAGED_NOTE = 'Managed by Keyboard Shortcut while "Super opens the app grid" is on';
+
+// rows of a managedBy group: sensitive only while the manager is off and
+// their own dependsOn (if any) is on
+function lockManagedGroups(settings, page, managed) {
+    if (!managed.length)
+        return;
+    const sync = () => {
+        for (const {pg, group, rows} of managed) {
+            const on = settings.get_boolean(group.managedBy);
+            for (const {row, dependsOn} of rows)
+                row.sensitive = !on && (!dependsOn || settings.get_boolean(dependsOn));
+            pg.description = on ? _(MANAGED_NOTE) : group.description ? _(group.description) : '';
+        }
+    };
+    const keys = new Set(managed.flatMap(m => [m.group.managedBy, ...m.rows.map(r => r.dependsOn).filter(Boolean)]));
+    const ids = [...keys].map(k => settings.connect(`changed::${k}`, sync));
+    page.connect('destroy', () => {
+        for (const id of ids.splice(0))
+            settings.disconnect(id);
+    });
+    sync();
+}
+
+export function buildPage(settings, def, moduleDir) {
     const page = new Adw.PreferencesPage({title: _(def.title), icon_name: def.icon});
+    const managed = [];
     for (const group of def.groups) {
         if (group.special === 'shell-theme') {
             try {
@@ -340,6 +376,7 @@ function buildPage(settings, def, moduleDir) {
             title: _(group.title),
             description: group.description ? _(group.description) : '',
         });
+        const rows = [];
         for (const [key, title, subtitle, kind, dependsOn] of group.rows) {
             let row;
             if (kind === 'file') {
@@ -349,11 +386,15 @@ function buildPage(settings, def, moduleDir) {
                 [row, prop] = makeRow(title, subtitle, kind);
                 settings.bind(key, row, prop, FLAGS);
             }
-            if (dependsOn)
+            if (dependsOn && !group.managedBy)
                 settings.bind(dependsOn, row, 'sensitive', Gio.SettingsBindFlags.GET);
+            rows.push({row, dependsOn});
             pg.add(row);
         }
+        if (group.managedBy)
+            managed.push({pg, group, rows});
         page.add(pg);
     }
+    lockManagedGroups(settings, page, managed);
     return page;
 }

@@ -7,10 +7,13 @@
  * it directly, so the keys sit in one schema instead of two.
  */
 
+import Gio from 'gi://Gio';
+
 export class WorkspaceControl {
     #settings = null;
     #hostApi = null;
     #jpApi = null;
+    #a11yKeyboard = null;
 
     constructor(settings, api) {
         this.#settings = settings;
@@ -27,6 +30,7 @@ export class WorkspaceControl {
         this.#disconnectSignals();
         this.#revertAll();
         this.#jpApi = null;
+        this.#a11yKeyboard = null;
     }
 
     #registerSignals() {
@@ -81,6 +85,8 @@ export class WorkspaceControl {
             'changed::overlay-key',
             () => this.#applyOverlayKey(false),
             'changed::double-super-to-appgrid',
+            () => this.#applyOverlayKey(false),
+            'changed::keyboard-super-appgrid',
             () => this.#applyOverlayKey(false),
             this
         );
@@ -232,9 +238,16 @@ export class WorkspaceControl {
         if (!api) return;
         let overlayKey = this.#settings.get_boolean('overlay-key');
         let doubleSuper = this.#settings.get_boolean('double-super-to-appgrid');
+        // Keyboard Shortcut "Super opens the app grid": its handler goes
+        // first, so the overview options below start from GNOME's own state
+        api.superToAppGridDisable();
         if (forceOriginal) {
             api.doubleSuperToAppGridEnable();
             api.unblockOverlayKey();
+        } else if (this.#settings.get_boolean('keyboard-super-appgrid')) {
+            api.doubleSuperToAppGridEnable();
+            api.unblockOverlayKey();
+            api.superToAppGridEnable(() => this.#stickyKeys());
         } else if (!overlayKey) {
             api.doubleSuperToAppGridEnable();
             api.blockOverlayKey();
@@ -245,6 +258,12 @@ export class WorkspaceControl {
             else
                 api.doubleSuperToAppGridDisable();
         }
+    }
+
+    // GNOME ignores Super while sticky keys are on (ui/overviewControls.js:421)
+    #stickyKeys() {
+        this.#a11yKeyboard ??= new Gio.Settings({schema_id: 'org.gnome.desktop.a11y.keyboard'});
+        return this.#a11yKeyboard.get_boolean('stickykeys-enable');
     }
 
     #applyRippleBox(forceOriginal) {
