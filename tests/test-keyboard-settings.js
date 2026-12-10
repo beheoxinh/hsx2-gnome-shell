@@ -4,7 +4,7 @@ import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
 
 import {
-    CUSTOM_SCHEMA, SYSTEM_BINDING_SCHEMAS, bindingRefs, createKeyboardBackends, readWorld,
+    CUSTOM_SCHEMA, SYSTEM_BINDING_SCHEMAS, bindingRefs, createKeyboardBackends, readWorld, watchedKey,
 } from '../modules/alienware-gnome-customizer-manager@hsx2coder/subsystems/keyboard/settings.js';
 
 function assert(cond, msg) {
@@ -89,6 +89,25 @@ export default [
         assert(xkb.isUserSet('xkb-options'), 'user set');
         xkb.reset('xkb-options');
         assert(!xkb.isUserSet('xkb-options'), 'reset');
+    }],
+    ['watchedKey', () => {
+        const XKB = {schema: 'org.gnome.desktop.input-sources', path: null};
+        const ref = {schema: CUSTOM_SCHEMA, dir: null, path: C0, key: 'binding', type: 's'};
+        const shot = {schema: 'org.gnome.shell.keybindings', dir: null, path: null, key: 'show-screenshot-ui', type: 'as'};
+        const refs = [ref, shot];
+        assert(watchedKey(XKB, 'xkb-options', refs), 'xkb options');
+        assert(watchedKey(XKB, 'sources', refs), 'sources');
+        assert(!watchedKey(XKB, 'mru-sources', refs), 'mru-sources changes on every switch');
+        assert(!watchedKey({schema: 'org.gnome.mutter', path: null}, 'overlay-key', refs), 'overlay-key is not chased');
+        assert(watchedKey({schema: 'org.gnome.shell.extensions.advanced-alt-tab-window-switcher', path: null},
+            'super-key-mode', refs), 'alt-tab mode');
+        assert(watchedKey({schema: MEDIA, path: null}, 'custom-keybindings', refs), 'custom list');
+        assert(watchedKey({schema: 'org.freedesktop.ibus.general.hotkey', path: null}, 'triggers', refs), 'ibus');
+        assert(watchedKey({schema: 'org.gnome.shell.keybindings', path: null}, 'show-screenshot-ui', refs), 'scanned key');
+        assert(watchedKey({schema: CUSTOM_SCHEMA, path: C0}, 'binding', refs), 'custom binding');
+        assert(!watchedKey({schema: CUSTOM_SCHEMA, path: C0}, 'command', refs), 'custom command');
+        assert(!watchedKey({schema: CUSTOM_SCHEMA, path: '/other/'}, 'binding', refs), 'other path');
+        assert(!watchedKey({schema: 'org.gnome.shell.extensions.dash-to-panel', path: null}, 'panel-sizes', refs), 'unrelated');
     }],
     ['watchAny', () => {
         const b = fresh();

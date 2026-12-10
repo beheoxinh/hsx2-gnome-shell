@@ -171,6 +171,31 @@ export function bindingRefs(backends) {
     return refs;
 }
 
+// keys outside the scanned bindings that a pass reads
+const WATCHED = Object.freeze([
+    [XKB.schema, XKB.key],
+    [XKB.schema, 'sources'],
+    [MEDIA_KEYS, CUSTOM_LIST],
+    [IBUS_HOTKEY, 'triggers'],
+    [ALT_TAB.schema, ALT_TAB.key],
+]);
+
+/**
+ * Whether a change of `key` in the settings opened at `place` can change what
+ * a pass does. overlay-key is left out on purpose: Alt-Tab clears it while it
+ * runs, and the pass repairs it only on enable and switch-on.
+ *
+ * @param {{schema: string, path?: string|null}} place
+ * @param {string} key
+ * @param {object[]} refs the scanned bindings
+ * @returns {boolean}
+ */
+export function watchedKey(place, key, refs) {
+    const path = place.path ?? null;
+    return refs.some(r => r.schema === place.schema && (r.path ?? null) === path && r.key === key) ||
+        (path === null && WATCHED.some(([schema, k]) => schema === place.schema && k === key));
+}
+
 function read(backends, place, key = place.key) {
     const s = backends.settings.open(place.schema, place.dir ?? null, place.path ?? null);
     return s?.has(key) ? s.get(key) : undefined;
