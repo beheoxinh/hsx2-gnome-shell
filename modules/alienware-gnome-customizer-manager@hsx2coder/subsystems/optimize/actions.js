@@ -77,6 +77,66 @@ const KINDS = {
     },
 };
 
+const ENABLED = ['enabled', 'enabled-runtime'];
+const MASKED = ['masked', 'masked-runtime'];
+
+async function unitState(action, backends) {
+    if (!backends.units)
+        throw new Error('Services cannot be changed from here');
+    const st = await backends.units.state(action.unit);
+    if (!st)
+        throw new Error(`The service ${action.unit} is not installed`);
+    return st;
+}
+
+/** disable: not enabled and stopped; mask: masked and stopped */
+function unitAtTarget(action, st) {
+    const off = action.mode === 'mask' ? MASKED.includes(st.fileState) : !ENABLED.includes(st.fileState);
+    return off && !st.active;
+}
+
+KINDS.unit = {
+    async probe(action, backends) {
+        return {available: true, reason: null, atTarget: unitAtTarget(action, await unitState(action, backends))};
+    },
+    async capture(action, backends) {
+        const {fileState, active} = await unitState(action, backends);
+        return {fileState, active};
+    },
+    /** file change, then stop; a failed stop takes the file change back */
+    async write(action, backends) {
+        const units = backends.units;
+        const st = await unitState(action, backends);
+        const mask = action.mode === 'mask';
+        let changed = false;
+        if (mask ? !MASKED.includes(st.fileState) : ENABLED.includes(st.fileState)) {
+            await (mask ? units.mask(action.unit) : units.disable(action.unit));
+            changed = true;
+        }
+        if (!st.active)
+            return;
+        try {
+            await units.stop(action.unit);
+        } catch (e) {
+            if (changed)
+                await (mask ? units.unmask(action.unit) : units.enable(action.unit)).catch(() => {});
+            throw e;
+        }
+    },
+    async revert(action, prior, backends) {
+        const units = backends.units;
+        if (action.mode === 'mask') {
+            if (!MASKED.includes(prior.fileState))
+                await units.unmask(action.unit);
+        } else if (ENABLED.includes(prior.fileState)) {
+            await units.enable(action.unit);
+        }
+        if (prior.active)
+            await units.start(action.unit);
+    },
+    // no resetWithout: the state before an unrecorded change is unknown
+};
+
 function kindOf(action) {
     const kind = KINDS[action?.kind];
     if (!kind)

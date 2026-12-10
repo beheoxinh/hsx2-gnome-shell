@@ -91,9 +91,40 @@ function item(id, actions, extra = {}) {
     };
 }
 
-function optimizer(t, catalog) {
-    return new Optimizer({catalog, store: t.store, backends: {settings: t.settings}});
+function optimizer(t, catalog, units = undefined) {
+    return new Optimizer({catalog, store: t.store, backends: {settings: t.settings, units}});
 }
+
+/** units: {name: {fileState, active}}; fail[op] makes that operation throw */
+function fakeUnits(units) {
+    const calls = [];
+    const fail = {};
+    const op = (name, unit, change) => {
+        calls.push(`${name} ${unit}`);
+        if (fail[name])
+            throw fail[name];
+        change(units[unit]);
+    };
+    return {
+        calls, fail, units,
+        async state(unit) {
+            const u = units[unit];
+            return u ? {fileState: u.fileState, active: u.active, memoryBytes: 1000, cpuNs: 2000} : null;
+        },
+        stop: async unit => op('stop', unit, u => (u.active = false)),
+        start: async unit => op('start', unit, u => (u.active = true)),
+        disable: async unit => op('disable', unit, u => (u.fileState = 'disabled')),
+        enable: async unit => op('enable', unit, u => (u.fileState = 'enabled')),
+        mask: async unit => op('mask', unit, u => {
+            u.unmasked = u.fileState;
+            u.fileState = 'masked';
+        }),
+        unmask: async unit => op('unmask', unit, u => (u.fileState = u.unmasked ?? 'disabled')),
+    };
+}
+
+const RD = {kind: 'unit', unit: 'rd.service', mode: 'disable'};
+const ALARM = {kind: 'unit', unit: 'alarm.service', mode: 'mask'};
 
 export default [
     ['gsetting apply sets the target and saves the prior first', async () => {
@@ -241,6 +272,84 @@ export default [
         const result = await optimizer(t, [rec, other, gone]).applyRecommended();
         eq(result, {done: ['faster'], failed: []}, 'result');
         eq([t.s().get('anim'), t.s().get('grid')], [4, true], 'values');
+    }],
+    ['unit disable: stops and disables; restore enables and starts when it was enabled and active', async () => {
+        const t = setup({});
+        const u = fakeUnits({'rd.service': {fileState: 'enabled', active: true}});
+        const it = item('rd', [RD]);
+        const opt = optimizer(t, [it], u);
+        await opt.apply(it);
+        eq(u.units['rd.service'], {fileState: 'disabled', active: false}, 'applied');
+        eq(u.calls, ['disable rd.service', 'stop rd.service'], 'calls');
+        eq(parseSnapshot(t.store.read()).rd[0].prior, {fileState: 'enabled', active: true}, 'prior');
+        eq((await opt.status(it)).applied, true, 'on');
+        await opt.restore(it);
+        eq(u.units['rd.service'], {fileState: 'enabled', active: true}, 'restored');
+        eq((await opt.status(it)).applied, false, 'off');
+    }],
+    ['unit mask: masks and stops; restore unmasks and starts when it was active', async () => {
+        const t = setup({});
+        const u = fakeUnits({'alarm.service': {fileState: 'disabled', active: true}});
+        const it = item('alarm', [ALARM]);
+        const opt = optimizer(t, [it], u);
+        await opt.apply(it);
+        eq([u.units['alarm.service'].fileState, u.units['alarm.service'].active], ['masked', false], 'applied');
+        eq(u.calls, ['mask alarm.service', 'stop alarm.service'], 'calls');
+        await opt.restore(it);
+        eq([u.units['alarm.service'].fileState, u.units['alarm.service'].active], ['disabled', true], 'restored');
+    }],
+    ['unit already disabled and inactive without snapshot: applied, not restorable', async () => {
+        const t = setup({});
+        const u = fakeUnits({'rd.service': {fileState: 'disabled', active: false}});
+        const it = item('rd', [RD]);
+        const opt = optimizer(t, [it], u);
+        const st = await opt.status(it);
+        eq([st.applied, st.restorable], [true, false], 'on, nothing to restore');
+        await opt.restore(it);
+        eq(u.calls, [], 'restore touched nothing');
+    }],
+    ['missing unit: item unavailable with a reason', async () => {
+        const t = setup({});
+        const u = fakeUnits({});
+        const it = item('rd', [RD]);
+        const st = await optimizer(t, [it], u).status(it);
+        eq(st.available, false, 'unavailable');
+        assert(st.reason.includes('rd.service'), `reason: ${st.reason}`);
+        const none = await optimizer(t, [it]).status(it);
+        eq(none.available, false, 'no units backend');
+    }],
+    ['remote desktop item: gsetting then unit; a unit failure rolls the gsettings back', async () => {
+        const t = setup({rdp: {default: true}, vnc: {default: false, value: true, userSet: true}});
+        const u = fakeUnits({'rd.service': {fileState: 'enabled', active: true}});
+        u.fail.disable = new Error('access denied');
+        const rdp = {kind: 'gsetting', schema: SCHEMA, dir: null, key: 'rdp', type: 'b', target: false};
+        const vnc = {...rdp, key: 'vnc'};
+        const it = item('no-rd', [rdp, vnc, RD]);
+        const e = await rejects(optimizer(t, [it], u).apply(it), 'apply');
+        assert(/rd\.service.*access denied/.test(e.message), `message: ${e.message}`);
+        eq([t.s().get('rdp'), t.s().isUserSet('rdp')], [true, false], 'rdp reset');
+        eq([t.s().get('vnc'), t.s().isUserSet('vnc')], [true, true], 'vnc user value back');
+        eq(u.units['rd.service'], {fileState: 'enabled', active: true}, 'unit untouched');
+        eq(parseSnapshot(t.store.read())['no-rd'], undefined, 'no entry');
+    }],
+    ['mask restore leaves a unit masked when it was masked before', async () => {
+        const t = setup({});
+        const u = fakeUnits({'alarm.service': {fileState: 'masked', active: true}});
+        const it = item('alarm', [ALARM]);
+        const opt = optimizer(t, [it], u);
+        await opt.apply(it);
+        await opt.restore(it);
+        eq([u.units['alarm.service'].fileState, u.units['alarm.service'].active], ['masked', true], 'as before');
+        eq(u.calls, ['stop alarm.service', 'start alarm.service'], 'calls');
+    }],
+    ['a unit that fails to stop is enabled again', async () => {
+        const t = setup({});
+        const u = fakeUnits({'rd.service': {fileState: 'enabled', active: true}});
+        u.fail.stop = new Error('timeout');
+        const it = item('rd', [RD]);
+        await rejects(optimizer(t, [it], u).apply(it), 'apply');
+        eq(u.units['rd.service'], {fileState: 'enabled', active: true}, 'back as it was');
+        eq(u.calls, ['disable rd.service', 'stop rd.service', 'enable rd.service'], 'calls');
     }],
     ['settingsStore round-trips optimize-snapshot', () => {
         const here = GLib.path_get_dirname(GLib.filename_from_uri(import.meta.url)[0]);
