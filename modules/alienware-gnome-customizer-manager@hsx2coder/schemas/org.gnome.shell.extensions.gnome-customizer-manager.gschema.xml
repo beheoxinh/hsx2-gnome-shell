@@ -358,5 +358,39 @@
         <summary>Gnome Optimize: values before each change</summary>
         <description>Written by the preferences before the first change of each item, read by Restore. JSON.</description>
     </key>
+    <key type="b" name="keyboard-caps-switch">
+        <default>false</default>
+        <summary>Caps Lock switches input source; Shift+Caps Lock toggles Caps Lock</summary>
+    </key>
+    <key type="b" name="keyboard-ctrl-shift-switch">
+        <default>false</default>
+        <summary>Tapping Ctrl+Shift switches input source, like Unikey</summary>
+    </key>
+    <key type="as" name="keyboard-ctrl-shift-arm">
+        <default>['&lt;Control&gt;Shift_L','&lt;Control&gt;Shift_R','&lt;Shift&gt;Control_L','&lt;Shift&gt;Control_R']</default>
+        <summary>Internal: the modifier chords that arm the Ctrl+Shift switch</summary>
+    </key>
+    <key type="b" name="keyboard-area-screenshot">
+        <default>false</default>
+        <summary>A key opens the screenshot tool with Selection chosen</summary>
+    </key>
+    <key type="as" name="keyboard-area-screenshot-key">
+        <default>['&lt;Shift&gt;&lt;Super&gt;s']</default>
+        <summary>The key that opens the area screenshot</summary>
+    </key>
+    <key type="b" name="keyboard-super-appgrid">
+        <default>false</default>
+        <summary>Super opens the app grid instead of the overview</summary>
+    </key>
+    <key type="s" name="keyboard-snapshot">
+        <default>''</default>
+        <summary>Keyboard Shortcut: values before each change</summary>
+        <description>Written by the shell before each change it makes for a Keyboard Shortcut option, read to undo it. JSON.</description>
+    </key>
+    <key type="s" name="keyboard-status">
+        <default>''</default>
+        <summary>Keyboard Shortcut: state of each option, written by the shell</summary>
+        <description>JSON {id: {on, state, reason, changed}}</description>
+    </key>
   </schema>
 </schemalist>
