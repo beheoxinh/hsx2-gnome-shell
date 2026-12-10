@@ -159,6 +159,35 @@ Group "Screenshot" đổi tên thành "Shortcuts" và chứa 4 dòng phím:
   - Ctrl+Shift+Esc mở Mission Center;
   - Shift+Super+T ghim cửa sổ.
 
+### Kết quả testbed (2026-12-11, code 61a1460)
+
+Lần chạy `QK-verify`: `REALIBUS=1 PROF=1`, 3 chu kỳ lock/unlock, chỉ dùng
+engine xkb có sẵn của IBus (us, de), không chạy Ktelex.
+
+| Hạng mục | Kết quả |
+|---|---|
+| Case 1–9 | 56 PASS, 0 FAIL, 0 ERR |
+| Log shell | WARN 0, JSERR 0 |
+| Live session trước/sau | dconf mtime không đổi, `dconf dump /` không có diff, LockedHint=no, `/dev/input` 35, số Ktelex không đổi, không còn process testbed |
+
+- Case 6: action `always-on-top` của mutter bật rồi tắt `is_above()`. Không
+  cần chuyển sang `toggle-above`.
+- Case 9a: idle 10 s với cả 7 tùy chọn bật, không có callback nào từ
+  `subsystems/keyboard/` hoặc `lib/` chạy.
+- Case 8: giá trị hiệu lực của mọi key ngoài GCM giống ban đầu. Riêng
+  `xkb-options`: nếu ban đầu được đặt tường minh là `[]` (bằng default), sau
+  round trip nó bị reset về default. Giá trị vẫn là `[]`, chỉ mất cờ user-set.
+  Đây là hành vi có chủ đích của kind `gsetting-list` ("a list that ends up
+  equal to its default is reset", `subsystems/optimize/actions.js`), có từ
+  trước quick keys.
+- Hai lỗi của test trong lần chạy đầu đã được sửa. Code không đổi.
+  - dash-to-panel (`isolate-workspaces`) inject `Shell.App.prototype.activate`.
+    Khi suite khởi động lại lúc lock/unlock, nó đặt lại bản gốc đã lưu và làm
+    mất stub của test. Lần chạy chẩn đoán `QK-diag4` cho thấy `_press` vẫn chạy
+    sau unlock. Sau khi sửa, stub chỉ tồn tại quanh mỗi lần bấm.
+  - Lần chạy đầu so case 8 theo từng dòng dump. Sau khi sửa, case 8 so theo
+    giá trị hiệu lực. Mọi dòng "reset về default cùng giá trị" vẫn được in ra.
+
 ## 6. Builder tự quyết (các lựa chọn của Claude, người dùng xem lại)
 
 - Group "Screenshot" đổi tên thành "Shortcuts" để chứa 4 dòng phím.
