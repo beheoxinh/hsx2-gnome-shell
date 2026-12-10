@@ -2,7 +2,8 @@
 // one-line summary. Fake settings, recorders and timers; no shell.
 import {FrameProbeController, BOOT_FLAG}
     from '../modules/alienware-gnome-customizer-manager@hsx2coder/subsystems/frame-probe/controller.js';
-import {summaryLine} from '../modules/alienware-gnome-customizer-manager@hsx2coder/subsystems/frame-probe/format.js';
+import {summaryLine, detailLines, isRunActive}
+    from '../modules/alienware-gnome-customizer-manager@hsx2coder/subsystems/frame-probe/format.js';
 
 function assert(cond, msg) {
     if (!cond)
@@ -271,5 +272,56 @@ export default [
         assert(!line.includes('\n'), 'one line');
         const empty = summaryLine({v: 1});
         assert(typeof empty === 'string' && empty.length > 0, `empty ${empty}`);
+    }],
+    ['detail lines cover monitors, stalls, probe cost', () => {
+        const mon = (connector, refreshHz, cpuMs) => ({
+            connector, refreshHz, frames: 900,
+            cpuMs: {p50: 0.9, p95: 2.1, p99: 3.8, max: cpuMs},
+            late: {count: 41, pct: 0.45, sumMs: 120},
+            vblankGaps: {'1': 600, '2': 200, '3': 50, '4': 12, '5-8': 3, '9-16': 0, '17+': 1},
+            worst: [{t: 12.3, cpuMs, updateMs: 9.8, prepareMs: 0.2, paintMs: 4.2, lateMs: 10, event: 'overview-showing'}],
+        });
+        const lines = detailLines({
+            v: 1,
+            monitors: [mon('eDP-1', 240, 14.2), mon('HDMI-1', 100, 7.7), mon('DP-1', 60, 5.5)],
+            stalls: {'8': 9, '16': 4, '33': 0, '50': 1, '100': 0, '200': 0, maxMs: 61.3, totalMs: 140, worst: []},
+            probeSelfPct: 0.37,
+            shellCpuPct: 21.4,
+        });
+        assert(Array.isArray(lines) && lines.every(l => typeof l === 'string' && !l.includes('\n')), 'string lines');
+        for (const c of ['eDP-1', 'HDMI-1', 'DP-1'])
+            eq(lines.filter(l => l.split(/[\s·:]+/).includes(c)).length, 1, `${c} lines`);
+        assert(lines.some(l => l.includes('61.3')), `stall max in ${lines.join(' | ')}`);
+        assert(lines.some(l => l.includes('0.37')), `probe cost in ${lines.join(' | ')}`);
+        assert(lines.some(l => l.includes('262')), `vblank gaps 2-4 sum in ${lines.join(' | ')}`);
+    }],
+    ['detail lines tolerate missing fields', () => {
+        for (const r of [{v: 1, id: 1}, {v: 1, monitors: [{}]}, {v: 1, monitors: [null, 3], stalls: 'x'}, null]) {
+            const lines = detailLines(r);
+            assert(Array.isArray(lines) && lines.length > 0, `lines for ${JSON.stringify(r)}`);
+            assert(lines.every(l => typeof l === 'string' && !l.includes('undefined') && !l.includes('NaN')),
+                `no undefined/NaN: ${lines.join(' | ')}`);
+        }
+        assert(detailLines({v: 1, monitors: [{}]}).some(l => l.includes('–')), 'missing values print –');
+    }],
+    ['a run left unfinished by a shell restart is not active', () => {
+        const endsAt = 1_000_000;
+        assert(isRunActive({phase: 'waiting', endsAt}, endsAt - 60000), 'waiting');
+        assert(isRunActive({phase: 'recording', endsAt}, endsAt + 9000), 'recording within the guard');
+        assert(!isRunActive({phase: 'recording', endsAt}, endsAt + 10001), 'stale recording');
+        assert(!isRunActive({phase: 'recording'}, endsAt), 'no endsAt');
+        assert(!isRunActive({phase: 'done', endsAt}, endsAt - 1), 'done');
+        assert(!isRunActive(null, 0) && !isRunActive({}, 0), 'empty state');
+    }],
+    ['detail lines round hand-edited numbers', () => {
+        const lines = detailLines({v: 1, monitors: [{connector: 'X-1', refreshHz: 59.999999999,
+            cpuMs: {p50: 4.1999999999999, p95: 1, p99: 1, max: 1}}]});
+        const text = lines.join(' | ');
+        assert(text.includes('4.2') && text.includes('60 Hz') && !text.includes('4.1999') && !text.includes('59.99'), text);
+    }],
+    ['summary line prints – for missing numbers, not 0', () => {
+        const line = summaryLine({v: 1, monitors: [{connector: 'DP-9'}], stalls: 'x'});
+        assert(line.includes('DP-9') && line.includes('–'), line);
+        assert(!/\b0 ms\b|\b0%/.test(line), `no invented zeros: ${line}`);
     }],
 ];
