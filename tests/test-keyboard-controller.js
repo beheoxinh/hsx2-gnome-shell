@@ -200,6 +200,18 @@ export default [
         eq(t.get(MUTTER), '', 'not chased');
         eq(t.status().super.state, 'active', 'super active');
     }],
+    // '' is what an Alt-Tab crash leaves (spec §5.3): turning Super off must
+    // not give that back, or the Super key stops doing anything
+    ['overlay-key repair goes back to the default, not to empty', async () => {
+        const t = setup({overlay: ''});
+        t.bools[KEYS.superAppGrid] = true;
+        await t.controller.reconcile({fixOverlayKey: true});
+        eq(t.get(MUTTER), 'Super', 'repaired');
+        t.bools[KEYS.superAppGrid] = false;
+        await t.controller.reconcile();
+        eq(t.get(MUTTER), 'Super_L', 'default after off');
+        eq(t.snapshot(), {}, 'snapshot empty');
+    }],
     ['unusable stored key', async () => {
         const t = setup({shot: ['s']});
         t.bools[KEYS.screenshot] = true;

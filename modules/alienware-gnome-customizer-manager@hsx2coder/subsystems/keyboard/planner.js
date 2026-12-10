@@ -45,8 +45,10 @@ function bindingOpts(id, opts) {
 export function planConflicts(id, world, opts) {
     const actions = [];
     if (id === 'super') {
+        // '' is an Alt-Tab crash leftover, not a value to give back: the
+        // undo resets the key to its default
         if (world.overlayKey === '')
-            actions.push({kind: 'gsetting', ...MUTTER, type: 's', target: 'Super'});
+            actions.push({kind: 'gsetting', ...MUTTER, type: 's', target: 'Super', restore: 'default'});
         if (world.superKeyMode !== null && world.superKeyMode !== undefined && world.superKeyMode !== 1)
             actions.push({kind: 'gsetting', ...ALT_TAB, type: 'i', target: 1});
         return actions;

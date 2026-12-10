@@ -65,7 +65,7 @@ export default [
     }],
     ['super', () => {
         eq(planConflicts('super', world({overlayKey: ''}), opts),
-            [{kind: 'gsetting', ...MUTTER, type: 's', target: 'Super'}], 'overlay-key empty');
+            [{kind: 'gsetting', ...MUTTER, type: 's', target: 'Super', restore: 'default'}], 'overlay-key empty');
         eq(planConflicts('super', world({overlayKey: null}), opts), [], 'not checked now');
         eq(planConflicts('super', world({overlayKey: 'Super_L'}), opts), [], 'set');
         eq(planConflicts('super', world({superKeyMode: 2}), opts),

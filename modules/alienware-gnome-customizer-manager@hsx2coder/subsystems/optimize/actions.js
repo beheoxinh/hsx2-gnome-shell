@@ -67,9 +67,11 @@ export const KINDS = {
             const {s} = gsettingOpen(action, backends);
             await s.set(action.key, action.type, action.target);
         },
+        // action.restore 'default': the prior is not worth giving back (a
+        // broken value the action repaired), so the undo resets the key
         async revert(action, prior, backends) {
             const {s} = gsettingOpen(action, backends);
-            if (prior.userSet)
+            if (prior.userSet && action.restore !== 'default')
                 await s.set(action.key, action.type, prior.value);
             else
                 await s.reset(action.key);
