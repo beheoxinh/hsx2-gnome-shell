@@ -47,6 +47,13 @@ export default [
         if (absent.length)
             print(`  (not installed here, not checked: ${[...new Set(absent)].join(', ')})`);
     }],
+    ['no catalog key is deprecated (a deprecated key is read by nothing: a placebo)', () => {
+        for (const [item, a] of gsettings()) {
+            const key = schemaOf(a)?.get_key(a.key);
+            const text = `${key?.get_summary() ?? ''} ${key?.get_description() ?? ''}`;
+            assert(!/deprecated/i.test(text), `${item.id}: ${a.schema} ${a.key} is deprecated`);
+        }
+    }],
     ['targets are inside the schema range', () => {
         for (const [item, a] of gsettings()) {
             const schema = schemaOf(a);

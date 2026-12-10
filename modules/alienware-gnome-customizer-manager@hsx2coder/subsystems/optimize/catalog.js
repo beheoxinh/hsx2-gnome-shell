@@ -14,6 +14,9 @@
  * effect was measured (here or on the testbed) or there is no loss at all.
  * Titles name the optimization, so a switch that is on means "optimized".
  * "Here" numbers: live audit and probe run of 2026-12-10.
+ *
+ * Left out: Tracker3 `index-on-battery` (deprecated; LocalSearch 3 no longer
+ * reads it, so switching it would change nothing).
  */
 
 // marks strings for gettext extraction; prefs.js translates them when drawing
@@ -98,17 +101,6 @@ export const CATALOG = [
         evidence: {kind: 'here', text: N_('Measured here: 42 ms/s of pointer uploads (62 per second on 3 monitors) while the pointer shows busy')},
         recommended: true,
         actions: [{kind: 'cursor'}],
-    },
-    {
-        id: 'index-not-on-battery',
-        group: 'services',
-        title: N_('No file indexing on battery'),
-        subtitle: N_('LocalSearch (index-on-battery): on → off'),
-        tradeoff: N_('on battery, new files cannot be found until you plug in'),
-        loss: 'function',
-        evidence: {kind: 'none', text: N_('Not measured yet. LocalSearch used 3.6 s of CPU and 70.7 MB in the first 19 minutes after login')},
-        recommended: false,
-        actions: [{kind: 'gsetting', schema: TRACKER, dir: null, key: 'index-on-battery', type: 'b', target: false}],
     },
     {
         id: 'index-personal-folders',
