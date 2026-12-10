@@ -42,7 +42,7 @@ import * as PopupMenu from "resource:///org/gnome/shell/ui/popupMenu.js";
 import * as Util from "resource:///org/gnome/shell/misc/util.js";
 
 import { sm_log } from './utils.js';
-import { parse_bytearray, check_sensors, prefetch_sensors, shouldSkipElementUpdate } from './common.js';
+import { parse_bytearray, check_sensors, prefetch_sensors, shouldSkipElementUpdate, growSlotSize } from './common.js';
 import { migrateSettings } from './migration.js'
 import { PanelHost } from '../panel/host.js';
 import { DateMenuVisibility } from '../../../../lib/dateMenuVisibility.js';
@@ -283,6 +283,112 @@ function try_read_int_file_once(busy, slot, filename, callback) {
 function setText(actor, text) {
     if (actor && actor.text !== text)
         actor.text = text;
+}
+
+/**
+ * Puts a panel readout label in a slot that keeps its relayouts local.
+ *
+ * Setting a label's text relayouts it whenever the natural size of the new
+ * text differs from the allocation (clutter_text_queue_redraw_or_relayout).
+ * That relayout climbs every parent to the stage, is repeated on each clone
+ * of the panel boxes (the top bars of the other monitors), and changes the
+ * size of the cloned box, which makes each clone relayout once more on the
+ * next frame. Measured on the live session, that came to about 3 stage
+ * relayouts a second, of 0.7-2 ms each, on the frame clock of whichever
+ * monitor drew next; on the 240 Hz panel they pushed frames over the
+ * 4.17 ms budget.
+ *
+ * The slot carries Clutter's no-layout flag, so a relayout of the label
+ * inside it is a shallow one: the stage re-allocates the label alone, at
+ * its fixed position with its preferred size (clutter_stage_maybe_relayout).
+ * The slot's own layout, the default FixedLayout, allocates the label the
+ * same way, and the label's size is pinned, so both give it the box it
+ * already had. The pinned width is the fixed width from the settings
+ * (setFixedWidth) or grows to the widest text shown so far; a new font or
+ * padding measures it again. Only a size change relayouts the panel.
+ * Redraws still reach the clones: they propagate through every parent.
+ *
+ * Without the no-layout API the label is returned as it is.
+ */
+function slotReadout(label) {
+    const slot = new Clutter.Actor({
+        x_align: label.x_align,
+        y_align: label.y_align,
+        x_expand: label.x_expand,
+        y_expand: label.y_expand,
+    });
+    if (typeof slot.set_no_layout === 'function') {
+        slot.set_no_layout(true);
+    } else if (typeof slot.set_flags === 'function' && Clutter.ActorFlags?.NO_LAYOUT) {
+        slot.set_flags(Clutter.ActorFlags.NO_LAYOUT);
+    } else {
+        slot.destroy();
+        return label;
+    }
+    slot.add_child(label);
+    // A child that unmaps inside a no-layout parent only redraws it
+    // (clutter_actor_unmap), so the slot hides and shows with the label and
+    // the box around it relayouts instead.
+    label.bind_property('visible', slot, 'visible', GObject.BindingFlags.SYNC_CREATE);
+
+    let width = 0;
+    let height = 0;
+    let basis = null;
+    const fit = ({ restyled = false, reset = false } = {}) => {
+        // null until the label is on the stage and styled; style-changed
+        // fits it then
+        const node = label.peek_theme_node();
+        if (!node)
+            return;
+        if (restyled || basis === null) {
+            // the font and the size of an empty label (padding, border,
+            // min-width): when they change, the old size means nothing
+            const newBasis = `${node.get_font().to_string()}|` +
+                `${node.adjust_preferred_width(0, 0).join(',')}|${node.adjust_preferred_height(0, 0).join(',')}`;
+            if (newBasis !== basis) {
+                basis = newBasis;
+                reset = true;
+            }
+        }
+        if (reset) {
+            width = 0;
+            height = 0;
+        }
+        const [textMinW, textNatW] = label.clutter_text.get_preferred_width(-1);
+        const [, neededWidth] = node.adjust_preferred_width(textMinW, textNatW);
+        const [textMinH, textNatH] = label.clutter_text.get_preferred_height(-1);
+        const [, neededHeight] = node.adjust_preferred_height(textMinH, textNatH);
+        const next = growSlotSize({
+            fixedWidth: label._smFixedWidth ?? 0,
+            neededWidth,
+            neededHeight,
+            width,
+            height,
+        });
+        if (next.width === width && next.height === height)
+            return;
+        width = next.width;
+        height = next.height;
+        label.set_size(width, height);
+        slot.queue_relayout();
+    };
+    label._smSlotFit = fit;
+    label.connect('notify::text', () => fit());
+    // after the label's own handler has given the text its new font
+    label.connect_after('style-changed', () => fit({ restyled: true }));
+    return slot;
+}
+
+/**
+ * A fixed width for a panel readout label, 0 for the automatic width. In a
+ * slot the slot pins it; otherwise it is set on the label as before.
+ */
+function setFixedWidth(label, px) {
+    label._smFixedWidth = px > 0 ? px : 0;
+    if (label._smSlotFit)
+        label._smSlotFit({ reset: true });
+    else
+        label.set_width(px > 0 ? px : -1);
 }
 
 // The CPU count cannot change while the shell runs. Ask libgtop once, not on
@@ -1574,9 +1680,10 @@ const ElementBase = class SystemMonitor_ElementBase extends TipBox {
 
         this.actor.add_child(this.text_box);
         this.text_items = this.create_text_items();
-        for (let item in this.text_items) {
-            this.text_box.add_child(this.text_items[item]);
-        }
+        // Labels go in through slots so a new reading does not relayout the
+        // whole panel and its clones; icons go in as they are
+        for (const item of this.text_items)
+            this.text_box.add_child(item instanceof St.Label ? slotReadout(item) : item);
         this.actor.add_child(this.chart.actor);
         change_style.call(this);
         Schema.connect('changed::' + this.elt + '-style', change_style.bind(this));
@@ -3065,11 +3172,11 @@ const Net = class SystemMonitor_Net extends ElementBase {
         const unitWidth = Schema.get_int('net-digit-unit-width');
         for (const lbl of this._digitValueLabels ?? []) {
             lbl.x_align = Clutter.ActorAlign.END;
-            lbl.set_width(valueWidth > 0 ? valueWidth : -1);
+            setFixedWidth(lbl, valueWidth);
         }
         for (const lbl of this._digitUnitLabels ?? []) {
             lbl.x_align = Clutter.ActorAlign.START;
-            lbl.set_width(unitWidth > 0 ? unitWidth : -1);
+            setFixedWidth(lbl, unitWidth);
         }
     }
     create_menu_items() {

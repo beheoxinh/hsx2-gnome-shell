@@ -291,4 +291,28 @@ function shouldSkipElementUpdate({
     return false;
 }
 
-export { parse_bytearray, check_sensors, prefetch_sensors, shouldSkipElementUpdate };
+/**
+ * Next pinned size of a panel readout slot (see slotReadout in extension.js).
+ *
+ * The width is the fixed width from the settings when there is one;
+ * otherwise it grows to the widest text shown so far. The height only
+ * grows. Sizes are not rounded: the label had its natural size before it
+ * had a slot, so it keeps the same box. A measurement that is missing,
+ * negative or not a number keeps the current size.
+ */
+function growSlotSize({
+    fixedWidth = 0,
+    neededWidth = 0,
+    neededHeight = 0,
+    width = 0,
+    height = 0,
+} = {}) {
+    const grow = (current, needed) =>
+        Number.isFinite(needed) && needed > current ? needed : current;
+    return {
+        width: fixedWidth > 0 ? fixedWidth : grow(width, neededWidth),
+        height: grow(height, neededHeight),
+    };
+}
+
+export { parse_bytearray, check_sensors, prefetch_sensors, shouldSkipElementUpdate, growSlotSize };
