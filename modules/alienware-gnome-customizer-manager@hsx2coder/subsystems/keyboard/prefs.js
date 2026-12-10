@@ -12,31 +12,34 @@ import Gtk from 'gi://Gtk';
 import {gettext as _} from 'resource:///org/gnome/Shell/Extensions/js/extensions/prefs.js';
 
 import {NO_ANSWER_MS, statusText} from './planner.js';
-import {KEYS, OPTIONS, isUsableShortcut} from './rules.js';
+import {KEYS, KEY_OPTIONS, OPTIONS, isUsableShortcut, optsFrom, sameKeyAs} from './rules.js';
 
+// row titles come from OPTIONS; an option with a key of its own (accelKey)
+// gets a key button left of its switch
 const LAYOUT = [
     {
         title: 'Input source switching',
         rows: [
-            {id: 'caps', title: 'Caps Lock switches input source', subtitle: 'Shift+Caps Lock turns Caps Lock on and off'},
-            {
-                id: 'ctrl-shift', title: 'Ctrl+Shift switches input source',
-                subtitle: 'Tap Ctrl+Shift and let go, like Unikey. Ctrl+Shift+key shortcuts keep working',
-            },
+            {id: 'caps', subtitle: 'Shift+Caps Lock turns Caps Lock on and off'},
+            {id: 'ctrl-shift', subtitle: 'Tap Ctrl+Shift and let go, like Unikey. Ctrl+Shift+key shortcuts keep working'},
         ],
     },
     {
-        title: 'Screenshot',
-        rows: [{id: 'screenshot', title: 'Area screenshot key', subtitle: 'Opens the screenshot tool with Selection chosen', keyButton: true}],
+        title: 'Shortcuts',
+        rows: [
+            {id: 'screenshot', subtitle: 'Opens the screenshot tool with Selection chosen'},
+            {id: 'clipboard', subtitle: 'Opens the clipboard history of the top bar'},
+            {id: 'task-manager', subtitle: 'Opens Mission Center, or System Monitor without it'},
+            {id: 'always-on-top', subtitle: 'Turns always on top on and off for the focused window'},
+        ],
     },
     {
         title: 'Super key',
-        rows: [{
-            id: 'super', title: 'Super opens the app grid',
-            subtitle: 'Replaces the Super options in Overview & Workspaces and in Alt-Tab while on',
-        }],
+        rows: [{id: 'super', subtitle: 'Replaces the Super options in Overview & Workspaces and in Alt-Tab while on'}],
     },
 ];
+
+const optionOf = id => OPTIONS.find(o => o.id === id);
 
 const ICONS = {
     active: ['emblem-ok-symbolic', 'success'],
@@ -73,15 +76,33 @@ export function shortcutFromKey(keyval, keycode, mask) {
     return {action: isUsableShortcut(accel) ? 'set' : 'refuse', accel};
 }
 
-function keyLabel(settings) {
-    const accel = settings.get_strv(KEYS.screenshotKey)[0];
+/**
+ * The dialog's answer for a key option: a key another key option holds (on
+ * or off) is refused, so two options never fight over one key.
+ *
+ * @param {string} id the key option the dialog is for
+ * @param {{action: string, accel?: string}} r from shortcutFromKey
+ * @param {Object<string, string|null>} keys the key of each key option
+ * @returns {{action: string, accel?: string, reason?: string}} r, or a refusal with its reason
+ */
+export function keyChoice(id, r, keys) {
+    if (r.action === 'refuse')
+        return {...r, reason: 'Add Ctrl, Alt or Super to this key'};
+    if (r.action !== 'set')
+        return r;
+    const taken = sameKeyAs(id, {...keys, [id]: r.accel}, KEY_OPTIONS.map(o => o.id));
+    return taken ? {action: 'refuse', accel: r.accel, reason: `Already used by "${optionOf(taken).title}"`} : r;
+}
+
+function keyLabel(settings, accelKey) {
+    const accel = settings.get_strv(accelKey)[0];
     if (!accel)
         return _('Disabled');
     const [ok, key, mods] = Gtk.accelerator_parse(accel);
     return ok && key ? Gtk.accelerator_get_label(key, mods) : accel;
 }
 
-function openKeyDialog(settings, parent) {
+function openKeyDialog(settings, parent, option) {
     const dialog = new Adw.AlertDialog({
         heading: _('Press the new shortcut'),
         body: _('Esc cancels, Backspace clears'),
@@ -90,17 +111,17 @@ function openKeyDialog(settings, parent) {
     // capture: the keys must not reach the dialog's own button first
     const keys = new Gtk.EventControllerKey({propagation_phase: Gtk.PropagationPhase.CAPTURE});
     keys.connect('key-pressed', (_c, keyval, keycode, mask) => {
-        const r = shortcutFromKey(keyval, keycode, mask);
+        const r = keyChoice(option.id, shortcutFromKey(keyval, keycode, mask), optsFrom(k => settings.get_strv(k)).keys);
         if (r.action === 'ignore')
             return Gdk.EVENT_PROPAGATE;
         if (r.action === 'refuse') {
-            dialog.body = _('Add Ctrl, Alt or Super to this key');
+            dialog.body = r.reason;
             return Gdk.EVENT_STOP;
         }
         if (r.action === 'clear')
-            settings.set_strv(KEYS.screenshotKey, []);
+            settings.set_strv(option.accelKey, []);
         else if (r.action === 'set')
-            settings.set_strv(KEYS.screenshotKey, [r.accel]);
+            settings.set_strv(option.accelKey, [r.accel]);
         dialog.close();
         return Gdk.EVENT_STOP;
     });
@@ -110,28 +131,30 @@ function openKeyDialog(settings, parent) {
 }
 
 function optionRow(settings, def, ids) {
-    const key = OPTIONS.find(o => o.id === def.id).key;
+    const option = optionOf(def.id);
     // plain text ("Overview & Workspaces"): use_markup goes off before the texts are set
     const plain = row => {
         row.use_markup = false;
-        row.title = _(def.title);
+        row.title = _(option.title);
         row.subtitle = _(def.subtitle);
         return row;
     };
     const props = {name: `keyboard-${def.id}`};
-    if (!def.keyButton) {
+    if (!option.accelKey) {
         const row = plain(new Adw.SwitchRow(props));
-        settings.bind(key, row, 'active', Gio.SettingsBindFlags.DEFAULT);
+        settings.bind(option.key, row, 'active', Gio.SettingsBindFlags.DEFAULT);
         return row;
     }
     // the key button sits left of the switch (an Adw.SwitchRow puts its
     // switch before any suffix added later)
     const row = plain(new Adw.ActionRow(props));
-    const button = new Gtk.Button({label: keyLabel(settings), valign: Gtk.Align.CENTER, name: 'keyboard-key-button'});
-    button.connect('clicked', () => openKeyDialog(settings, row));
-    ids.push(settings.connect(`changed::${KEYS.screenshotKey}`, () => (button.label = keyLabel(settings))));
+    const button = new Gtk.Button({
+        label: keyLabel(settings, option.accelKey), valign: Gtk.Align.CENTER, name: `keyboard-key-${def.id}`,
+    });
+    button.connect('clicked', () => openKeyDialog(settings, row, option));
+    ids.push(settings.connect(`changed::${option.accelKey}`, () => (button.label = keyLabel(settings, option.accelKey))));
     const sw = new Gtk.Switch({valign: Gtk.Align.CENTER});
-    settings.bind(key, sw, 'active', Gio.SettingsBindFlags.DEFAULT);
+    settings.bind(option.key, sw, 'active', Gio.SettingsBindFlags.DEFAULT);
     row.add_suffix(button);
     row.add_suffix(sw);
     row.activatable_widget = sw;
@@ -190,8 +213,6 @@ export function buildKeyboardPage(settings) {
         const now = GLib.get_monotonic_time() / 1000;
         let wait = null;
         for (const {id, key} of OPTIONS) {
-            if (!status.has(id))
-                continue;
             const on = settings.get_boolean(key);
             const entry = reported[id];
             if (!!entry?.on === on) {
