@@ -1,0 +1,275 @@
+// Frame probe controller: request handling, phases, saved results and the
+// one-line summary. Fake settings, recorders and timers; no shell.
+import {FrameProbeController, BOOT_FLAG}
+    from '../modules/alienware-gnome-customizer-manager@hsx2coder/subsystems/frame-probe/controller.js';
+import {summaryLine} from '../modules/alienware-gnome-customizer-manager@hsx2coder/subsystems/frame-probe/format.js';
+
+function assert(cond, msg) {
+    if (!cond)
+        throw new Error(msg);
+}
+
+function eq(a, b, msg) {
+    if (JSON.stringify(a) !== JSON.stringify(b))
+        throw new Error(`${msg}: ${JSON.stringify(a)} !== ${JSON.stringify(b)}`);
+}
+
+function fakeSettings(init = {}) {
+    const v = {'frame-probe-request': '', 'frame-probe-state': '', 'frame-probe-results': '[]', 'frame-probe-next-login': 0, ...init};
+    const h = [];
+    return {
+        v, h,
+        get_string: k => v[k],
+        get_int: k => v[k],
+        set_int(k, x) {
+            v[k] = x;
+        },
+        set_string(k, x) {
+            if (v[k] === x)
+                return;
+            v[k] = x;
+            for (const [s, fn] of [...h]) {
+                if (s === `changed::${k}`)
+                    fn(this, k);
+            }
+        },
+        connectObject(s, fn, owner) {
+            h.push([s, fn, owner]);
+        },
+        disconnectObject(owner) {
+            for (let i = h.length - 1; i >= 0; i--) {
+                if (h[i][2] === owner)
+                    h.splice(i, 1);
+            }
+        },
+    };
+}
+
+function fakeRecorders() {
+    const made = [];
+    return {
+        made,
+        make: onError => {
+            const r = {
+                onError, started: null, recording: false,
+                start(o) {
+                    this.started = o;
+                    this.recording = true;
+                },
+                stop(reason) {
+                    if (!this.recording)
+                        return null;
+                    this.recording = false;
+                    return {stoppedBy: reason, error: null, monitors: [], stalls: {}, events: {}};
+                },
+            };
+            made.push(r);
+            return r;
+        },
+    };
+}
+
+function fakeTimers() {
+    const live = new Map();
+    let n = 0;
+    return {
+        live,
+        add(ms, fn) {
+            live.set(++n, {ms, fn});
+            return n;
+        },
+        remove(id) {
+            live.delete(id);
+        },
+        fire(id) {
+            const t = live.get(id);
+            if (t && !t.fn())
+                live.delete(id);
+        },
+        byMs(ms) {
+            for (const [id, t] of live) {
+                if (t.ms === ms)
+                    return id;
+            }
+            throw new Error(`no live ${ms} ms timer in ${JSON.stringify([...live.values()].map(t => t.ms))}`);
+        },
+        fireMs(ms) {
+            this.fire(this.byMs(ms));
+        },
+        sizes() {
+            return [...live.values()].map(t => t.ms).sort((a, b) => a - b);
+        },
+    };
+}
+
+const N = 1765350000000;
+
+function controller(s, rec, timers, notes, env) {
+    return new FrameProbeController({
+        settings: s, makeRecorder: rec.make, timers, isLocked: () => env.locked,
+        notify: (t, b) => notes.push([t, b]), nowMs: () => env.now, nowIso: () => 'ISO', shellVersion: '50.6',
+    });
+}
+
+function setup(init) {
+    delete globalThis[BOOT_FLAG];
+    const s = fakeSettings(init), rec = fakeRecorders(), timers = fakeTimers(), notes = [], env = {now: N, locked: false};
+    const c = controller(s, rec, timers, notes, env);
+    const req = o => s.set_string('frame-probe-request', JSON.stringify(o));
+    const state = () => JSON.parse(s.v['frame-probe-state'] || 'null');
+    const results = () => JSON.parse(s.v['frame-probe-results']);
+    return {s, rec, timers, notes, env, c, req, state, results};
+}
+
+/** started, a 60 s request made and its 5 s wait fired */
+function recording(init) {
+    const ctx = setup(init);
+    ctx.c.start();
+    ctx.req({id: N, seconds: 60, note: 'base'});
+    ctx.timers.fireMs(5000);
+    return ctx;
+}
+
+export default [
+    ['request waits 5 s, records, saves', () => {
+        const {c, req, state, timers, rec, results, notes} = setup();
+        c.start();
+        req({id: N, seconds: 60, note: 'base'});
+        eq(state(), {id: N, phase: 'waiting', endsAt: N + 65000}, 'waiting');
+        eq(timers.sizes(), [5000, 70000], 'wait and guard timers');
+        eq(c.phase, 'waiting', 'phase');
+        timers.fireMs(5000);
+        eq(rec.made[0].started.seconds, 60, 'recorder started');
+        eq(state().phase, 'recording', 'recording');
+        eq(c.phase, 'recording', 'phase');
+        timers.fireMs(60000);
+        const r = results()[0];
+        eq([r.v, r.id, r.note, r.trigger, r.startedAt, r.seconds, r.shell, r.stoppedBy],
+            [1, N, 'base', 'manual', 'ISO', 60, '50.6', 'time'], 'result');
+        eq(state(), {id: N, phase: 'done'}, 'done');
+        eq(notes.length, 1, 'notified');
+        eq(notes[0][0], 'Smoothness probe', 'title');
+        eq(timers.live.size, 0, 'no timer');
+        eq(c.phase, 'idle', 'idle again');
+    }],
+    ['stop request saves a partial result', () => {
+        const {req, state, timers, results} = recording();
+        req({id: N + 1, stop: true});
+        eq(results()[0].stoppedBy, 'user', 'stoppedBy');
+        eq(state().phase, 'done', 'done');
+        eq(timers.live.size, 0, 'no timer');
+    }],
+    ['stop while waiting cancels', () => {
+        const {c, req, state, timers, rec, results} = setup();
+        c.start();
+        req({id: N, seconds: 60});
+        req({id: N + 1, stop: true});
+        eq([state().phase, state().error], ['error', 'cancelled'], 'cancelled');
+        eq(results(), [], 'no result');
+        eq(rec.made.length, 0, 'no recorder');
+        eq(timers.live.size, 0, 'no timer');
+    }],
+    ['start while busy is ignored', () => {
+        const {c, req, state, timers, rec} = setup();
+        c.start();
+        req({id: N, seconds: 60});
+        req({id: N + 1, seconds: 30});
+        eq(state().id, N, 'waiting keeps the first id');
+        timers.fireMs(5000);
+        req({id: N + 2, seconds: 30});
+        eq(state().id, N, 'recording keeps the first id');
+        eq(rec.made.length, 1, 'one recorder');
+    }],
+    ['stale request ignored', () => {
+        const {c, req, s, timers} = setup();
+        c.start();
+        req({id: N - 60000, seconds: 60});
+        eq(s.v['frame-probe-state'], '', 'state untouched');
+        eq(timers.live.size, 0, 'no timer');
+    }],
+    ['stored request not replayed on start', () => {
+        const {c, s, timers} = setup({'frame-probe-request': JSON.stringify({id: N, seconds: 60})});
+        c.start();
+        eq(timers.live.size, 0, 'no timer');
+        eq(s.v['frame-probe-state'], '', 'state untouched');
+    }],
+    ['request while locked refused', () => {
+        const {c, req, state, timers, env} = setup();
+        c.start();
+        env.locked = true;
+        req({id: N, seconds: 60});
+        eq(state(), {id: N, phase: 'error', error: 'locked'}, 'locked');
+        eq(timers.live.size, 0, 'no timer');
+    }],
+    ['disable while recording saves partial without notify', () => {
+        const {c, s, timers, results, notes} = recording();
+        c.stop();
+        eq(results()[0].stoppedBy, 'disable', 'stoppedBy');
+        eq(notes.length, 0, 'no notify');
+        eq(timers.live.size, 0, 'no timer');
+        eq(s.h.length, 0, 'disconnected');
+    }],
+    ['disable while waiting', () => {
+        const {c, req, state, timers, results, s} = setup();
+        c.start();
+        req({id: N, seconds: 60});
+        c.stop();
+        eq(results(), [], 'no result');
+        eq(state(), {id: N, phase: 'error', error: 'disabled'}, 'disabled');
+        eq(timers.live.size, 0, 'no timer');
+        eq(s.h.length, 0, 'disconnected');
+    }],
+    ['next login measured once per shell process', () => {
+        const a = setup({'frame-probe-next-login': 30});
+        a.c.start();
+        eq(a.timers.sizes().includes(5000), false, 'no wait');
+        eq(a.rec.made[0].started.seconds, 30, 'seconds');
+        eq(a.s.v['frame-probe-next-login'], 0, 'key cleared');
+        a.timers.fireMs(30000);
+        eq(a.results()[0].trigger, 'login', 'trigger');
+        a.c.stop();
+        // the extension is enabled again in the same shell process (unlock rebuild)
+        a.s.set_int('frame-probe-next-login', 30);
+        const again = controller(a.s, a.rec, a.timers, a.notes, a.env);
+        again.start();
+        eq(a.rec.made.length, 1, 'not measured again');
+        eq(a.s.v['frame-probe-next-login'], 30, 'key kept');
+        again.stop();
+        const b = setup({'frame-probe-next-login': 5});
+        b.c.start();
+        eq(b.rec.made[0].started.seconds, 10, 'clamped to 10');
+        b.c.stop();
+    }],
+    ['recorder error saves an error result', () => {
+        const {rec, state, results, timers} = recording();
+        rec.made[0].onError(new Error('boom'));
+        eq(results()[0].stoppedBy, 'error', 'stoppedBy');
+        assert(String(results()[0].error).includes('boom'), `error ${results()[0].error}`);
+        eq(state().phase, 'error', 'state');
+        assert(String(state().error).includes('boom'), `state error ${state().error}`);
+        eq(timers.live.size, 0, 'no timer');
+    }],
+    ['guard timer ends a stuck run', () => {
+        const {timers, results} = recording();
+        timers.fireMs(70000);
+        eq(results()[0].stoppedBy, 'time', 'stoppedBy');
+        eq(timers.live.size, 0, 'no timer');
+    }],
+    ['malformed results key is replaced', () => {
+        const {timers, results} = recording({'frame-probe-results': 'garbage'});
+        timers.fireMs(60000);
+        eq(results().length, 1, 'one result');
+    }],
+    ['summary line names the worst monitor', () => {
+        const mon = (connector, pct, p99) => ({connector, cpuMs: {p50: 1, p95: 2, p99, max: 30}, late: {count: 3, pct, sumMs: 9}});
+        const line = summaryLine({
+            v: 1,
+            monitors: [mon('eDP-1', 0.2, 3.1), mon('HDMI-1', 1.5, 12.4)],
+            stalls: {'50': 1, '100': 1, '200': 0},
+        });
+        assert(line.includes('HDMI-1') && line.includes('12.4'), line);
+        assert(!line.includes('\n'), 'one line');
+        const empty = summaryLine({v: 1});
+        assert(typeof empty === 'string' && empty.length > 0, `empty ${empty}`);
+    }],
+];

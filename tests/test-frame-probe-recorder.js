@@ -218,6 +218,24 @@ export default [
         eq(rec.recording, false, 'not recording');
         eq(rec.stop('user'), null, 'second stop');
     }],
+    ['start that fails midway releases what it connected', () => {
+        const {rec, stage, overview, timers} = setup();
+        const connect = stage.connect.bind(stage);
+        stage.connect = (sig, fn) => {
+            if (sig === 'before-paint')
+                throw new Error('no such signal');
+            return connect(sig, fn);
+        };
+        let threw = false;
+        try {
+            rec.start({seconds: 60});
+        } catch {
+            threw = true;
+        }
+        assert(threw, 'start throws');
+        eq([stage.size, overview.size, timers.live.size, liveHandles()], [0, 0, 0, 0], 'released');
+        eq(rec.recording, false, 'not recording');
+    }],
     ['handler error reports once and stops', () => {
         let body = null;
         const errs = [];

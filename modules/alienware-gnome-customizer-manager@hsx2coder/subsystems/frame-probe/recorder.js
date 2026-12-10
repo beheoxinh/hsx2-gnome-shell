@@ -33,6 +33,7 @@ const PREPARE_FRAME = 1;
 const BEFORE_PAINT = 2;
 const AFTER_PAINT = 3;
 const SKIPPED_PAINT = 4;
+const FRAME_SIGNALS = ['before-update', 'prepare-frame', 'before-paint', 'after-paint', 'skipped-paint'];
 
 const GLIB_TIMERS = Object.freeze({
     add: (ms, fn) => GLib.timeout_add(GLib.PRIORITY_HIGH, ms, fn),
@@ -158,22 +159,32 @@ export class FrameRecorder {
         this.#lastTick = this.#startUs;
         this.#recording = true;
 
-        const s = this.#stage;
-        this.#stageIds = [
-            s.connect('before-update', (_s, view) => this.#onFrame(BEFORE_UPDATE, view)),
-            s.connect('prepare-frame', (_s, view) => this.#onFrame(PREPARE_FRAME, view)),
-            s.connect('before-paint', (_s, view) => this.#onFrame(BEFORE_PAINT, view)),
-            s.connect_after('after-paint', (_s, view) => this.#onFrame(AFTER_PAINT, view)),
-            s.connect('skipped-paint', (_s, view) => this.#onFrame(SKIPPED_PAINT, view)),
-        ];
-        liveCount += this.#stageIds.length;
-        this.#eventIds = this.#events.map((e, i) => {
-            const id = e.target.connect(e.signal, () => this.#onEvent(i));
+        // each id is kept as soon as it exists: a connect that throws midway
+        // leaves nothing connected behind
+        try {
+            const s = this.#stage;
+            const frame = (kind, after = false) => {
+                const fn = (_s, view) => this.#onFrame(kind, view);
+                const signal = FRAME_SIGNALS[kind];
+                this.#stageIds.push(after ? s.connect_after(signal, fn) : s.connect(signal, fn));
+                liveCount++;
+            };
+            frame(BEFORE_UPDATE);
+            frame(PREPARE_FRAME);
+            frame(BEFORE_PAINT);
+            frame(AFTER_PAINT, true);
+            frame(SKIPPED_PAINT);
+            this.#events.forEach((e, i) => {
+                this.#eventIds.push(e.target.connect(e.signal, () => this.#onEvent(i)));
+                liveCount++;
+            });
+            this.#timerId = this.#timers.add(LIMITS.stallPeriodMs, () => this.#onTick());
             liveCount++;
-            return id;
-        });
-        this.#timerId = this.#timers.add(LIMITS.stallPeriodMs, () => this.#onTick());
-        liveCount++;
+        } catch (e) {
+            this.#recording = false;
+            this.#release();
+            throw e;
+        }
     }
 
     /** the measurement, or null when not recording */

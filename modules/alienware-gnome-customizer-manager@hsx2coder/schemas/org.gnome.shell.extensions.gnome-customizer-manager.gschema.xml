@@ -334,5 +334,24 @@
         <summary>0 means default size</summary>
         <description>Controls manager spacing Size (overview spacing)</description>
     </key>
+    <key type="s" name="frame-probe-request">
+        <default>''</default>
+        <summary>Frame probe request, written by prefs</summary>
+        <description>JSON {id, seconds, note} starts a measurement; {id, stop: true} ends it. Only a change is acted on.</description>
+    </key>
+    <key type="s" name="frame-probe-state">
+        <default>''</default>
+        <summary>Frame probe state, written by the shell</summary>
+        <description>JSON {id, phase, endsAt, error}</description>
+    </key>
+    <key type="s" name="frame-probe-results">
+        <default>'[]'</default>
+        <summary>Last 5 frame probe results, newest first</summary>
+    </key>
+    <key type="i" name="frame-probe-next-login">
+        <default>0</default>
+        <range min="0" max="300"/>
+        <summary>Measure this many seconds at the next login (0 = off)</summary>
+    </key>
   </schema>
 </schemalist>
