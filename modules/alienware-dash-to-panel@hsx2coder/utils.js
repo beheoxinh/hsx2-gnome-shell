@@ -364,7 +364,14 @@ export const getTransformedAllocation = function (actor) {
 }
 
 export const setClip = function (actor, x, y, width, height, offsetX, offsetY) {
-  if (!actor || !Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0)
+  if (
+    !actor ||
+    (typeof actor.get_stage === 'function' && !actor.get_stage()) ||
+    !Number.isFinite(width) ||
+    !Number.isFinite(height) ||
+    width <= 0 ||
+    height <= 0
+  )
     return
   actor.set_clip(offsetX || 0, offsetY || 0, width, height)
   if (actor.x !== x || actor.y !== y)
