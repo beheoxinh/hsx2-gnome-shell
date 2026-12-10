@@ -353,5 +353,10 @@
         <range min="0" max="300"/>
         <summary>Measure this many seconds at the next login (0 = off)</summary>
     </key>
+    <key type="s" name="optimize-snapshot">
+        <default>'{}'</default>
+        <summary>Gnome Optimize: values before each change</summary>
+        <description>Written by the preferences before the first change of each item, read by Restore. JSON.</description>
+    </key>
   </schema>
 </schemalist>
