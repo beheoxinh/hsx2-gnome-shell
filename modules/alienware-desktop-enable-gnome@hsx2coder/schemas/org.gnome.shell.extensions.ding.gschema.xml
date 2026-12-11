@@ -200,6 +200,21 @@
         <summary>Git status emblems</summary>
         <description>Shows git status emblems on files and folders in Nautilus (Nautilus only; the desktop has no emblems).</description>
     </key>
+    <key type="b" name="context-git-ui">
+        <default>true</default>
+        <summary>Open with Git UI entry</summary>
+        <description>Shows "Open with &lt;git-ui-label&gt;" for one item inside a git repository, and in the empty-space menu of a folder inside one, in the desktop menu and, when installed, in Nautilus. Hidden when the command in git-ui-command is not found.</description>
+    </key>
+    <key type="s" name="git-ui-label">
+        <default>'Hsx2Git'</default>
+        <summary>Label for the Git UI entry</summary>
+        <description>The entry reads "Open with &lt;label&gt;"; empty means Hsx2Git.</description>
+    </key>
+    <key type="s" name="git-ui-command">
+        <default>'hsx2devtools --git'</default>
+        <summary>Command for the Git UI entry</summary>
+        <description>Command plus arguments, parsed like a shell line; the repository root is appended as the last argument.</description>
+    </key>
     <key type="b" name="apps-menu-edit-desktop">
         <default>true</default>
         <summary>Edit Desktop entry in the app menu</summary>

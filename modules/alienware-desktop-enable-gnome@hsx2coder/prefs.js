@@ -333,6 +333,24 @@ class Settings {
         this.schema.bind('open-with-command', this.customMenuCommand, 'text', Gio.SettingsBindFlags.DEFAULT);
         this.entriesGroup.add(this.openWithRow);
 
+        this.gitUiRow = new Adw.ExpanderRow({
+            title: 'Open With Git UI',
+            subtitle: 'For one item inside a git repository, or a folder\'s empty space: open the repository in your Git client.',
+            show_enable_switch: true,
+        });
+        this.gitUiRow.add_prefix(new Gtk.Image({icon_name: 'ding-git-symbolic'}));
+        this.#switchAfterArrow(this.gitUiRow);
+        this.gitUiLabel = this.#entry('Menu Entry Label', 'Shown as "Open with <label>"; empty means Hsx2Git.');
+        this.gitUiCommand = this.#entry('Git UI Command',
+            'Command plus arguments; the repository root is appended. Hidden when the program is not in PATH.');
+        attachCommandTools(this.gitUiCommand);
+        this.gitUiRow.add_row(this.gitUiLabel);
+        this.gitUiRow.add_row(this.gitUiCommand);
+        this.schema.bind('context-git-ui', this.gitUiRow, 'enable-expansion', Gio.SettingsBindFlags.DEFAULT);
+        this.schema.bind('git-ui-label', this.gitUiLabel, 'text', Gio.SettingsBindFlags.DEFAULT);
+        this.schema.bind('git-ui-command', this.gitUiCommand, 'text', Gio.SettingsBindFlags.DEFAULT);
+        this.entriesGroup.add(this.gitUiRow);
+
         this.gitEmblemsRow = entry('context-git-emblems', 'Git Status Emblems',
             'Nautilus only: mark files clean, modified, staged, untracked or in conflict.', 'ding-git-symbolic');
 

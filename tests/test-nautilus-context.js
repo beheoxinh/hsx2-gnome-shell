@@ -9,9 +9,13 @@ const MOD = 'modules/alienware-desktop-enable-gnome@hsx2coder';
 const moduleDir = Gio.File.new_for_path(MOD);
 
 // Redirect GLib.get_user_data_dir() before nautilusSync.js is evaluated.
+// GLib caches it on first use, and an earlier test in the same process (the
+// runner goes in directory order, which btrfs changes when a file is
+// rewritten) may already have pointed it at its own temp dir. Either way it
+// must be a temp dir, never the real ~/.local/share.
 const tmpRoot = GLib.dir_make_tmp('nautilus-ctx-XXXXXX');
 GLib.setenv('XDG_DATA_HOME', tmpRoot, true);
-GLib.reload_user_special_dirs_cache?.();
+const dataDir = GLib.get_user_data_dir();
 const Sync = await import(`file://${GLib.get_current_dir()}/${MOD}/nautilusSync.js`);
 
 const text = f => new TextDecoder().decode(Gio.File.new_for_path(f).load_contents(null)[1]);
@@ -19,18 +23,21 @@ const extDir = () => Sync.targetDir().get_path();
 const write = (path, s) => Gio.File.new_for_path(path).replace_contents(
     new TextEncoder().encode(s), null, false, Gio.FileCreateFlags.NONE, null);
 const exists = p => GLib.file_test(p, GLib.FileTest.EXISTS);
-// Never touch the real ~/.local/share/nautilus-python: GLib caches the data
-// dir, so if another test read it first we must refuse to run.
+// Never touch the real ~/.local/share/nautilus-python: refuse to run unless
+// the (possibly cached) data dir is a temp dir.
 const guard = () => {
-    if (!extDir().startsWith(tmpRoot))
+    if (!dataDir.startsWith(`${GLib.get_tmp_dir()}/`) ||
+        extDir() !== `${dataDir}/nautilus-python/extensions`)
         throw new Error(`refusing to run: target dir not isolated (${extDir()})`);
 };
 
 export default [
-    ['target dir follows XDG_DATA_HOME (test isolation)', () => guard()],
+    ['target dir is an isolated temp dir', () => guard()],
     ['every plugin key exists in the schema and in the desktop menu', () => {
         const schema = text(`${MOD}/schemas/org.gnome.shell.extensions.ding.gschema.xml`);
-        const menu = text(`${MOD}/app/fileItemMenu.js`);
+        // Entry rules of the desktop menus live in fileItemMenu.js, or in
+        // desktopIconsUtil.js when the icon and empty-space menus share them.
+        const menu = text(`${MOD}/app/fileItemMenu.js`) + text(`${MOD}/app/desktopIconsUtil.js`);
         for (const p of Sync.PLUGINS) {
             if (!schema.includes(`name="${p.key}"`))
                 throw new Error(`schema lacks ${p.key}`);
@@ -42,6 +49,28 @@ export default [
         }
         if (!schema.includes(`name="${Sync.INTEGRATION_KEY}"`))
             throw new Error('schema lacks nautilus-integration');
+    }],
+    ['Git UI: label + command keys read on both sides, default "Open with Hsx2Git" / hsx2devtools --git', () => {
+        const src = Gio.SettingsSchemaSource.new_from_directory(`${MOD}/schemas`,
+            Gio.SettingsSchemaSource.get_default(), false);
+        const settings = Gio.Settings.new_full(src.lookup(Sync.SCHEMA_ID, false),
+            Gio.memory_settings_backend_new(), null);
+        if (settings.get_string('git-ui-command') !== 'hsx2devtools --git')
+            throw new Error(`default command: ${settings.get_string('git-ui-command')}`);
+        if (settings.get_string('git-ui-label') !== 'Hsx2Git')
+            throw new Error(`default label: ${settings.get_string('git-ui-label')}`);
+        if (!settings.get_boolean('context-git-ui'))
+            throw new Error('entry off by default');
+        for (const f of ['app/desktopIconsUtil.js', 'nautilus/git_ui.py']) {
+            const src2 = text(`${MOD}/${f}`);
+            for (const key of ['git-ui-command', 'git-ui-label']) {
+                if (!src2.includes(`'${key}'`))
+                    throw new Error(`${f} does not read ${key}`);
+            }
+            // Same blank-label fallback on both sides.
+            if (!src2.includes("'Hsx2Git'"))
+                throw new Error(`${f} lacks the Hsx2Git fallback`);
+        }
     }],
     ['rendered plugins are marked, self-contained and valid Python', () => {
         for (const p of Sync.PLUGINS) {

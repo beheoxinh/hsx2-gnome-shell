@@ -758,6 +758,7 @@ var DesktopManager = class {
     _prepareMenu(grid = null) {
         this._contextMenuMonitor = grid && typeof grid._monitor === 'number' ? grid._monitor : -1;
         this._syncNextBackgroundMenuItem();
+        this._syncGitUiMenuItem();
         let templates = this.templatesMonitor.createMenu();
         if (templates === null) {
             this._newDocumentItem.hide();
@@ -1365,6 +1366,15 @@ var DesktopManager = class {
         this._openTerminalMenuItem.connect('activate', () => this._onOpenTerminalClicked());
         this._menu.add(this._openTerminalMenuItem);
 
+        // Shown by _prepareMenu() only when the desktop folder is in a git repository.
+        this._gitUiTarget = null;
+        this._openGitUiMenuItem = this._createIconMenuItem(DesktopIconsUtil.gitUiLabel(), this._gitUiIconName());
+        this._openGitUiMenuItem.connect('activate', () => {
+            if (this._gitUiTarget)
+                DesktopIconsUtil.openInGitUi(this._gitUiTarget);
+        });
+        this._menu.add(this._openGitUiMenuItem);
+
         this._menu.add(new Gtk.SeparatorMenuItem());
 
         this._showDesktopInFilesMenuItem = this._createIconMenuItem(_('Show Desktop in Files'), 'folder-open-symbolic');
@@ -1420,6 +1430,18 @@ var DesktopManager = class {
         this._nextBackgroundMenuItem.set_sensitive(canAdvance);
     }
 
+    // Git UI entry of the empty-space menu: shown only when the desktop folder
+    // is in a git repository; its text follows git-ui-label.
+    _syncGitUiMenuItem() {
+        this._gitUiTarget = DesktopIconsUtil.gitUiTarget(this._desktopDir.get_path());
+        if (this._gitUiTarget) {
+            this._openGitUiMenuItem._iconMenuLabel.label = DesktopIconsUtil.gitUiLabel();
+            this._openGitUiMenuItem.show_all();
+        } else {
+            this._openGitUiMenuItem.hide();
+        }
+    }
+
     _onNextBackgroundClicked() {
         try {
             if (DBusUtils.extensionControl) {
@@ -1433,6 +1455,13 @@ var DesktopManager = class {
         }
     }
 
+    // Git icons are not in every theme: first one the current theme has.
+    _gitUiIconName() {
+        const theme = Gtk.IconTheme.get_default();
+        return ['folder-git-symbolic', 'builder-vcs-git-symbolic', 'xsi-git-symbolic']
+            .find(name => theme?.has_icon(name)) ?? 'folder-open-symbolic';
+    }
+
     _createIconMenuItem(label, iconName) {
         let icon = new Gtk.Image({icon_name: iconName, icon_size: Gtk.IconSize.MENU});
         let lbl = new Gtk.Label({label: label, xalign: 0});
@@ -1441,6 +1470,8 @@ var DesktopManager = class {
         box.pack_start(lbl, true, true, 0);
         let item = new Gtk.MenuItem();
         item.add(box);
+        // For entries whose text follows a setting (Git UI label).
+        item._iconMenuLabel = lbl;
         return item;
     }
 

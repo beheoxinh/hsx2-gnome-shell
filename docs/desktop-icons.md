@@ -82,6 +82,9 @@ Mỗi key bật/tắt một mục ở **cả hai nơi cùng lúc**: menu desktop
 | `context-copy-path` | b | true | "Copy file path" / "Copy folder path" |
 | `context-duplicate` | b | true | "Duplicate ..." → `name (Duplicate N).ext`, chạy `cp -a --reflink=auto` |
 | `open-with-enabled` | b | true | "Open with {open-with-label}" chạy `open-with-command` (parse kiểu shell) |
+| `context-git-ui` | b | true | "Open with {git-ui-label}": 1 item nằm trong repo git, hoặc menu vùng trống của thư mục (Nautilus) / desktop nằm trong repo |
+| `git-ui-label` | s | 'Hsx2Git' | Tên trong "Open with {label}"; rỗng → `Hsx2Git` |
+| `git-ui-command` | s | 'hsx2devtools --git' | Lệnh của mục Git UI (parse kiểu shell); root của repo được nối vào cuối |
 | `context-git-emblems` | b | true | Emblem trạng thái git, chỉ có ở Nautilus |
 
 ### 2.5 Stacking
@@ -158,6 +161,7 @@ extension.js innerEnable() → 5 giây sau: nautilusSync.syncIfEnabled()
 Quy tắc giống nhau ở desktop và Nautilus (kiểm bằng `bash tests/e2e/run-all.sh [--window]`, xem `tests/e2e/README.md`):
 
 - "Open with …" ẩn khi `open-with-command` rỗng hoặc không parse được (`GLib.shell_parse_argv`); label rỗng → `IDE`; mỗi item chạy một lần với cwd là thư mục chứa nó.
+- "Open with {git-ui-label}" (mặc định "Open with Hsx2Git"; label rỗng → `Hsx2Git`, label do `gitUiLabel()` dựng, menu vùng trống của desktop cập nhật mỗi lần mở) dùng đúng luật của `hsx2devtools --git <path>` (`git_launch.rs`): resolve symlink, rồi đi ngược lên tìm thư mục có `.git` (thư mục, hoặc file `.git` của linked worktree/submodule). Chỉ hiện khi chọn đúng 1 item nằm trong repo, `context-git-ui` bật, và chương trình của `git-ui-command` có trong `PATH`. Chạy `<git-ui-command> <repo root>` với cwd là repo root. Desktop: `findGitRoot`/`gitUiTarget` trong `app/desktopIconsUtil.js` (menu icon + menu vùng trống); Nautilus: `nautilus/git_ui.py` (`get_file_items` + `get_background_items`). Desktop bỏ `WAYLAND_SOCKET` của DING khỏi env của process con.
 - Duplicate chọn nhiều item: tên đã "hứa" cho item trước được giữ lại, nên `a.txt` + `a (Duplicate).txt` ra `(Duplicate 2)` và `(Duplicate 3)`, không ghi đè nhau. Symlink tới folder được coi là folder.
 - Backup trùng giây không ghi đè nhau (thêm hậu tố `-N`).
 

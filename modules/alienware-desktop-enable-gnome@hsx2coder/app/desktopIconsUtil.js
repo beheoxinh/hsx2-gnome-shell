@@ -18,7 +18,8 @@
 /* exported getModifiersInDnD, getDesktopDir, getScriptsDir, getTemplatesDir, clamp,
    spawnCommandLine, launchTerminal, getFilteredEnviron, distanceBetweenPoints, getExtraFolders,
    getMounts, getFileExtensionOffset, getFilesFromNautilusDnD, writeTextFileToDesktop,
-   windowHidePagerTaskbarModal, waitDelayMs, createDesktopMenu */
+   windowHidePagerTaskbarModal, waitDelayMs, createDesktopMenu, realPath, findGitRoot,
+   gitUiLabel, gitUiTarget, openInGitUi */
 'use strict';
 const Gio = imports.gi.Gio;
 const GLib = imports.gi.GLib;
@@ -194,6 +195,110 @@ function trySpawn(workdir, argv, environ = null) {
     // because then we lose the parent-child relationship, which
     // can break polkit.  See https://bugzilla.redhat.com//show_bug.cgi?id=819275
     GLib.child_watch_add(GLib.PRIORITY_DEFAULT, pid, () => {});
+}
+
+/**
+ * `path` with every symlink resolved, like realpath(3), or null when a part
+ * of it does not exist or the links loop. ".." inside a link target is taken
+ * lexically, relative to the already resolved folder holding the link.
+ *
+ * @param {string} path absolute path
+ * @param {{n: number}} hops links followed so far (loop guard)
+ */
+function realPath(path, hops = {n: 0}) {
+    path = GLib.canonicalize_filename(path, '/');
+    if (path === '/')
+        return path;
+    const parent = realPath(GLib.path_get_dirname(path), hops);
+    if (parent === null)
+        return null;
+    const full = GLib.build_filenamev([parent, GLib.path_get_basename(path)]);
+    if (!GLib.file_test(full, GLib.FileTest.IS_SYMLINK))
+        return GLib.file_test(full, GLib.FileTest.EXISTS) ? full : null;
+    if (++hops.n > 40)
+        return null;
+    let target;
+    try {
+        target = GLib.file_read_link(full);
+    } catch (e) {
+        return null;
+    }
+    return realPath(GLib.path_is_absolute(target) ? target : GLib.build_filenamev([parent, target]), hops);
+}
+
+/**
+ * Root of the git repository holding `path`: the nearest folder at or above
+ * it with a `.git` entry (a folder, or the file of a linked worktree or
+ * submodule), symlinks resolved first. Same rule as `hsx2devtools --git` and
+ * as the Nautilus entry (nautilus/git_ui.py), so the entry shows exactly when
+ * the command accepts the path. null outside a repository.
+ *
+ * @param {string|null} path
+ */
+function findGitRoot(path) {
+    const real = path ? realPath(path) : null;
+    if (real === null)
+        return null;
+    let cur = GLib.file_test(real, GLib.FileTest.IS_DIR) ? real : GLib.path_get_dirname(real);
+    for (;;) {
+        if (GLib.file_test(GLib.build_filenamev([cur, '.git']), GLib.FileTest.EXISTS))
+            return cur;
+        const parent = GLib.path_get_dirname(cur);
+        if (parent === cur)
+            return null;
+        cur = parent;
+    }
+}
+
+/**
+ * Menu text of the Git UI entry: "Open with <git-ui-label>", Hsx2Git when the
+ * label is empty (same as nautilus/git_ui.py).
+ */
+function gitUiLabel() {
+    const label = Prefs.desktopSettings.get_string('git-ui-label').trim() || 'Hsx2Git';
+    return `Open with ${label}`;
+}
+
+/**
+ * What the Git UI entry runs for `path`, or null when the entry is hidden:
+ * key context-git-ui off, git-ui-command empty, unparsable or not in PATH, or
+ * `path` not inside a git repository. Shared by the icon and the empty-space
+ * menus; nautilus/git_ui.py applies the same rule.
+ *
+ * @param {string|null} path
+ * @returns {{argv: string[], root: string}|null}
+ */
+function gitUiTarget(path) {
+    if (!path || !Prefs.desktopSettings.get_boolean('context-git-ui'))
+        return null;
+    const cmd = Prefs.desktopSettings.get_string('git-ui-command').trim();
+    if (!cmd)
+        return null;
+    let argv;
+    try {
+        const [ok, parsed] = GLib.shell_parse_argv(cmd);
+        if (!ok || !parsed.length || GLib.find_program_in_path(parsed[0]) === null)
+            return null;
+        argv = parsed;
+    } catch (e) {
+        return null;
+    }
+    const root = findGitRoot(path);
+    return root === null ? null : {argv, root};
+}
+
+/**
+ * Runs the Git UI command on the repository root, from the root. The
+ * environment drops WAYLAND_SOCKET (DING's private socket), like scripts.
+ *
+ * @param {{argv: string[], root: string}} target from gitUiTarget()
+ */
+function openInGitUi(target) {
+    try {
+        trySpawn(target.root, [...target.argv, target.root], getFilteredEnviron());
+    } catch (e) {
+        console.error(e, `Error opening ${target.root} in the Git UI`);
+    }
 }
 
 /**

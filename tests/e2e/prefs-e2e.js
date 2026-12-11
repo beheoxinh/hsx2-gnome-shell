@@ -29,6 +29,7 @@ const walk = (w, pred, out = []) => {
 
 function* full(win, s) {
     const S = s.schema;
+    const N = Sync.PLUGINS.length;
     rec('isolated target dir', Sync.targetDir().get_path().startsWith(GLib.getenv('XDG_DATA_HOME')));
     rec('no warning when nautilus-python is installed',
         walk(s.nautilusGroup, c => c instanceof Adw.ActionRow && c.title === 'nautilus-python is not installed').length === 0);
@@ -40,11 +41,11 @@ function* full(win, s) {
     s.nautilusInstall.active = true;
     yield 300;
     const all = Sync.PLUGINS.every(p => exists(ext(p.file)));
-    rec('switch on -> key on + 5 plugins installed', S.get_boolean('nautilus-integration') && all);
+    rec(`switch on -> key on + ${N} plugins installed`, S.get_boolean('nautilus-integration') && all);
     rec('switch on -> backups made, legacy gone',
         !exists(ext('open_with_antigravity.py')) && exists(`${Sync.backupDir().get_path()}`), status(s));
-    rec('status after install', /All 5 plugins installed and up to date\./.test(status(s)) &&
-        /Installed 5 plugin\(s\)\./.test(status(s)) && /Moved your previous plugin/.test(status(s)), status(s));
+    rec('status after install', status(s).includes(`All ${N} plugins installed and up to date.`) &&
+        status(s).includes(`Installed ${N} plugin(s).`) && /Moved your previous plugin/.test(status(s)), status(s));
     rec('restart button shown, sync disabled', s.restartButton.visible && !s.syncButton.sensitive);
 
     write(ext('copy_path.py'), `${new TextDecoder().decode(GLib.file_get_contents(ext('copy_path.py'))[1])}\n#x\n`);
@@ -62,7 +63,7 @@ function* full(win, s) {
     s.nautilusInstall.active = false;
     yield 300;
     rec('switch off -> plugins removed', Sync.PLUGINS.every(p => !exists(ext(p.file))) &&
-        /Removed 5 plugin\(s\)\./.test(status(s)), status(s));
+        status(s).includes(`Removed ${N} plugin(s).`), status(s));
     rec('backups kept after uninstall', exists(Sync.backupDir().get_path()));
 
     // entry switches are bound both ways to the shared keys
@@ -76,6 +77,16 @@ function* full(win, s) {
     rec('open-with expander <-> key both ways', k2 === false && s.openWithRow.enable_expansion === true);
     s.customMenuCommand.text = 'code --new-window';
     rec('open-with command entry writes the key', S.get_string('open-with-command') === 'code --new-window');
+    s.gitUiRow.enable_expansion = false;
+    const k3 = S.get_boolean('context-git-ui');
+    S.set_boolean('context-git-ui', true);
+    rec('git-ui expander <-> key both ways', k3 === false && s.gitUiRow.enable_expansion === true);
+    rec('git-ui command entry shows the default', s.gitUiCommand.text === 'hsx2devtools --git', s.gitUiCommand.text);
+    s.gitUiCommand.text = 'lazygit -p';
+    rec('git-ui command entry writes the key', S.get_string('git-ui-command') === 'lazygit -p');
+    rec('git-ui label entry shows the default', s.gitUiLabel.text === 'Hsx2Git', s.gitUiLabel.text);
+    s.gitUiLabel.text = 'LazyGit';
+    rec('git-ui label entry writes the key', S.get_string('git-ui-label') === 'LazyGit');
     s.gitEmblemsRow.active = false;
     rec('git emblems row writes the key', S.get_boolean('context-git-emblems') === false);
     s.gitEmblemsRow.active = true;

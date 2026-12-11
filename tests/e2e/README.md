@@ -20,7 +20,8 @@ một dòng `N/M passed`.
 - `XDG_DATA_HOME`/`XDG_CONFIG_HOME`/`XDG_CACHE_HOME` tạm: plugin được cài vào
   thư mục tạm, không phải `~/.local/share/nautilus-python`.
 - `wl-copy` giả (đặt trước trong `PATH`): ghi clipboard ra file, clipboard thật
-  không đổi. Lệnh open-with trỏ tới một `fake-editor` ghi lại argv và cwd.
+  không đổi. Lệnh open-with trỏ tới một `fake-editor`, lệnh Git UI tới một
+  `fake-gitui`; cả hai ghi lại argv và cwd (không mở `hsx2devtools` thật).
 - Thư mục làm việc: `${TMPDIR:-/tmp}/alienware-e2e-*`. Được giữ lại sau khi
   chạy để debug (`nautilus.log`, `out/results.json`, `out/fault.log`).
 
@@ -28,7 +29,7 @@ một dòng `N/M passed`.
 
 | File | Nội dung |
 |------|----------|
-| `nautilus.sh` + `zz_e2e_driver.py` | Cài snapshot qua `nautilusSync.install()`, thả driver vào cạnh 5 plugin, chạy `nautilus --gapplication-service` (hoặc `--new-window` khi `E2E_WINDOW=1`). Driver gọi từng provider: nhãn menu, activate, bật/tắt key, git emblems, refresh async. Chế độ window kiểm tra thêm trên `NautilusFile` thật. |
+| `nautilus.sh` + `zz_e2e_driver.py` | Cài snapshot qua `nautilusSync.install()`, thả driver vào cạnh 6 plugin, chạy `nautilus --gapplication-service` (hoặc `--new-window` khi `E2E_WINDOW=1`). Driver gọi từng provider: nhãn menu, activate, bật/tắt key, git emblems, refresh async. Chế độ window kiểm tra thêm trên `NautilusFile` thật. |
 | `install-e2e.js` | Gọi `nautilusSync.install()` theo `XDG_DATA_HOME` hiện tại. |
 | `desktop-menu.sh` + `desktop-menu.js` | Nạp module app DING thật (Gtk3), mở `FileItemMenu.showMenu()` với `desktopManager` giả. Kiểm tra nhãn, việc chặn theo key và kết quả các action. |
 | `prefs.sh` + `prefs-e2e.js` | Mở `DingPrefs` thật (libadwaita). Kiểm tra switch install/uninstall, nút Sync, status, binding hai chiều của các row và việc ngắt handler khi đóng cửa sổ. Chạy thêm một bản copy module có `findNautilusPython` bị patch để kiểm tra cảnh báo thiếu nautilus-python. |

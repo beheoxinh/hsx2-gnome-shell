@@ -80,9 +80,9 @@ def T(p):
 
 def steps():
     names = ['AlienwareCopyContent', 'AlienwareCopyPath', 'AlienwareDuplicate',
-             'AlienwareOpenWith', 'AlienwareGitStatusEmblems']
+             'AlienwareOpenWith', 'AlienwareGitUI', 'AlienwareGitStatusEmblems']
     mods = {n: mod(n) for n in names}
-    rec('all 5 plugins loaded by Nautilus', all(mods.values()),
+    rec(f'all {len(names)} plugins loaded by Nautilus', all(mods.values()),
         {n: (m.__name__ if m else None) for n, m in mods.items()})
     if not all(mods.values()):
         return
@@ -92,12 +92,13 @@ def steps():
     cp = mods['AlienwareCopyPath'].AlienwareCopyPath()
     du = mods['AlienwareDuplicate'].AlienwareDuplicate()
     ow = mods['AlienwareOpenWith'].AlienwareOpenWith()
+    gu = mods['AlienwareGitUI'].AlienwareGitUI()
     ge = mods['AlienwareGitStatusEmblems'].AlienwareGitStatusEmblems()
 
     # ---- defaults: every entry on ----
     rec('defaults on', all(S.get_boolean(k) for k in (
         'context-copy-content', 'context-copy-path', 'context-duplicate',
-        'open-with-enabled', 'context-git-emblems')))
+        'open-with-enabled', 'context-git-ui', 'context-git-emblems')))
 
     # ---- Copy file content ----
     lb, items = labels(cc, [T('a.txt')])
@@ -166,9 +167,51 @@ def steps():
     rec('open-with hidden with unparsable command', labels(ow, [T('a.txt')])[0] == [])
     S.set_string('open-with-command', f'{FAKEBIN}/fake-editor')
 
+    # ---- Open with Hsx2Git (same rule as the desktop and hsx2devtools --git) ----
+    GIT = ['Open with Hsx2Git']
+    rec('git-ui default command', S.get_string('git-ui-command') == 'hsx2devtools --git',
+        S.get_string('git-ui-command'))
+    S.set_string('git-ui-command', f'{FAKEBIN}/fake-gitui --git')
+    for rel in ('repo', 'repo/sub', 'repo/sub/s.txt', 'wt', 'link-to-s.txt'):
+        lb = labels(gu, [T(rel)])[0]
+        rec(f'git-ui shown: {rel}', lb == GIT, lb)
+    for rel in ('a.txt', 'dir', 'loop1'):
+        lb = labels(gu, [T(rel)])[0]
+        rec(f'git-ui hidden outside a repo: {rel}', lb == [], lb)
+    rec('git-ui hidden for 2 items', labels(gu, [T('repo'), T('repo/sub/s.txt')])[0] == [])
+    bg = gu.get_background_items(Proxy(T('repo/sub')))
+    rec("git-ui in a repo folder's empty-space menu", [i.props.label for i in bg] == GIT)
+    rec('git-ui not in the empty-space menu outside a repo', gu.get_background_items(Proxy(T('dir'))) == [])
+    for why, cmd in (('empty', '  '), ('unparsable', "broken 'quote"), ('not in PATH', 'no-such-git-ui-xyz --git')):
+        S.set_string('git-ui-command', cmd)
+        rec(f'git-ui hidden: command {why}', labels(gu, [T('repo')])[0] == [])
+    S.set_string('git-ui-command', f'{FAKEBIN}/fake-gitui --git')
+    rec('git-ui default label', S.get_string('git-ui-label') == 'Hsx2Git', S.get_string('git-ui-label'))
+    S.set_string('git-ui-label', 'MyGit')
+    g_custom = labels(gu, [T('repo')])[0]
+    g_bg_custom = [i.props.label for i in gu.get_background_items(Proxy(T('repo/sub')))]
+    S.set_string('git-ui-label', '  ')
+    g_blank = labels(gu, [T('repo')])[0]
+    S.set_string('git-ui-label', 'Hsx2Git')
+    rec('git-ui label: custom text in both menus, blank falls back to Hsx2Git',
+        g_custom == ['Open with MyGit'] and g_bg_custom == ['Open with MyGit'] and g_blank == GIT,
+        (g_custom, g_bg_custom, g_blank))
+    labels(gu, [T('link-to-s.txt')])[1][0].activate()
+    yield 800
+    bg[0].activate()
+    yield 800
+    try:
+        with open(os.path.join(OUT, 'gitui.log')) as f:
+            gcalls = f.read().strip().split('\n')
+    except OSError as e:
+        gcalls = [str(e)]
+    gwant = f"--git|{T('repo')}|cwd={T('repo')}"
+    rec('git-ui runs the command on the repo root, from the root', gcalls == [gwant, gwant], gcalls)
+
     # ---- toggles: off hides in Nautilus, on shows again (no restart) ----
     for key, prov, path in (('context-copy-content', cc, 'a.txt'), ('context-copy-path', cp, 'a.txt'),
-                            ('context-duplicate', du, 'a.txt'), ('open-with-enabled', ow, 'a.txt')):
+                            ('context-duplicate', du, 'a.txt'), ('open-with-enabled', ow, 'a.txt'),
+                            ('context-git-ui', gu, 'repo')):
         S.set_boolean(key, False)
         off = labels(prov, [T(path)])[0]
         S.set_boolean(key, True)

@@ -24,6 +24,7 @@ DBusUtils.discreteGpuAvailable = false;
 Gtk.Menu.prototype.popup_at_pointer = function () {};
 Gtk.Menu.prototype.popup_at_widget = function () {};
 const FileItemMenu = imports.fileItemMenu;
+const DesktopIconsUtil = imports.desktopIconsUtil;
 
 const results = [];
 const rec = (name, ok, detail = '') => results.push({name, ok: !!ok, detail: JSON.stringify(detail)});
@@ -150,6 +151,72 @@ const steps = function* () {
     const calls = (read(`${OUT}/openwith.log`) ?? '').trim().split('\n').sort();
     const want = [`--flag|two words|${T('a.txt')}|cwd=${TREE}`, `--flag|two words|${T('dir')}|cwd=${TREE}`].sort();
     rec('open-with argv + cwd per item', JSON.stringify(calls) === JSON.stringify(want), calls);
+
+    // ---- Open with Hsx2Git (rule shared with nautilus/git_ui.py and hsx2devtools --git) ----
+    const GIT = 'Open with Hsx2Git';
+    rec('git-ui default command is hsx2devtools --git', S.get_string('git-ui-command') === 'hsx2devtools --git');
+    S.set_string('git-ui-command', `${BIN}/fake-gitui --git`);
+    for (const rel of ['repo', 'repo/sub', 'repo/sub/s.txt', 'wt', 'link-to-s.txt', 'link-to-repo'])
+        rec(`git-ui shown: ${rel}`, labels(rel).includes(GIT), labels(rel));
+    for (const rel of ['a.txt', 'dir', 'loop1'])
+        rec(`git-ui hidden outside a repo: ${rel}`, !labels(rel).includes(GIT), labels(rel));
+    rec('git-ui hidden for 2 items', !labels('repo', 'repo/sub/s.txt').includes(GIT));
+    rec('findGitRoot resolves links to the real root',
+        DesktopIconsUtil.findGitRoot(T('link-to-repo')) === T('repo') &&
+        DesktopIconsUtil.findGitRoot(T('link-to-s.txt')) === T('repo'),
+        [DesktopIconsUtil.findGitRoot(T('link-to-repo')), DesktopIconsUtil.findGitRoot(T('link-to-s.txt'))]);
+    rec('findGitRoot: missing path, link loop -> null',
+        DesktopIconsUtil.findGitRoot(T('nope/x')) === null && DesktopIconsUtil.findGitRoot(T('loop1')) === null);
+
+    S.set_boolean('context-git-ui', false);
+    const gOff = labels('repo').includes(GIT);
+    S.set_boolean('context-git-ui', true);
+    rec('toggle context-git-ui', !gOff && labels('repo').includes(GIT), gOff);
+    for (const [why, cmd] of [['empty', '  '], ['unparsable', "broken 'quote"], ['not in PATH', 'no-such-git-ui-xyz --git']]) {
+        S.set_string('git-ui-command', cmd);
+        rec(`git-ui hidden: command ${why}`, !labels('repo').includes(GIT));
+    }
+    S.set_string('git-ui-command', `${BIN}/fake-gitui --git`);
+
+    rec('git-ui default label is Hsx2Git', S.get_string('git-ui-label') === 'Hsx2Git', S.get_string('git-ui-label'));
+    S.set_string('git-ui-label', 'MyGit');
+    const gCustom = labels('repo');
+    const gBgCustom = DesktopIconsUtil.gitUiLabel();
+    S.set_string('git-ui-label', '  ');
+    const gBlank = labels('repo');
+    S.set_string('git-ui-label', 'Hsx2Git');
+    rec('git-ui label: custom text in both menus, blank falls back to Hsx2Git',
+        gCustom.includes('Open with MyGit') && !gCustom.includes(GIT) &&
+        gBgCustom === 'Open with MyGit' && gBlank.includes(GIT), [gCustom, gBgCustom, gBlank]);
+
+    // Desktop empty-space menu: the real DesktopManager item + sync method.
+    const DM = imports.desktopManager.DesktopManager.prototype;
+    const bg = {_gitUiTarget: null, _openGitUiMenuItem: DM._createIconMenuItem(GIT, 'folder-open-symbolic')};
+    const bgState = (dirRel, label) => {
+        S.set_string('git-ui-label', label);
+        bg._desktopDir = Gio.File.new_for_path(T(dirRel));
+        DM._syncGitUiMenuItem.call(bg);
+        return [bg._openGitUiMenuItem.get_visible(), bg._openGitUiMenuItem._iconMenuLabel.label, bg._gitUiTarget?.root ?? null];
+    };
+    const bgRepo = bgState('repo/sub', 'MyGit');
+    const bgDefault = bgState('repo/sub', 'Hsx2Git');
+    const bgOut = bgState('dir', 'Hsx2Git');
+    rec('desktop empty-space entry: shown in a repo with the label, hidden outside',
+        JSON.stringify([bgRepo, bgDefault, bgOut]) === JSON.stringify(
+            [[true, 'Open with MyGit', T('repo')], [true, GIT, T('repo')], [false, GIT, null]]),
+        [bgRepo, bgDefault, bgOut]);
+
+    // DING's private Wayland socket must not reach the launched client.
+    GLib.setenv('WAYLAND_SOCKET', '99', true);
+    activate(GIT, 'repo/sub/s.txt');
+    yield 800;
+    activate(GIT, 'link-to-s.txt');
+    yield 800;
+    GLib.unsetenv('WAYLAND_SOCKET');
+    const gcalls = (read(`${OUT}/gitui.log`) ?? '').trim().split('\n');
+    const gwant = `--git|${T('repo')}|cwd=${T('repo')}|ws=`;
+    rec('git-ui runs command + repo root, from the root, without WAYLAND_SOCKET',
+        gcalls.length === 2 && gcalls.every(c => c === gwant), gcalls);
 };
 
 const loop = GLib.MainLoop.new(null, false);

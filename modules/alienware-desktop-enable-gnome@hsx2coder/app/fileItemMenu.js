@@ -395,6 +395,18 @@ var FileItemMenu = class {
                 );
             }
 
+            // One item inside a git repository (rule in gitUiTarget, same as Nautilus).
+            if (selectedItemsNum === 1) {
+                const selected = this._desktopManager.getCurrentSelection(false)[0];
+                const gitUi = DesktopIconsUtil.gitUiTarget(selected?.file?.get_path() ?? null);
+                if (gitUi) {
+                    this._addElementToMenu(
+                        DesktopIconsUtil.gitUiLabel(),
+                        () => DesktopIconsUtil.openInGitUi(gitUi)
+                    );
+                }
+            }
+
             this._addSeparator();
         }
 
