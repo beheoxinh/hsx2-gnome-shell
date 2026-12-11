@@ -11,7 +11,7 @@ import {
     restoreShellAttentionHandlers,
     setFocusOnDemand,
 } from './attentionHandlers.js';
-import {addWorkspacesBoxPatch} from '../../../lib/workspacesBoxLayout.js';
+import {addWorkspacesBoxPatch, syncWorkspacesBoxPatch} from '../../../lib/workspacesBoxLayout.js';
 import {superAppGridPress} from '../subsystems/keyboard/superKey.js';
 
 const XY_POSITION = {
@@ -795,6 +795,7 @@ export class API
         // after this module was disabled.
         this.#wsBoxRec.appGridHeight = this._workspacesInAppGridHeight;
         this.#wsBoxOff ??= addWorkspacesBoxPatch(this.#wsBoxRec);
+        syncWorkspacesBoxPatch();
 
         // Since workspace background has shadow around it, it can cause
         // unwanted shadows in app grid when the workspace height is 0.

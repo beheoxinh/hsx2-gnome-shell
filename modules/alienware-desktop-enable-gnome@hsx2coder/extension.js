@@ -365,7 +365,7 @@ export default class DING extends Extension {
                         GLib.source_remove(this.data.unlockRecoveryId);
                     this.data.unlockRecoveryId = GLib.timeout_add(GLib.PRIORITY_DEFAULT, 350, () => {
                         this.data.unlockRecoveryId = 0;
-                        if (!this.data.isEnabled)
+                        if (!this.data.isEnabled || isShellClosing())
                             return GLib.SOURCE_REMOVE;
                         try {
                             this.data.visibleArea._refreshMargins();
@@ -888,12 +888,16 @@ export default class DING extends Extension {
     doRelaunch(reloadTime) {
         this.data.currentProcess = null;
         this.data.x11Manager.setWaylandClient(null);
-        if (this.data.isEnabled) {
+        // The helper exits first when the shell shuts down; respawning there
+        // reads already-disposed panel actors because disable() never runs.
+        if (this.data.isEnabled && !isShellClosing()) {
             if (this.data.launchDesktopId) {
                 GLib.source_remove(this.data.launchDesktopId);
             }
             this.data.launchDesktopId = GLib.timeout_add(GLib.PRIORITY_DEFAULT, reloadTime, () => {
                 this.data.launchDesktopId = 0;
+                if (!this.data.isEnabled || isShellClosing())
+                    return false;
                 this.launchDesktop();
                 return false;
             });
@@ -907,6 +911,8 @@ export default class DING extends Extension {
      * debug it.
      */
     launchDesktop() {
+        if (isShellClosing())
+            return;
 
         try {
         console.log('Launching DING process');
@@ -967,7 +973,7 @@ export default class DING extends Extension {
                 if (!e.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.CANCELLED))
                     logError(e, 'DING wait');
             }
-            if (this.data.currentProcess !== proc) {
+            if (this.data.currentProcess !== proc || isShellClosing()) {
                 return;
             }
             // A clean exit after the first second is an orderly shutdown of

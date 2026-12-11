@@ -388,7 +388,9 @@ class AppIndicatorProxy extends DBusProxy {
                     this.set_cached_property(propertyName, null));
 
                 this._cancellables.delete(cancellableName);
-                throw e;
+                // passThrough(): AppIndicatorProxy is wrapped by guard.js, so a
+                // bare throw gets logged and swallowed before callers can react.
+                throw passThrough(e);
             }
         } finally {
             // The entry is removed from _cancellables on success, so nothing
@@ -426,7 +428,9 @@ class AppIndicatorProxy extends DBusProxy {
                 this.set_cached_property(propertyName, null);
                 this._cancellables.delete(propertyName);
                 delete this._changedProperties[propertyName];
-                throw e;
+                // passThrough(): callers filter optional/peer-gone errors and
+                // retry needed properties; letting guard.js swallow it breaks both.
+                throw passThrough(e);
             }
         } finally {
             cancellable.disconnectFromParent();
@@ -934,7 +938,7 @@ export class AppIndicator extends Signals.EventEmitter {
             this._proxy.refreshProperty(propertyName, {
                 skipEqualityCheck: true,
             }).catch(e => {
-                if (!e?.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.CANCELLED))
+                if (!e?.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.CANCELLED) && !isPeerGoneError(e))
                     logError(e);
             });
         }

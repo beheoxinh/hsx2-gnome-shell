@@ -1,6 +1,7 @@
 import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
 import {isHeadlessSession} from '../lib/headless.js';
+import {guardClass, passThrough} from '../lib/guard.js';
 
 function readText(relPath) {
     const file = Gio.File.new_for_path(`${GLib.get_current_dir()}/${relPath}`);
@@ -78,6 +79,96 @@ export function run({assert}) {
                 const multiShadow = /box-shadow\s*:[^;{}]*rgba?\([^)]*\)\s*,/;
                 assert(!multiShadow.test(css), `${cssPath} must not contain comma-separated box-shadow`);
             }
+        },
+    ]);
+
+    cases.push([
+        'passThrough propagates remote Gio.DBusError past guard.js to async callers',
+        async () => {
+            class ProxyStub {
+                async refreshProperty() {
+                    const err = Gio.DBusError.new_for_dbus_error(
+                        'org.freedesktop.DBus.Error.Failed',
+                        'error occurred in Get'
+                    );
+                    throw passThrough(err);
+                }
+            }
+            guardClass(ProxyStub, 'ProxyStub');
+            const stub = new ProxyStub();
+            let caught = null;
+            try {
+                await stub.refreshProperty();
+            } catch (e) {
+                caught = e;
+            }
+            assert(caught instanceof GLib.Error, 'remote D-Bus error must reach caller');
+            assert(Gio.DBusError.is_remote_error(caught), 'error must preserve remote D-Bus classification');
+        },
+    ]);
+
+    cases.push([
+        'AppIndicatorProxy refreshProperty and refreshAllProperties use passThrough',
+        () => {
+            const src = readText('modules/alienware-topbar@hsx2coder/subsystems/appindicator/appIndicator.js');
+            const refreshAll = src.slice(
+                src.indexOf('async refreshAllProperties() {'),
+                src.indexOf('async refreshProperty(')
+            );
+            const refreshOne = src.slice(
+                src.indexOf('async refreshProperty('),
+                src.indexOf('async _queuePropertyUpdate(')
+            );
+            assert(refreshAll.includes('throw passThrough(e);'),
+                'refreshAllProperties must rethrow with passThrough(e)');
+            assert(refreshOne.includes('throw passThrough(e);'),
+                'refreshProperty must rethrow with passThrough(e)');
+        },
+    ]);
+
+    cases.push([
+        'workspacesBoxLayout hides primary workspace for zero appGridHeight and restores cleanly',
+        () => {
+            const layoutSrc = readText('lib/workspacesBoxLayout.js');
+            const apiSrc = readText('modules/alienware-gnome-customizer-manager@hsx2coder/lib/API.js');
+            assert(layoutSrc.includes('APP_GRID_HIDE_THRESHOLD'),
+                'workspacesBoxLayout must guard APP_GRID zero-height transition threshold');
+            assert(layoutSrc.includes('display.setPrimaryWorkspaceVisible = visible =>'),
+                'workspacesBoxLayout must wrap setPrimaryWorkspaceVisible against search restore');
+            assert(layoutSrc.includes('stateAdj.disconnect(stateAdjId)'),
+                'uninstall must disconnect stateAdjustment notify::value');
+            assert(layoutSrc.includes('display.setPrimaryWorkspaceVisible = orig'),
+                'uninstall must restore original setPrimaryWorkspaceVisible');
+            assert(apiSrc.includes('syncWorkspacesBoxPatch()'),
+                'GCM API must re-sync primary workspace visibility when appGridHeight changes');
+        },
+    ]);
+
+    cases.push([
+        'DING does not relaunch or read disposed panelBox while shell is closing',
+        () => {
+            const extSrc = readText('modules/alienware-desktop-enable-gnome@hsx2coder/extension.js');
+            const vaSrc = readText('modules/alienware-desktop-enable-gnome@hsx2coder/visibleArea.js');
+            const relaunch = extSrc.slice(
+                extSrc.indexOf('doRelaunch(reloadTime) {'),
+                extSrc.indexOf('launchDesktop() {')
+            );
+            const launch = extSrc.slice(
+                extSrc.indexOf('launchDesktop() {'),
+                extSrc.indexOf('_watchDesktopProcess(proc) {')
+            );
+            const watch = extSrc.slice(
+                extSrc.indexOf('_watchDesktopProcess(proc) {'),
+                extSrc.indexOf('class LaunchSubprocess')
+            );
+            assert(relaunch.includes('!isShellClosing()') && relaunch.includes('isShellClosing()'),
+                'doRelaunch must check isShellClosing() before scheduling and inside timeout');
+            assert(launch.includes('if (isShellClosing())'),
+                'launchDesktop must abort immediately when shell is closing');
+            assert(watch.includes('isShellClosing()'),
+                '_watchDesktopProcess must not respawn helper when shell is closing');
+            assert(vaSrc.includes('isShellClosing()'),
+                'VisibleArea.getMonitorGeometry must guard Main.layoutManager.panelBox with isShellClosing()');
         },
     ]);
 

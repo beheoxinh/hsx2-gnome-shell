@@ -19,6 +19,7 @@ const Signals = imports.signals;
 import * as Main from 'resource:///org/gnome/shell/ui/main.js'
 import {ExtensionState} from 'resource:///org/gnome/shell/misc/extensionUtils.js'
 import GLib from 'gi://GLib'
+import {isShellClosing} from '../../lib/shellClosing.js';
 
 export class VisibleArea {
     constructor() {
@@ -121,7 +122,7 @@ export class VisibleArea {
 
         // Ensure topbar panel height is always honored on monitors where a top bar is present
         try {
-            const panelBox = Main.layoutManager?.panelBox;
+            const panelBox = isShellClosing() ? null : Main.layoutManager?.panelBox;
             if (panelBox && panelBox.visible) {
                 const primaryIndex = Main.layoutManager.primaryIndex;
                 const pBoxHeight = panelBox.height || 0;
