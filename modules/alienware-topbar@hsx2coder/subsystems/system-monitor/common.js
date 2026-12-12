@@ -315,4 +315,30 @@ function growSlotSize({
     };
 }
 
-export { parse_bytearray, check_sensors, prefetch_sensors, shouldSkipElementUpdate, growSlotSize };
+/**
+ * Assemble ordered, deduplicated mount points for disk usage monitoring.
+ *
+ * Tail mounts (such as `/tmp`) are appended last so `Pie` always renders them
+ * as the smallest, innermost concentric ring regardless of dynamic volumes.
+ */
+function buildMountList(baseMounts = [], volumeMounts = [], tailMounts = []) {
+    const result = [];
+    const seen = new Set();
+    const pushUnique = path => {
+        if (!path || seen.has(path))
+            return;
+        seen.add(path);
+        result.push(path);
+    };
+    for (const m of baseMounts ?? [])
+        pushUnique(m);
+    for (const m of volumeMounts ?? []) {
+        if (m && !m.startsWith('/tmp') && !m.startsWith('/boot') && !m.startsWith('/home'))
+            pushUnique(m);
+    }
+    for (const m of tailMounts ?? [])
+        pushUnique(m);
+    return result;
+}
+
+export { parse_bytearray, check_sensors, prefetch_sensors, shouldSkipElementUpdate, growSlotSize, buildMountList };

@@ -42,7 +42,7 @@ import * as PopupMenu from "resource:///org/gnome/shell/ui/popupMenu.js";
 import * as Util from "resource:///org/gnome/shell/misc/util.js";
 
 import { sm_log } from './utils.js';
-import { parse_bytearray, check_sensors, prefetch_sensors, shouldSkipElementUpdate, growSlotSize } from './common.js';
+import { parse_bytearray, check_sensors, prefetch_sensors, shouldSkipElementUpdate, growSlotSize, buildMountList } from './common.js';
 import { migrateSettings } from './migration.js'
 import { PanelHost } from '../panel/host.js';
 import { DateMenuVisibility } from '../../../../lib/dateMenuVisibility.js';
@@ -748,6 +748,7 @@ const smMountsMonitor = class SystemMonitor_smMountsMonitor {
                 this.base_mounts.push(sMount);
             }
         });
+        this.tail_mounts = this.is_sys_mount('/tmp/') ? ['/tmp'] : [];
         this.connect();
     }
     refresh() {
@@ -772,11 +773,7 @@ const smMountsMonitor = class SystemMonitor_smMountsMonitor {
         //     }
         // }
         // log("[System monitor] old mounts: " + this.mounts);
-        this.mounts = [];
-        for (let base in this.base_mounts) {
-            // log("[System monitor] " + this.base_mounts[base]);
-            this.mounts.push(this.base_mounts[base]);
-        }
+        const volumePaths = [];
         let mount_lines = this._volumeMonitor.get_mounts();
         mount_lines.forEach((mount) => {
             // A remote (GVfs) root has no local path, so it can never be listed
@@ -787,11 +784,11 @@ const smMountsMonitor = class SystemMonitor_smMountsMonitor {
             if ((!this.is_net_mount(mount) || ENABLE_NETWORK_DISK_USAGE) &&
                 !this.is_ro_mount(mount)) {
                 let mpath = mount.get_root().get_path() || mount.get_default_location().get_path();
-                if (mpath && !mpath.startsWith('/tmp') && !mpath.startsWith('/boot') && !mpath.startsWith('/home')) {
-                    this.mounts.push(mpath);
-                }
+                if (mpath)
+                    volumePaths.push(mpath);
             }
         });
+        this.mounts = buildMountList(this.base_mounts, volumePaths, this.tail_mounts);
         // log("[System monitor] base: " + this.base_mounts);
         // log("[System monitor] mounts: " + this.mounts);
         for (let i in this.listeners) {
