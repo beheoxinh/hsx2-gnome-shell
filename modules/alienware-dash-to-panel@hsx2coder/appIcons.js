@@ -1018,8 +1018,12 @@ export const TaskbarAppIcon = GObject.registerClass(
     }
 
     _setAppIconPadding() {
-      const padding = getIconPadding(this.dtpPanel)
-      const margin = SETTINGS.get_int('appicon-margin')
+      const padding =
+        this.dtpPanel.taskbar?.getEffectiveIconPadding?.() ??
+        getIconPadding(this.dtpPanel)
+      const margin =
+        this.dtpPanel.taskbar?.getEffectiveIconMargin?.() ??
+        SETTINGS.get_int('appicon-margin')
       let vertical = this.dtpPanel.geom.vertical
 
       this.set_style(
@@ -2521,7 +2525,9 @@ export const ShowAppsIconWrapper = class extends EventEmitter {
   }
 
   setShowAppsPadding() {
-    let padding = getIconPadding(this.realShowAppsIcon._dtpPanel)
+    let padding =
+      this.realShowAppsIcon._dtpPanel.taskbar?.getEffectiveIconPadding?.() ??
+      getIconPadding(this.realShowAppsIcon._dtpPanel)
     let sidePadding = SETTINGS.get_int('show-apps-icon-side-padding')
     let isVertical = this.realShowAppsIcon._dtpPanel.geom.vertical
 

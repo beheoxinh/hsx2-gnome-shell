@@ -1,0 +1,1014 @@
+/*
+ * Curved Fan Tree overlay shared by STACKED_FAN, PAGE_SNAP, and ELASTIC_SQUEEZE fallback.
+ */
+
+import Clutter from 'gi://Clutter'
+import GLib from 'gi://GLib'
+import GObject from 'gi://GObject'
+import Graphene from 'gi://Graphene'
+import Pango from 'gi://Pango'
+import St from 'gi://St'
+
+import * as BoxPointer from 'resource:///org/gnome/shell/ui/boxpointer.js'
+import * as Main from 'resource:///org/gnome/shell/ui/main.js'
+import * as PopupMenu from 'resource:///org/gnome/shell/ui/popupMenu.js'
+import { gettext as _ } from 'resource:///org/gnome/shell/extensions/extension.js'
+
+import * as AppIcons from './appIcons.js'
+import * as Utils from './utils.js'
+import { SETTINGS } from './extension.js'
+import { computeCurvedFanLayout } from './taskbarOverflowLogic.js'
+
+const OPEN_ANIMATION_MS = 240
+const CLOSE_ANIMATION_MS = 150
+const SCROLL_ANIMATION_MS = 160
+const HOVER_BRIDGE_GRACE_MS = 220
+const DEFAULT_ROW_HEIGHT = 46
+const DEFAULT_ICON_SIZE = 32
+const DEFAULT_ICON_BOX_SIZE = 40
+
+function _sideToPosition(side) {
+  switch (side) {
+    case St.Side.TOP:
+      return 'TOP'
+    case St.Side.LEFT:
+      return 'LEFT'
+    case St.Side.RIGHT:
+      return 'RIGHT'
+    default:
+      return 'BOTTOM'
+  }
+}
+
+function _isDescendantOf(actor, ancestor) {
+  let cur = actor
+  while (cur) {
+    if (cur === ancestor) return true
+    cur = cur.get_parent?.() ?? null
+  }
+  return false
+}
+
+function _isSafeActor(actor) {
+  if (!actor) return false
+  try {
+    if (actor._isDestroyed === true || actor._destroyed === true) return false
+    return true
+  } catch (_) {
+    return false
+  }
+}
+
+function _watchDestroy(actor) {
+  if (!actor || actor._isFanDestroyWatched) return
+  try {
+    actor._isFanDestroyWatched = true
+    if (actor._isDestroyed !== true) actor._isDestroyed = false
+    actor.connect('destroy', () => {
+      actor._isDestroyed = true
+    })
+  } catch (_) {}
+}
+
+export const OverflowFanOverlay = GObject.registerClass(
+  {
+    Signals: { 'open-state-changed': {} },
+  },
+  class OverflowFanOverlay extends St.Widget {
+    _init(panel) {
+      super._init({
+        name: 'dashtopanelOverflowFan',
+        layout_manager: new Clutter.FixedLayout(),
+        visible: false,
+        reactive: false,
+      })
+
+      this._panel = panel
+      this.opened = false
+      this._destroyed = false
+      this._closing = false
+      this._items = []
+      this._rows = []
+      this._moreButton = null
+      this._scrollOffset = 0
+      this._anchorX = 0
+      this._anchorY = 0
+      this._triggerActor = null
+      this._triggerSide = 'END'
+      this._maxVisible = 10
+      this._openTimerId = 0
+      this._closeGraceId = 0
+      this._stageCaptureId = 0
+      this._activeMenu = null
+      this._activeMenuOpenId = 0
+      this._activeMenuSourceDestroyId = 0
+      this._activeMenuSource = null
+      this._pendingMenuDestroyIds = new Map()
+
+      this._itemsLayer = new St.Widget({
+        name: 'dashtopanelOverflowFanLayer',
+        layout_manager: new Clutter.FixedLayout(),
+        reactive: false,
+        track_hover: false,
+      })
+      this.add_child(this._itemsLayer)
+
+      this._menuManager = new PopupMenu.PopupMenuManager(this)
+      this._signalsHandler = new Utils.GlobalSignalsHandler()
+    }
+
+    enable() {
+      if (this._destroyed) return
+      Utils.addChrome(this, { affectsInputRegion: false })
+
+      this._signalsHandler.add(
+        [
+          Main.overview,
+          'showing',
+          () => {
+            if (this.opened || this._closing) this.close(true)
+          },
+        ],
+        [
+          Utils.DisplayWrapper.getScreen(),
+          'in-fullscreen-changed',
+          () => {
+            const focusWin = global.display.focus_window
+            if (
+              focusWin &&
+              focusWin.is_fullscreen() &&
+              focusWin.get_monitor() === this._panel.monitor.index
+            ) {
+              if (this.opened || this._closing) this.close(true)
+            }
+          },
+        ],
+        [
+          SETTINGS,
+          'changed::hidden-apps',
+          () => {
+            if (this.opened || this._closing) this.close(false)
+          },
+        ],
+      )
+    }
+
+    disable() {
+      this._clearTimers()
+      this._disconnectStageCapture()
+      this._closeActiveMenu(false)
+      this._flushPendingMenuDestroys()
+      this.close(true)
+
+      if (this._signalsHandler) {
+        this._signalsHandler.destroy()
+      }
+
+      this._clearRows()
+
+      try {
+        Main.layoutManager.removeChrome(this)
+      } catch (_) {}
+    }
+
+    destroy() {
+      if (this._destroyed) return
+      this._destroyed = true
+      this.disable()
+      super.destroy()
+    }
+
+    _clearTimers() {
+      if (this._openTimerId) {
+        GLib.source_remove(this._openTimerId)
+        this._openTimerId = 0
+      }
+      if (this._closeGraceId) {
+        GLib.source_remove(this._closeGraceId)
+        this._closeGraceId = 0
+      }
+    }
+
+    cancelOpen() {
+      if (this._openTimerId) {
+        GLib.source_remove(this._openTimerId)
+        this._openTimerId = 0
+      }
+    }
+
+    cancelClose() {
+      if (this._closeGraceId) {
+        GLib.source_remove(this._closeGraceId)
+        this._closeGraceId = 0
+      }
+    }
+
+    requestOpen(params, delayMs = 180) {
+      if (this._destroyed) return
+      this.cancelClose()
+      this.cancelOpen()
+      if (this.opened && this._triggerActor === params?.anchorActor) {
+        this.updateItems(params.items)
+        return
+      }
+      this._openTimerId = GLib.timeout_add(GLib.PRIORITY_DEFAULT, delayMs, () => {
+        this._openTimerId = 0
+        if (!this._destroyed) this.open(params)
+        return GLib.SOURCE_REMOVE
+      })
+    }
+
+    scheduleClose(delayMs = HOVER_BRIDGE_GRACE_MS) {
+      if (this._destroyed || !this.opened) return
+      if (this._activeMenu) return
+      this.cancelClose()
+      this._closeGraceId = GLib.timeout_add(GLib.PRIORITY_DEFAULT, delayMs, () => {
+        this._closeGraceId = 0
+        if (this._destroyed || !this.opened || this._activeMenu) {
+          return GLib.SOURCE_REMOVE
+        }
+        if (this._isPointerInsideFanOrTrigger()) {
+          return GLib.SOURCE_REMOVE
+        }
+        this.close(false)
+        return GLib.SOURCE_REMOVE
+      })
+    }
+
+    _isPointerInsideFanOrTrigger() {
+      if (this._activeMenu?.isOpen) return true
+      if (this._triggerActor && _isSafeActor(this._triggerActor) && this._triggerActor.hover) {
+        return true
+      }
+      if (this._rows.some((r) => _isSafeActor(r) && r.hover)) return true
+      if (this._moreButton && _isSafeActor(this._moreButton) && this._moreButton.hover) {
+        return true
+      }
+
+      try {
+        const [px, py] = global.get_pointer()
+        const checkActor = (actor) => {
+          if (!_isSafeActor(actor) || !actor.visible) return false
+          const [ax, ay] = actor.get_transformed_position()
+          const [aw, ah] = actor.get_transformed_size()
+          return px >= ax && px <= ax + aw && py >= ay && py <= ay + ah
+        }
+        if (checkActor(this._triggerActor)) return true
+        if (this._rows.some((r) => checkActor(r))) return true
+        if (checkActor(this._moreButton)) return true
+      } catch (_) {}
+
+      return false
+    }
+
+    _installStageCapture() {
+      if (this._stageCaptureId) return
+      this._stageCaptureId = global.stage.connect(
+        'captured-event',
+        (_stage, event) => this._onStageCapturedEvent(event),
+      )
+    }
+
+    _disconnectStageCapture() {
+      if (this._stageCaptureId) {
+        try {
+          global.stage.disconnect(this._stageCaptureId)
+        } catch (_) {}
+        this._stageCaptureId = 0
+      }
+    }
+
+    _onStageCapturedEvent(event) {
+      if (!this.opened || this._destroyed) return Clutter.EVENT_PROPAGATE
+
+      const type = event.type()
+      if (type === Clutter.EventType.KEY_PRESS) {
+        if (event.get_key_symbol() === Clutter.KEY_Escape) {
+          if (this._activeMenu) {
+            this._closeActiveMenu(false)
+          } else {
+            this.close(false)
+          }
+          return Clutter.EVENT_STOP
+        }
+        return Clutter.EVENT_PROPAGATE
+      }
+
+      if (
+        type === Clutter.EventType.BUTTON_PRESS ||
+        type === Clutter.EventType.TOUCH_BEGIN
+      ) {
+        const target = event.get_source()
+        const inRows = this._rows.some((r) => _isSafeActor(r) && _isDescendantOf(target, r))
+        const inMore =
+          this._moreButton &&
+          _isSafeActor(this._moreButton) &&
+          _isDescendantOf(target, this._moreButton)
+        const inTrigger =
+          this._triggerActor &&
+          _isSafeActor(this._triggerActor) &&
+          _isDescendantOf(target, this._triggerActor)
+        const inMenu =
+          this._activeMenu?.actor &&
+          _isDescendantOf(target, this._activeMenu.actor)
+        if (inRows || inMore || inTrigger || inMenu) {
+          return Clutter.EVENT_PROPAGATE
+        }
+        this._closeActiveMenu(false)
+        this.close(false)
+      }
+
+      return Clutter.EVENT_PROPAGATE
+    }
+
+    open({
+      items = [],
+      anchorActor = null,
+      anchorX = null,
+      anchorY = null,
+      triggerSide = 'END',
+      maxVisible = null,
+    } = {}) {
+      if (this._destroyed || !items || items.length === 0) return
+      if (!anchorActor || !anchorActor.visible || !_isSafeActor(anchorActor)) {
+        return
+      }
+      _watchDestroy(anchorActor)
+      this.cancelOpen()
+      this.cancelClose()
+
+      if (this._closing) {
+        this._closing = false
+        this._clearRows()
+      }
+
+      this._items = items
+      this._triggerActor = anchorActor
+      this._triggerSide = triggerSide || 'END'
+      this._scrollOffset = 0
+      this._maxVisible =
+        maxVisible ?? SETTINGS.get_int('taskbar-overflow-fan-max-items')
+
+      if (anchorX != null && anchorY != null) {
+        this._anchorX = anchorX
+        this._anchorY = anchorY
+      } else {
+        try {
+          const [ax, ay] = anchorActor.get_transformed_position()
+          const [aw, ah] = anchorActor.get_transformed_size()
+          this._anchorX = ax + aw * 0.5
+          this._anchorY = ay + ah * 0.5
+        } catch (_) {
+          const mon = this._panel.monitor
+          this._anchorX = mon.x + mon.width * 0.5
+          this._anchorY = mon.y + mon.height - 24
+        }
+      }
+
+      const mon = this._panel.monitor
+      this.set_position(mon.x, mon.y)
+      this.set_size(mon.width, mon.height)
+      this._itemsLayer.set_position(0, 0)
+      this._itemsLayer.set_size(mon.width, mon.height)
+
+      this._clearRows()
+      this.show()
+
+      this.opened = true
+      this._installStageCapture()
+      this._renderLayout({ animateOpen: true, animateScroll: false })
+      this.emit('open-state-changed')
+    }
+
+    updateItems(items) {
+      if (!this.opened || this._destroyed) return
+      if (!items || items.length === 0) {
+        this.close(false)
+        return
+      }
+      this._maxVisible = SETTINGS.get_int('taskbar-overflow-fan-max-items')
+      this._items = items
+      this._renderLayout({ animateOpen: false, animateScroll: true })
+    }
+
+    close(immediate = false) {
+      this.cancelOpen()
+      this.cancelClose()
+      this._disconnectStageCapture()
+      this._closeActiveMenu(false)
+
+      if (!this.opened && !this._closing) {
+        this._clearRows()
+        this.hide()
+        return
+      }
+
+      const wasOpened = this.opened
+      this.opened = false
+      if (wasOpened) this.emit('open-state-changed')
+
+      if (immediate || this._destroyed || this._rows.length === 0) {
+        this._closing = false
+        this._clearRows()
+        this.hide()
+        return
+      }
+
+      this._closing = true
+      const mon = this._panel.monitor
+      const localAnchorX = this._anchorX - mon.x
+      const localAnchorY = this._anchorY - mon.y
+
+      const actorsToClose = [...this._rows]
+      if (this._moreButton) actorsToClose.push(this._moreButton)
+
+      actorsToClose.forEach((actor, idx) => {
+        Utils.stopAnimations(actor)
+        const [, , w, h] = actor.get_preferred_size()
+        const isLast = idx === actorsToClose.length - 1
+        actor.ease({
+          x: Math.round(localAnchorX - w * 0.5),
+          y: Math.round(localAnchorY - h * 0.5),
+          opacity: 0,
+          scale_x: 0.45,
+          scale_y: 0.45,
+          rotation_angle_z: 0,
+          duration: CLOSE_ANIMATION_MS,
+          mode: Clutter.AnimationMode.EASE_OUT_QUAD,
+          onComplete: () => {
+            if (isLast && this._closing) {
+              this._closing = false
+              this._clearRows()
+              this.hide()
+            }
+          },
+        })
+      })
+    }
+
+    _clearRows() {
+      for (const row of this._rows) {
+        try {
+          if (row._isChromeTracked) {
+            row._isChromeTracked = false
+            try {
+              Main.layoutManager.untrackChrome(row)
+            } catch (_) {}
+          }
+          if (_isSafeActor(row)) {
+            Utils.stopAnimations(row)
+            row._iconBox?._signalsHandler?.destroy()
+            row.destroy()
+          }
+        } catch (_) {}
+      }
+      this._rows = []
+
+      if (this._moreButton) {
+        try {
+          if (this._moreButton._isChromeTracked) {
+            this._moreButton._isChromeTracked = false
+            try {
+              Main.layoutManager.untrackChrome(this._moreButton)
+            } catch (_) {}
+          }
+          if (_isSafeActor(this._moreButton)) {
+            Utils.stopAnimations(this._moreButton)
+            this._moreButton.destroy()
+          }
+        } catch (_) {}
+        this._moreButton = null
+      }
+    }
+
+    _computeCurrentLayout() {
+      const mon = this._panel.monitor
+      const panelPosition = _sideToPosition(this._panel.geom.position)
+      return computeCurvedFanLayout({
+        totalCount: this._items.length,
+        scrollOffset: this._scrollOffset,
+        maxVisible: this._maxVisible,
+        anchorX: this._anchorX,
+        anchorY: this._anchorY,
+        monitorRect: {
+          x: mon.x,
+          y: mon.y,
+          width: mon.width,
+          height: mon.height,
+        },
+        panelPosition,
+        triggerSide: this._triggerSide,
+        itemHeight: DEFAULT_ROW_HEIGHT,
+        itemWidth: 220,
+      })
+    }
+
+    _renderLayout({ animateOpen, animateScroll }) {
+      const mon = this._panel.monitor
+      const layout = this._computeCurrentLayout()
+      this._scrollOffset = layout.clampedOffset
+
+      this._clearRows()
+
+      const localAnchorX = this._anchorX - mon.x
+      const localAnchorY = this._anchorY - mon.y
+
+      layout.items.forEach((slotPos) => {
+        const item = this._items[slotPos.index]
+        if (!item) return
+
+        const row = this._buildFanRow(item, layout.labelSide)
+        _watchDestroy(row)
+        this._itemsLayer.add_child(row)
+        Utils.trackChrome(row, { affectsInputRegion: true })
+        row._isChromeTracked = true
+
+        const [, , rowW, rowH] = row.get_preferred_size()
+        const iconCenterOffsetX =
+          layout.labelSide === 'LEFT'
+            ? rowW - DEFAULT_ICON_BOX_SIZE * 0.5
+            : DEFAULT_ICON_BOX_SIZE * 0.5
+
+        const targetX = Math.max(
+          8,
+          Math.min(
+            mon.width - rowW - 8,
+            Math.round(slotPos.x - mon.x - iconCenterOffsetX),
+          ),
+        )
+        const targetY = Math.max(
+          8,
+          Math.min(
+            mon.height - rowH - 8,
+            Math.round(slotPos.y - mon.y - rowH * 0.5),
+          ),
+        )
+
+        row.set_pivot_point(
+          new Graphene.Point({
+            x: iconCenterOffsetX / Math.max(1, rowW),
+            y: 0.5,
+          }),
+        )
+        row._baseScale = slotPos.scale
+        row._baseAngle = slotPos.angleDeg
+
+        if (animateOpen) {
+          row.set_position(
+            Math.round(localAnchorX - iconCenterOffsetX),
+            Math.round(localAnchorY - rowH * 0.5),
+          )
+          row.opacity = 0
+          row.set_scale(0.45, 0.45)
+          row.rotation_angle_z = 0
+
+          row.ease({
+            x: targetX,
+            y: targetY,
+            opacity: 255,
+            scale_x: slotPos.scale,
+            scale_y: slotPos.scale,
+            rotation_angle_z: slotPos.angleDeg,
+            duration: OPEN_ANIMATION_MS,
+            delay: slotPos.staggerMs,
+            mode: Clutter.AnimationMode.EASE_OUT_BACK,
+          })
+        } else if (animateScroll) {
+          row.set_position(
+            targetX,
+            Math.round(targetY + (layout.curveSign >= 0 ? 10 : -10)),
+          )
+          row.opacity = 200
+          row.set_scale(slotPos.scale, slotPos.scale)
+          row.rotation_angle_z = slotPos.angleDeg
+          row.ease({
+            x: targetX,
+            y: targetY,
+            opacity: 255,
+            duration: SCROLL_ANIMATION_MS,
+            mode: Clutter.AnimationMode.EASE_OUT_EXPO,
+          })
+        } else {
+          row.set_position(targetX, targetY)
+          row.opacity = 255
+          row.set_scale(slotPos.scale, slotPos.scale)
+          row.rotation_angle_z = slotPos.angleDeg
+        }
+
+        this._rows.push(row)
+      })
+
+      if (layout.morePill) {
+        const moreBtn = this._buildMorePill(layout)
+        _watchDestroy(moreBtn)
+        this._itemsLayer.add_child(moreBtn)
+        Utils.trackChrome(moreBtn, { affectsInputRegion: true })
+        moreBtn._isChromeTracked = true
+        const [, , pillW, pillH] = moreBtn.get_preferred_size()
+        const iconCenterOffsetX =
+          layout.labelSide === 'LEFT' ? pillW - 18 : 18
+
+        const targetX = Math.max(
+          8,
+          Math.min(
+            mon.width - pillW - 8,
+            Math.round(layout.morePill.x - mon.x - iconCenterOffsetX),
+          ),
+        )
+        const targetY = Math.max(
+          8,
+          Math.min(
+            mon.height - pillH - 8,
+            Math.round(layout.morePill.y - mon.y - pillH * 0.5),
+          ),
+        )
+
+        moreBtn.set_pivot_point(
+          new Graphene.Point({
+            x: iconCenterOffsetX / Math.max(1, pillW),
+            y: 0.5,
+          }),
+        )
+
+        if (animateOpen) {
+          moreBtn.set_position(
+            Math.round(localAnchorX - iconCenterOffsetX),
+            Math.round(localAnchorY - pillH * 0.5),
+          )
+          moreBtn.opacity = 0
+          moreBtn.set_scale(0.5, 0.5)
+          moreBtn.rotation_angle_z = 0
+
+          moreBtn.ease({
+            x: targetX,
+            y: targetY,
+            opacity: 255,
+            scale_x: 1,
+            scale_y: 1,
+            rotation_angle_z: layout.morePill.angleDeg,
+            duration: OPEN_ANIMATION_MS,
+            delay: layout.items.length * 22,
+            mode: Clutter.AnimationMode.EASE_OUT_BACK,
+          })
+        } else {
+          moreBtn.set_position(targetX, targetY)
+          moreBtn.opacity = 255
+          moreBtn.set_scale(1, 1)
+          moreBtn.rotation_angle_z = layout.morePill.angleDeg
+        }
+
+        this._moreButton = moreBtn
+      }
+    }
+
+    _buildFanRow(item, labelSide) {
+      const row = new St.Button({
+        style_class: 'dtp-fan-row',
+        reactive: true,
+        track_hover: true,
+        can_focus: true,
+      })
+
+      const content = new St.BoxLayout({
+        style_class: 'dtp-fan-row-box',
+        y_align: Clutter.ActorAlign.CENTER,
+      })
+
+      const labelText =
+        item.label || item.window?.get_title?.() || item.app?.get_name?.() || ''
+      const label = new St.Label({
+        text: labelText,
+        y_align: Clutter.ActorAlign.CENTER,
+      })
+      label.clutter_text.ellipsize = Pango.EllipsizeMode.END
+
+      const labelPill = new St.Bin({
+        style_class: 'dtp-fan-label-pill',
+        child: label,
+        y_align: Clutter.ActorAlign.CENTER,
+      })
+
+      const iconBox = new St.Widget({
+        style_class: 'dtp-fan-icon-box',
+        layout_manager: new Clutter.BinLayout(),
+        width: DEFAULT_ICON_BOX_SIZE,
+        height: DEFAULT_ICON_BOX_SIZE,
+      })
+
+      const iconActor = item.app.create_icon_texture(DEFAULT_ICON_SIZE)
+      iconActor.set_x_align(Clutter.ActorAlign.CENTER)
+      iconActor.set_y_align(Clutter.ActorAlign.CENTER)
+      iconBox.add_child(iconActor)
+
+      if (item.isRunning) {
+        const dot = new St.Widget({
+          style_class: item.isFocused
+            ? 'dtp-fan-dot dtp-fan-dot-focused'
+            : 'dtp-fan-dot',
+          x_align: Clutter.ActorAlign.CENTER,
+          y_align: Clutter.ActorAlign.END,
+        })
+        iconBox.add_child(dot)
+      }
+
+      const notif = item.notifState
+      const count = notif
+        ? Number.isFinite(notif.total) && notif.total > 0
+          ? notif.total
+          : notif.count || 0
+        : 0
+      const isUrgent = Boolean(
+        notif && (notif.urgent || notif.trayUrgent || notif.unityUrgent),
+      )
+
+      if (count > 0 || isUrgent) {
+        if (isUrgent) iconBox.add_style_class_name('dtp-fan-urgent')
+        const badgeText = count > 9 ? '9+' : count > 0 ? String(count) : '!'
+        const badge = new St.Label({
+          style_class: isUrgent
+            ? 'dtp-fan-badge dtp-fan-badge-urgent'
+            : 'dtp-fan-badge',
+          text: badgeText,
+          x_align: Clutter.ActorAlign.END,
+          y_align: Clutter.ActorAlign.START,
+        })
+        iconBox.add_child(badge)
+      }
+
+      // Context metadata for TaskbarSecondaryMenu
+      iconBox.app = item.app
+      iconBox.window = item.window || null
+      iconBox.dtpPanel = this._panel
+      iconBox._signalsHandler = new Utils.GlobalSignalsHandler()
+
+      if (labelSide === 'LEFT') {
+        content.add_child(labelPill)
+        content.add_child(iconBox)
+      } else {
+        content.add_child(iconBox)
+        content.add_child(labelPill)
+      }
+
+      row.set_child(content)
+      row._iconBox = iconBox
+      row._item = item
+
+      row.connect('notify::hover', () => {
+        if (row.hover) {
+          this.cancelClose()
+          row.add_style_class_name('dtp-fan-row-hover')
+          const baseScale = row._baseScale || 1
+          row.ease({
+            scale_x: baseScale * 1.06,
+            scale_y: baseScale * 1.06,
+            duration: 110,
+            mode: Clutter.AnimationMode.EASE_OUT_QUAD,
+          })
+        } else {
+          row.remove_style_class_name('dtp-fan-row-hover')
+          const baseScale = row._baseScale || 1
+          row.ease({
+            scale_x: baseScale,
+            scale_y: baseScale,
+            duration: 110,
+            mode: Clutter.AnimationMode.EASE_OUT_QUAD,
+          })
+          if (this.opened && !this._activeMenu) {
+            this.scheduleClose(HOVER_BRIDGE_GRACE_MS)
+          }
+        }
+      })
+
+      row.connect('button-press-event', (_actor, event) => {
+        const button = event.get_button()
+        if (button === 3) {
+          this._openSecondaryMenu(row, item)
+          return Clutter.EVENT_STOP
+        }
+        return Clutter.EVENT_PROPAGATE
+      })
+
+      row.connect('scroll-event', (_actor, event) => this._onScrollEvent(event))
+
+      row.connect('clicked', () => {
+        this._activateItem(item)
+      })
+
+      return row
+    }
+
+    _buildMorePill(layout) {
+      const btn = new St.Button({
+        style_class: 'dtp-fan-more-pill',
+        reactive: true,
+        track_hover: true,
+        can_focus: true,
+      })
+
+      const box = new St.BoxLayout({
+        style_class: 'dtp-fan-more-box',
+        y_align: Clutter.ActorAlign.CENTER,
+      })
+
+      const icon = new St.Icon({
+        icon_name: layout.morePill.isWrap ? 'go-bottom-symbolic' : 'view-more-symbolic',
+        icon_size: 16,
+        y_align: Clutter.ActorAlign.CENTER,
+      })
+      const label = new St.Label({
+        text: layout.morePill.isWrap
+          ? _('More… (Top)')
+          : _('More (+%d)…').format(layout.morePill.remainingCount),
+        y_align: Clutter.ActorAlign.CENTER,
+      })
+
+      if (layout.labelSide === 'LEFT') {
+        box.add_child(label)
+        box.add_child(icon)
+      } else {
+        box.add_child(icon)
+        box.add_child(label)
+      }
+
+      btn.set_child(box)
+
+      btn.connect('notify::hover', () => {
+        if (btn.hover) {
+          this.cancelClose()
+        } else if (this.opened && !this._activeMenu) {
+          this.scheduleClose(HOVER_BRIDGE_GRACE_MS)
+        }
+      })
+
+      btn.connect('scroll-event', (_actor, event) => this._onScrollEvent(event))
+
+      btn.connect('clicked', () => {
+        const winSize = Math.max(1, layout.visibleIndices.length)
+        const maxOffset = Math.max(0, this._items.length - winSize)
+        if (maxOffset <= 0) return
+        this._scrollOffset =
+          this._scrollOffset >= maxOffset
+            ? 0
+            : Math.min(maxOffset, this._scrollOffset + winSize)
+        this._renderLayout({ animateOpen: false, animateScroll: true })
+      })
+
+      return btn
+    }
+
+    _activateItem(item) {
+      try {
+        if (item.window) {
+          Main.activateWindow(item.window)
+        } else {
+          const windows = AppIcons.getInterestingWindows(
+            item.app,
+            this._panel.monitor,
+          )
+          if (windows.length > 0) {
+            AppIcons.activateFirstWindow(item.app, this._panel.monitor)
+          } else if (typeof item.app?.open_new_window === 'function') {
+            item.app.open_new_window(-1)
+          } else {
+            item.app?.activate?.()
+          }
+        }
+      } catch (e) {
+        logError(e, 'DTP overflowFan:_activateItem')
+      }
+      this.close(false)
+    }
+
+    _openSecondaryMenu(row, item) {
+      this._closeActiveMenu(false)
+      this.cancelClose()
+
+      const source = row._iconBox
+      if (!source || !_isSafeActor(source) || !item?.app) return
+      _watchDestroy(source)
+
+      const menu = new AppIcons.TaskbarSecondaryMenu(
+        source,
+        this._panel.geom.position,
+      )
+      menu.setApp(item.app)
+      Main.uiGroup.add_child(menu.actor)
+      this._menuManager.addMenu(menu)
+      menu.updateQuitItems()
+
+      this._activeMenu = menu
+      this._activeMenuSource = source
+      this._activeMenuSourceDestroyId = source.connect('destroy', () => {
+        this._activeMenuSourceDestroyId = 0
+        this._activeMenuSource = null
+        this._closeActiveMenu(true)
+        if (!this._destroyed && (this.opened || this._closing)) {
+          this.close(true)
+        }
+      })
+      this._activeMenuOpenId = menu.connect('open-state-changed', (_m, isOpen) => {
+        if (!isOpen) {
+          this._closeActiveMenu(true)
+          if (this.opened && !this._isPointerInsideFanOrTrigger()) {
+            this.scheduleClose(HOVER_BRIDGE_GRACE_MS)
+          }
+        }
+      })
+
+      menu.open(BoxPointer.PopupAnimation.FULL)
+    }
+
+    _flushPendingMenuDestroys() {
+      for (const [idleId, menu] of this._pendingMenuDestroyIds.entries()) {
+        try {
+          GLib.source_remove(idleId)
+        } catch (_) {}
+        try {
+          menu.destroy()
+        } catch (_) {}
+      }
+      this._pendingMenuDestroyIds.clear()
+    }
+
+    _closeActiveMenu(deferred = false) {
+      const menu = this._activeMenu
+      if (!menu) return
+      this._activeMenu = null
+
+      if (this._activeMenuOpenId) {
+        try {
+          menu.disconnect(this._activeMenuOpenId)
+        } catch (_) {}
+        this._activeMenuOpenId = 0
+      }
+
+      if (this._activeMenuSource && this._activeMenuSourceDestroyId) {
+        try {
+          if (_isSafeActor(this._activeMenuSource)) {
+            this._activeMenuSource.disconnect(this._activeMenuSourceDestroyId)
+          }
+        } catch (_) {}
+      }
+      this._activeMenuSourceDestroyId = 0
+      this._activeMenuSource = null
+
+      try {
+        this._menuManager.removeMenu(menu)
+      } catch (_) {}
+
+      try {
+        menu.close(BoxPointer.PopupAnimation.NONE)
+      } catch (_) {}
+
+      if (deferred && !this._destroyed) {
+        const idleId = GLib.idle_add(GLib.PRIORITY_DEFAULT_IDLE, () => {
+          this._pendingMenuDestroyIds.delete(idleId)
+          try {
+            menu.destroy()
+          } catch (_) {}
+          return GLib.SOURCE_REMOVE
+        })
+        this._pendingMenuDestroyIds.set(idleId, menu)
+      } else {
+        try {
+          menu.destroy()
+        } catch (_) {}
+      }
+    }
+
+    _onScrollEvent(event) {
+      if (!this.opened || this._destroyed || this._items.length === 0) {
+        return Clutter.EVENT_PROPAGATE
+      }
+
+      let step = 0
+      switch (event.get_scroll_direction()) {
+        case Clutter.ScrollDirection.UP:
+        case Clutter.ScrollDirection.LEFT:
+          step = 1
+          break
+        case Clutter.ScrollDirection.DOWN:
+        case Clutter.ScrollDirection.RIGHT:
+          step = -1
+          break
+        case Clutter.ScrollDirection.SMOOTH: {
+          const [, dy] = event.get_scroll_delta()
+          if (Math.abs(dy) >= 0.25) step = dy < 0 ? 1 : -1
+          break
+        }
+      }
+
+      if (step === 0) return Clutter.EVENT_STOP
+
+      const prevOffset = this._scrollOffset
+      this._scrollOffset = Math.max(0, this._scrollOffset + step)
+      const layout = this._computeCurrentLayout()
+      this._scrollOffset = layout.clampedOffset
+
+      if (this._scrollOffset !== prevOffset) {
+        this._renderLayout({ animateOpen: false, animateScroll: true })
+      }
+      return Clutter.EVENT_STOP
+    }
+  },
+)

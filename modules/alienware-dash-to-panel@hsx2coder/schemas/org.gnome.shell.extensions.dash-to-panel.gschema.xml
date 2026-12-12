@@ -69,6 +69,12 @@
     <value value='1' nick='RIPPLE'/>
     <value value='2' nick='PLANK'/>
   </enum>
+  <enum id='org.gnome.shell.extensions.dash-to-panel.taskbarOverflowMode'>
+    <value value='0' nick='NONE'/>
+    <value value='1' nick='STACKED_FAN'/>
+    <value value='2' nick='PAGE_SNAP'/>
+    <value value='3' nick='ELASTIC_SQUEEZE'/>
+  </enum>
   <schema path="/org/gnome/shell/extensions/dash-to-panel/" id="org.gnome.shell.extensions.dash-to-panel">
     <key type="as" name="hidden-apps">
       <default>['jetbrains-toolbox.desktop', 'smart-ai.desktop']</default>
@@ -1430,6 +1436,50 @@
       <default>@as []</default>
       <summary>Hidden Bluetooth devices</summary>
       <description>List of Bluetooth device object paths hidden from the panel widget.</description>
+    </key>
+
+    <!-- Taskbar overflow & centering -->
+    <key name="taskbar-overflow-mode" enum="org.gnome.shell.extensions.dash-to-panel.taskbarOverflowMode">
+      <default>'STACKED_FAN'</default>
+      <summary>Taskbar overflow behavior</summary>
+      <description>How taskbar icons behave when they exceed available panel space.</description>
+    </key>
+    <key type="b" name="taskbar-overflow-elastic-centering">
+      <default>true</default>
+      <summary>Elastic taskbar centering</summary>
+      <description>Shift centered taskbar into asymmetric free space before shrinking or overflowing.</description>
+    </key>
+    <key type="b" name="taskbar-overflow-pinned-divider">
+      <default>true</default>
+      <summary>Show pinned/running divider</summary>
+      <description>Display a glass hairline divider between pinned favorites and unpinned running apps.</description>
+    </key>
+    <key type="b" name="taskbar-overflow-urgent-beacon">
+      <default>true</default>
+      <summary>Show ambient notification beacon</summary>
+      <description>Highlight overflow triggers when hidden apps have unread notifications or urgent alerts.</description>
+    </key>
+    <key type="b" name="taskbar-overflow-mru-priority">
+      <default>true</default>
+      <summary>Prioritize active and MRU apps</summary>
+      <description>Keep focused and most recently used running apps visible on the taskbar in Stacked Fan mode.</description>
+    </key>
+    <key type="i" name="taskbar-overflow-squeeze-min-icon-size">
+      <default>22</default>
+      <range min="16" max="36"/>
+      <summary>Minimum icon size in Elastic Squeeze</summary>
+      <description>Smallest icon size allowed in Elastic Squeeze mode before falling back to Stacked Fan.</description>
+    </key>
+    <key type="i" name="taskbar-overflow-fan-max-items">
+      <default>10</default>
+      <range min="5" max="15"/>
+      <summary>Maximum visible items in Curved Fan</summary>
+      <description>Maximum number of items displayed simultaneously along the Curved Fan Tree arc.</description>
+    </key>
+    <key type="b" name="taskbar-overflow-fan-hover-open">
+      <default>true</default>
+      <summary>Open Curved Fan on hover</summary>
+      <description>Open the Curved Fan Tree overlay when hovering the overflow stack or chevron pills.</description>
     </key>
   </schema>
 </schemalist>

@@ -76,6 +76,36 @@
         </child>
         <child>
           <object class="AdwActionRow">
+            <property name="title" translatable="yes">Taskbar overflow behavior</property>
+            <child>
+              <object class="GtkButton" id="taskbar_overflow_options_button">
+                <property name="receives-default">True</property>
+                <property name="valign">center</property>
+                <child>
+                  <object class="GtkImage" id="image_taskbar_overflow_options">
+                    <property name="icon-name">emblem-system-symbolic</property>
+                  </object>
+                </child>
+                <style>
+                  <class name="circular"/>
+                </style>
+              </object>
+            </child>
+            <child>
+              <object class="GtkComboBoxText" id="taskbar_overflow_mode_combo">
+                <property name="valign">center</property>
+                <items>
+                  <item id="NONE" translatable="yes">Off (scroll)</item>
+                  <item id="STACKED_FAN" translatable="yes">Stacked Fan</item>
+                  <item id="PAGE_SNAP" translatable="yes">Page Snap + Rail</item>
+                  <item id="ELASTIC_SQUEEZE" translatable="yes">Elastic Squeeze</item>
+                </items>
+              </object>
+            </child>
+          </object>
+        </child>
+        <child>
+          <object class="AdwActionRow">
             <property name="title" translatable="yes">Media Player</property>
             <child>
               <object class="GtkButton" id="show_media_player_options_button">

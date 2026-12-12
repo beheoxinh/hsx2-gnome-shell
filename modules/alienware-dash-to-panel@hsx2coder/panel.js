@@ -39,6 +39,7 @@ import * as TaskbarItemContainer from './taskbar.js'
 import * as Pos from './panelPositions.js'
 import * as PanelSettings from './panelSettings.js'
 import * as PanelStyle from './panelStyle.js'
+import { computeElasticCenterLayout } from './taskbarOverflowLogic.js'
 
 import * as Config from 'resource:///org/gnome/shell/misc/config.js'
 import * as Main from 'resource:///org/gnome/shell/ui/main.js'
@@ -863,6 +864,11 @@ export const Panel = GObject.registerClass(
         ],
         [
           SETTINGS,
+          'changed::taskbar-overflow-elastic-centering',
+          () => this.queue_relayout(),
+        ],
+        [
+          SETTINGS,
           [
             'changed::showdesktop-button-width',
             'changed::trans-use-custom-bg',
@@ -1185,7 +1191,6 @@ export const Panel = GObject.registerClass(
         let currentPosition = 0
 
         if (group.expandableIndex >= 0) {
-          let availableSize = brLimit - tlLimit
           let expandable = group.elements[group.expandableIndex]
           let i = 0
           let l = this._elementGroups.length
@@ -1224,26 +1229,67 @@ export const Panel = GObject.registerClass(
             }
           }
 
-          if (group.isCentered) {
-            availableSize -= Math.max(tlSize, brSize) * 2
-          } else {
-            availableSize -= tlSize + brSize
+          const elasticEnabled = SETTINGS.get_boolean(
+            'taskbar-overflow-elastic-centering',
+          )
+          const initialGroupSize = group.size
+          const initialNatSize = expandable.natSize
+          const layout = computeElasticCenterLayout({
+            tlLimit,
+            brLimit,
+            tlSize,
+            brSize,
+            groupSize: initialGroupSize,
+            expandableNatSize: initialNatSize,
+            isCentered: group.isCentered,
+            isExpandableCentered: Pos.checkIfCentered(expandable.position),
+            elasticEnabled,
+            minExpandableSize: 0,
+            groupPosition: group.position,
+          })
+
+          // Expose true available taskbar budget so Stacked Fan and Elastic Squeeze
+          // can expand back cleanly when space frees up.
+          if (expandable.actor === this.taskbar?.actor) {
+            const nonExpandableInGroup = initialGroupSize - initialNatSize
+            let maxAvail = initialNatSize
+            if (layout.adjustedExpandableNatSize < initialNatSize) {
+              maxAvail = layout.adjustedExpandableNatSize
+            } else if (this.geom.dynamic && this._elementGroups.length == 1) {
+              const fullSpan =
+                box[this.varCoord.c2] -
+                box[this.varCoord.c1] -
+                this.geom.varPadding * 2
+              maxAvail = fullSpan - nonExpandableInGroup
+            } else if (group.isCentered && !elasticEnabled) {
+              maxAvail =
+                brLimit -
+                tlLimit -
+                Math.max(tlSize, brSize) * 2 -
+                nonExpandableInGroup
+            } else {
+              maxAvail =
+                brLimit - tlLimit - (tlSize + brSize) - nonExpandableInGroup
+            }
+            this._taskbarAvailableVarSize = Math.max(0, maxAvail)
           }
 
-          if (availableSize < group.size) {
-            expandable.natSize -=
-              (group.size - availableSize) *
-              (group.isCentered && !Pos.checkIfCentered(expandable.position)
-                ? 0.5
-                : 1)
+          if (layout.adjustedExpandableNatSize !== initialNatSize) {
+            expandable.natSize = Math.max(0, layout.adjustedExpandableNatSize)
             assignGroupSize(group, true)
           }
-        }
 
-        if (group.isCentered) {
-          startPosition = tlLimit + (brLimit - tlLimit - group.size) * 0.5
-        } else if (group.position == Pos.STACKED_BR) {
-          startPosition = brLimit - group.size
+          if (group.isCentered) {
+            startPosition = layout.startPosition
+          } else if (group.position == Pos.STACKED_BR) {
+            startPosition = brLimit - group.size
+          }
+        } else {
+          if (group.isCentered) {
+            startPosition = tlLimit + (brLimit - tlLimit - group.size) * 0.5
+          } else if (group.position == Pos.STACKED_BR) {
+            startPosition = brLimit - group.size
+          }
         }
 
         currentPosition = group.tlOffset + startPosition

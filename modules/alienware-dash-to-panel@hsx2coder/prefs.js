@@ -82,6 +82,10 @@ const choiceDetails = () => (choiceDetailsCache ??= {
   [Pos.STACKED_BR]: { icon: 'format-justify-right-symbolic', description: _('Before the elements on the end side') },
   [Pos.CENTERED]: { icon: 'format-justify-center-symbolic', description: _('In the middle of the free space') },
   [Pos.CENTERED_MONITOR]: { icon: 'video-display-symbolic', description: _('In the middle of the monitor') },
+  NONE: { icon: 'action-unavailable-symbolic', description: _('Keep classic taskbar scrolling with edge alpha fade') },
+  STACKED_FAN: { icon: 'view-app-grid-symbolic', description: _('Collapse overflow apps into a 2×2 mini-stack pill with a Curved Fan Tree') },
+  PAGE_SNAP: { icon: 'go-next-symbolic', description: _('Smooth paged scrolling with floating edge chevrons, 2px micro-rail, and Curved Fan hover') },
+  ELASTIC_SQUEEZE: { icon: 'view-fullscreen-symbolic', description: _('Compress spacing and shrink icons smoothly before falling back to Stacked Fan') },
 })
 
 const SCALE_UPDATE_TIMEOUT = 500
@@ -253,6 +257,9 @@ const Preferences = class {
       this._path + '/ui/BoxIsolateWorkspacesOptions.ui',
     )
     this._builder.add_from_file(this._path + '/ui/BoxIsolateMonitorsOptions.ui')
+    this._builder.add_from_file(
+      this._path + '/ui/BoxTaskbarOverflowOptions.ui',
+    )
 
     // pages
     this._builder.add_from_file(this._path + '/ui/SettingsPosition.ui')
@@ -3003,6 +3010,124 @@ const Preferences = class {
       'active',
       Gio.SettingsBindFlags.DEFAULT,
     )
+
+    // Taskbar overflow behavior & options dialog
+    this._builder
+      .get_object('taskbar_overflow_mode_combo')
+      .set_active_id(this._settings.get_string('taskbar-overflow-mode'))
+    this._builder
+      .get_object('taskbar_overflow_mode_combo')
+      .connect('changed', (widget) => {
+        const activeId = widget.get_active_id()
+        if (activeId) {
+          this._settings.set_string('taskbar-overflow-mode', activeId)
+        }
+      })
+
+    this._settings.bind(
+      'taskbar-overflow-elastic-centering',
+      this._builder.get_object('taskbar_overflow_elastic_centering_switch'),
+      'active',
+      Gio.SettingsBindFlags.DEFAULT,
+    )
+    this._settings.bind(
+      'taskbar-overflow-pinned-divider',
+      this._builder.get_object('taskbar_overflow_pinned_divider_switch'),
+      'active',
+      Gio.SettingsBindFlags.DEFAULT,
+    )
+    this._settings.bind(
+      'taskbar-overflow-urgent-beacon',
+      this._builder.get_object('taskbar_overflow_urgent_beacon_switch'),
+      'active',
+      Gio.SettingsBindFlags.DEFAULT,
+    )
+    this._settings.bind(
+      'taskbar-overflow-mru-priority',
+      this._builder.get_object('taskbar_overflow_mru_priority_switch'),
+      'active',
+      Gio.SettingsBindFlags.DEFAULT,
+    )
+    this._settings.bind(
+      'taskbar-overflow-fan-hover-open',
+      this._builder.get_object('taskbar_overflow_fan_hover_open_switch'),
+      'active',
+      Gio.SettingsBindFlags.DEFAULT,
+    )
+
+    this._builder
+      .get_object('taskbar_overflow_fan_max_items_spinbutton')
+      .set_value(this._settings.get_int('taskbar-overflow-fan-max-items'))
+    this._builder
+      .get_object('taskbar_overflow_fan_max_items_spinbutton')
+      .connect('value-changed', (widget) => {
+        this._settings.set_int(
+          'taskbar-overflow-fan-max-items',
+          widget.get_value(),
+        )
+      })
+
+    this._builder
+      .get_object('taskbar_overflow_squeeze_min_icon_size_spinbutton')
+      .set_value(
+        this._settings.get_int('taskbar-overflow-squeeze-min-icon-size'),
+      )
+    this._builder
+      .get_object('taskbar_overflow_squeeze_min_icon_size_spinbutton')
+      .connect('value-changed', (widget) => {
+        this._settings.set_int(
+          'taskbar-overflow-squeeze-min-icon-size',
+          widget.get_value(),
+        )
+      })
+
+    this._builder
+      .get_object('taskbar_overflow_options_button')
+      .connect('clicked', () => {
+        const box = this._builder.get_object('box_taskbar_overflow_options')
+        const dialog = this._createPreferencesDialog(
+          _('Taskbar overflow options'),
+          box,
+          () => {
+            for (const key of [
+              'taskbar-overflow-elastic-centering',
+              'taskbar-overflow-pinned-divider',
+              'taskbar-overflow-urgent-beacon',
+              'taskbar-overflow-mru-priority',
+              'taskbar-overflow-fan-hover-open',
+              'taskbar-overflow-fan-max-items',
+              'taskbar-overflow-squeeze-min-icon-size',
+            ]) {
+              this._settings.set_value(
+                key,
+                this._settings.get_default_value(key),
+              )
+            }
+            for (const [id, key] of [
+              ['taskbar_overflow_elastic_centering_switch', 'taskbar-overflow-elastic-centering'],
+              ['taskbar_overflow_pinned_divider_switch', 'taskbar-overflow-pinned-divider'],
+              ['taskbar_overflow_urgent_beacon_switch', 'taskbar-overflow-urgent-beacon'],
+              ['taskbar_overflow_mru_priority_switch', 'taskbar-overflow-mru-priority'],
+              ['taskbar_overflow_fan_hover_open_switch', 'taskbar-overflow-fan-hover-open'],
+            ]) {
+              this._builder.get_object(id).set_active(this._settings.get_boolean(key))
+            }
+            this._builder
+              .get_object('taskbar_overflow_fan_max_items_spinbutton')
+              .set_value(
+                this._settings.get_int('taskbar-overflow-fan-max-items'),
+              )
+            this._builder
+              .get_object('taskbar_overflow_squeeze_min_icon_size_spinbutton')
+              .set_value(
+                this._settings.get_int(
+                  'taskbar-overflow-squeeze-min-icon-size',
+                ),
+              )
+          },
+        )
+        dialog.present()
+      })
 
     this._settings.bind(
       'show-media-player',

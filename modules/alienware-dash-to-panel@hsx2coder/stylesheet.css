@@ -579,3 +579,204 @@
     margin-left: auto;
     margin-right: auto;
 }
+
+/* ------------------------------------------------------------------
+ * Taskbar Overflow: Glass Hairline Divider, Stacked Fan Trigger,
+ * Page Snap Chevrons + Micro-Rail, Ambient Beacon & Curved Fan Tree
+ * (Note: St does not support CSS variables or comma-separated box-shadow)
+ * ------------------------------------------------------------------ */
+
+.dtp-pinned-divider {
+    background-color: rgba(255, 255, 255, 0.22);
+    border-radius: 1px;
+}
+
+.dashtopanelMainPanel.vertical .dtp-pinned-divider {
+    background-color: rgba(255, 255, 255, 0.22);
+}
+
+.dtp-running-group-start {
+    margin-left: 10px;
+}
+
+.dtp-running-group-start:rtl {
+    margin-left: 0;
+    margin-right: 10px;
+}
+
+.dashtopanelMainPanel.vertical .dtp-running-group-start {
+    margin-left: 0;
+    margin-right: 0;
+    margin-top: 10px;
+}
+
+.dtp-overflow-stack-pill {
+    background-color: rgba(28, 30, 36, 0.72);
+    border: 1px solid rgba(255, 255, 255, 0.16);
+    border-radius: 10px;
+    padding: 4px 6px;
+    transition-duration: 150ms;
+}
+
+.dtp-overflow-stack-pill:hover {
+    background-color: rgba(48, 52, 62, 0.86);
+    border-color: rgba(255, 255, 255, 0.30);
+}
+
+.dtp-overflow-stack-pill:active {
+    background-color: rgba(64, 70, 82, 0.92);
+}
+
+.dtp-overflow-stack-box {
+    spacing: 5px;
+}
+
+.dtp-overflow-mini-grid {
+    width: 24px;
+    height: 24px;
+    spacing: 2px;
+}
+
+.dtp-overflow-count-badge {
+    font-size: 11px;
+    font-weight: 700;
+    color: rgba(255, 255, 255, 0.95);
+    padding: 0 3px;
+}
+
+.dtp-overflow-chevron-pill {
+    background-color: rgba(22, 24, 30, 0.82);
+    border: 1px solid rgba(255, 255, 255, 0.16);
+    border-radius: 999px;
+    padding: 3px 7px;
+    color: rgba(255, 255, 255, 0.92);
+    font-size: 11px;
+    font-weight: 700;
+    transition-duration: 140ms;
+}
+
+.dtp-overflow-chevron-pill:hover {
+    background-color: rgba(45, 50, 60, 0.92);
+    border-color: st-transparentize(-st-accent-color, 0.35);
+}
+
+.dtp-overflow-chevron-box {
+    spacing: 4px;
+}
+
+.dtp-urgent-beacon {
+    border-color: st-transparentize(-st-accent-color, 0.15);
+    box-shadow: 0 0 8px st-transparentize(-st-accent-color, 0.35);
+}
+
+.dtp-urgent-beacon-dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 4px;
+    background-color: #ff4d4f;
+    border: 1px solid rgba(255, 255, 255, 0.85);
+}
+
+.dtp-overflow-rail {
+    background-color: rgba(255, 255, 255, 0.12);
+    border-radius: 2px;
+}
+
+.dtp-overflow-rail-thumb {
+    background-color: st-transparentize(-st-accent-color, 0.20);
+    border-radius: 2px;
+}
+
+/* Curved Fan Tree overlay */
+.dtp-fan-row {
+    background-color: transparent;
+    padding: 2px 4px;
+}
+
+.dtp-fan-row-box {
+    spacing: 10px;
+}
+
+.dtp-fan-label-pill {
+    background-color: rgba(20, 22, 28, 0.88);
+    border: 1px solid rgba(255, 255, 255, 0.16);
+    border-radius: 999px;
+    padding: 5px 12px;
+    color: rgba(255, 255, 255, 0.95);
+    font-size: 12px;
+    font-weight: 600;
+    max-width: 170px;
+    box-shadow: 0 4px 14px rgba(0, 0, 0, 0.40);
+    transition-duration: 120ms;
+}
+
+.dtp-fan-row-hover .dtp-fan-label-pill {
+    background-color: rgba(38, 42, 52, 0.96);
+    border-color: st-transparentize(-st-accent-color, 0.25);
+}
+
+.dtp-fan-icon-box {
+    background-color: rgba(26, 28, 36, 0.88);
+    border: 1px solid rgba(255, 255, 255, 0.18);
+    border-radius: 12px;
+    padding: 4px;
+    box-shadow: 0 4px 12px rgba(0, 0, 0, 0.36);
+    transition-duration: 120ms;
+}
+
+.dtp-fan-row-hover .dtp-fan-icon-box {
+    background-color: rgba(44, 48, 60, 0.96);
+    border-color: -st-accent-color;
+}
+
+.dtp-fan-icon-box.dtp-fan-urgent {
+    border-color: #ff4d4f;
+    box-shadow: 0 0 10px rgba(255, 77, 79, 0.50);
+}
+
+.dtp-fan-dot {
+    width: 5px;
+    height: 5px;
+    border-radius: 3px;
+    background-color: rgba(255, 255, 255, 0.72);
+    margin-bottom: 1px;
+}
+
+.dtp-fan-dot-focused {
+    width: 10px;
+    background-color: -st-accent-color;
+}
+
+.dtp-fan-badge {
+    background-color: -st-accent-color;
+    color: -st-accent-fg-color;
+    font-size: 10px;
+    font-weight: 700;
+    padding: 1px 4px;
+    border-radius: 8px;
+}
+
+.dtp-fan-badge-urgent {
+    background-color: #e01b24;
+    color: #ffffff;
+}
+
+.dtp-fan-more-pill {
+    background-color: rgba(24, 26, 34, 0.90);
+    border: 1px solid rgba(255, 255, 255, 0.20);
+    border-radius: 999px;
+    padding: 5px 12px;
+    color: rgba(255, 255, 255, 0.92);
+    font-size: 12px;
+    font-weight: 600;
+    box-shadow: 0 4px 14px rgba(0, 0, 0, 0.38);
+}
+
+.dtp-fan-more-pill:hover {
+    background-color: rgba(44, 48, 60, 0.96);
+    border-color: -st-accent-color;
+}
+
+.dtp-fan-more-box {
+    spacing: 6px;
+}
