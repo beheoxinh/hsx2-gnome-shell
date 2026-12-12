@@ -131,6 +131,8 @@ export function run({assert}) {
         () => {
             const layoutSrc = readText('lib/workspacesBoxLayout.js');
             const apiSrc = readText('modules/alienware-gnome-customizer-manager@hsx2coder/lib/API.js');
+            assert(layoutSrc.includes('MIN_APP_GRID_HEIGHT'),
+                'workspacesBoxLayout must clamp non-positive appGridHeight to prevent 0/0 NaN in fitAllBox');
             assert(layoutSrc.includes('APP_GRID_HIDE_THRESHOLD'),
                 'workspacesBoxLayout must guard APP_GRID zero-height transition threshold');
             assert(layoutSrc.includes('display.setPrimaryWorkspaceVisible = visible =>'),
