@@ -694,18 +694,18 @@
 }
 
 .dtp-fan-row-box {
-    spacing: 10px;
+    spacing: 8px;
 }
 
 .dtp-fan-label-pill {
-    background-color: rgba(20, 22, 28, 0.88);
+    background-color: rgba(20, 22, 28, 0.86);
     border: 1px solid rgba(255, 255, 255, 0.16);
-    border-radius: 999px;
+    border-radius: 14px;
     padding: 5px 12px;
     color: rgba(255, 255, 255, 0.95);
     font-size: 12px;
     font-weight: 600;
-    max-width: 170px;
+    max-width: 210px;
     box-shadow: 0 4px 14px rgba(0, 0, 0, 0.40);
     transition-duration: 120ms;
 }
@@ -716,17 +716,17 @@
 }
 
 .dtp-fan-icon-box {
-    background-color: rgba(26, 28, 36, 0.88);
-    border: 1px solid rgba(255, 255, 255, 0.18);
-    border-radius: 12px;
-    padding: 4px;
-    box-shadow: 0 4px 12px rgba(0, 0, 0, 0.36);
+    background-color: transparent;
+    border: 1px solid transparent;
+    border-radius: 10px;
+    padding: 3px;
     transition-duration: 120ms;
 }
 
 .dtp-fan-row-hover .dtp-fan-icon-box {
-    background-color: rgba(44, 48, 60, 0.96);
+    background-color: rgba(44, 48, 60, 0.92);
     border-color: -st-accent-color;
+    box-shadow: 0 4px 12px rgba(0, 0, 0, 0.36);
 }
 
 .dtp-fan-icon-box.dtp-fan-urgent {
@@ -764,7 +764,7 @@
 .dtp-fan-more-pill {
     background-color: rgba(24, 26, 34, 0.90);
     border: 1px solid rgba(255, 255, 255, 0.20);
-    border-radius: 999px;
+    border-radius: 14px;
     padding: 5px 12px;
     color: rgba(255, 255, 255, 0.92);
     font-size: 12px;
@@ -772,11 +772,11 @@
     box-shadow: 0 4px 14px rgba(0, 0, 0, 0.38);
 }
 
-.dtp-fan-more-pill:hover {
+.dtp-fan-row-hover .dtp-fan-more-pill {
     background-color: rgba(44, 48, 60, 0.96);
     border-color: -st-accent-color;
 }
 
-.dtp-fan-more-box {
-    spacing: 6px;
+.dtp-fan-more-icon-box {
+    color: rgba(255, 255, 255, 0.92);
 }

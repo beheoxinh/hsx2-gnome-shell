@@ -1,5 +1,7 @@
 // Pure unit tests for taskbarOverflowLogic.js (TDD — written before implementation).
 // Runs headlessly under plain `gjs -m tests/run.js tests/test-taskbar-overflow.js`.
+import Gio from 'gi://Gio';
+import GLib from 'gi://GLib';
 import {
     OverflowMode,
     computeElasticCenterLayout,
@@ -970,6 +972,73 @@ export function run({ assert, assertEqual }) {
             assertEqual(rightPanel.items.length, 6, 'RIGHT panel renders 6 items');
             for (const it of rightPanel.items)
                 assertInsideMonitor(assert, it.x, it.y, secMonitor, `RIGHT item ${it.index}`);
+        }],
+
+        ['computeCurvedFanLayout: matches macOS Fan Stack curve direction, positive CW tilt for LEFT labels, and mirrored CCW tilt', () => {
+            const monitor = { x: 0, y: 0, width: 1920, height: 1080 };
+
+            const fanRight = computeCurvedFanLayout({
+                totalCount: 10,
+                maxVisible: 10,
+                anchorX: 1500,
+                anchorY: 1032,
+                monitorRect: monitor,
+                panelPosition: 'BOTTOM',
+                triggerSide: 'END',
+            });
+            assertEqual(fanRight.labelSide, 'LEFT', 'END trigger places labels on LEFT');
+            assertEqual(fanRight.curveSign, 1, 'LEFT labels curve rightward (+1)');
+            assertEqual(fanRight.items.length, 10, '10 items rendered');
+            assert(
+                fanRight.items[9].x - fanRight.items[0].x >= 60,
+                `visible rightward curve sweep (${fanRight.items[9].x - fanRight.items[0].x}px >= 60px)`,
+            );
+            for (let i = 0; i < fanRight.items.length; i++) {
+                assert(fanRight.items[i].angleDeg > 0, `item ${i} has positive CW angleDeg (${fanRight.items[i].angleDeg})`);
+                if (i > 0) {
+                    assert(fanRight.items[i].x > fanRight.items[i - 1].x, `item ${i} x strictly increases`);
+                    assert(fanRight.items[i].angleDeg > fanRight.items[i - 1].angleDeg, `item ${i} angleDeg strictly increases`);
+                }
+            }
+
+            const fanLeft = computeCurvedFanLayout({
+                totalCount: 10,
+                maxVisible: 10,
+                anchorX: 300,
+                anchorY: 1032,
+                monitorRect: monitor,
+                panelPosition: 'BOTTOM',
+                triggerSide: 'START',
+            });
+            assertEqual(fanLeft.labelSide, 'RIGHT', 'START trigger places labels on RIGHT');
+            assertEqual(fanLeft.curveSign, -1, 'RIGHT labels curve leftward (-1)');
+            for (let i = 0; i < fanLeft.items.length; i++) {
+                assert(fanLeft.items[i].angleDeg < 0, `mirrored item ${i} has negative CCW angleDeg`);
+                if (i > 0) {
+                    assert(fanLeft.items[i].x < fanLeft.items[i - 1].x, `mirrored item ${i} x strictly decreases`);
+                    assert(fanLeft.items[i].angleDeg < fanLeft.items[i - 1].angleDeg, `mirrored item ${i} angleDeg decreases`);
+                }
+            }
+        }],
+
+        ['OverflowFanOverlay source regression: valid 2-float set_pivot_point, early row tracking, and updateItems dedup', () => {
+            const path = GLib.get_current_dir() + '/modules/alienware-dash-to-panel@hsx2coder/overflowFan.js';
+            const [ok, bytes] = Gio.File.new_for_path(path).load_contents(null);
+            assert(ok, 'overflowFan.js readable');
+            const src = new TextDecoder().decode(bytes);
+
+            assert(
+                !/set_pivot_point\s*\(\s*new\s+Graphene/.test(src),
+                'overflowFan.js must pass 2 floats to set_pivot_point, never Graphene.Point',
+            );
+            const pushIdx = src.indexOf('this._rows.push(row)');
+            const pivotIdx = src.indexOf('row.set_pivot_point(');
+            assert(pushIdx !== -1 && pivotIdx !== -1 && pushIdx < pivotIdx,
+                'this._rows.push(row) must happen before row.set_pivot_point() to prevent orphan leaks');
+            assert(
+                src.includes('_computeItemsFingerprint') && src.includes('if (nextFp === this._itemsFingerprint) return'),
+                'updateItems must deduplicate unchanged item refreshes via fingerprint guard',
+            );
         }],
 
         // ── 9. aggregateHiddenNotifications ──────────────────────────────

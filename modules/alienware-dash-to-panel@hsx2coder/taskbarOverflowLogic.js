@@ -614,8 +614,8 @@ export function computeCurvedFanLayout({
         labelSide = (anchorX - monX) < monW * 0.5 ? 'RIGHT' : 'LEFT';
     }
 
-    // Flip horizontal arc direction on opposite edges
-    const curveSign = labelSide === 'LEFT' ? -1 : 1;
+    // Match macOS Fan Stack curve: labels on LEFT lean right (+1); labels on RIGHT lean left (-1)
+    const curveSign = labelSide === 'LEFT' ? 1 : -1;
 
     if (!totalCount || totalCount <= 0) {
         return {
@@ -654,9 +654,9 @@ export function computeCurvedFanLayout({
         );
     }
 
-    const maxByHeight = Math.max(1, Math.floor(availHeight / stepH));
+    const maxByHeight = Math.max(1, Math.floor((availHeight - 0.15 * stepH) / stepH));
     let windowSize = Math.min(totalCount, safeMaxVisible, maxByHeight);
-    if (totalCount > windowSize && windowSize > 1 && (windowSize + 1) * stepH > availHeight) {
+    if (totalCount > windowSize && windowSize > 1 && (windowSize + 1.15) * stepH > availHeight) {
         windowSize = Math.max(1, windowSize - 1);
     }
 
@@ -680,13 +680,18 @@ export function computeCurvedFanLayout({
         return Math.max(Math.min(lo, hi), Math.min(Math.max(lo, hi), y));
     };
 
-    const maxCurvePx = Math.min(46, 10 + windowSize * 3.5);
-    const maxAngleDeg = 24;
+    const iconHalf = 24;
+    const availableCurveRoom = curveSign > 0
+        ? Math.max(0, (monX + monW - pad - iconHalf) - anchorX)
+        : Math.max(0, anchorX - (monX + pad + iconHalf));
+    const desiredMaxCurvePx = Math.min(130, 16 + windowSize * 10);
+    const maxCurvePx = Math.min(desiredMaxCurvePx, Math.max(24, availableCurveRoom));
+    const maxAngleDeg = 25;
     const items = visibleIndices.map((index, slot) => {
-        const t = windowSize > 1 ? (slot + 1) / windowSize : 0.25;
-        const curveOffset = curveSign * Math.pow(t, 1.35) * maxCurvePx;
+        const t = (slot + 0.5) / Math.max(1, windowSize);
+        const curveOffset = curveSign * Math.pow(t, 1.55) * maxCurvePx;
         const x = clampX(anchorX + curveOffset);
-        const y = clampY(anchorY + dirY * (slot + 1) * stepH);
+        const y = clampY(anchorY + dirY * (slot + 1.15) * stepH);
         const angleDeg = curveSign * dirY * -1 * maxAngleDeg * Math.pow(t, 1.15);
 
         return {
@@ -695,7 +700,7 @@ export function computeCurvedFanLayout({
             x,
             y,
             angleDeg,
-            scale: 1 - t * 0.04,
+            scale: 1 - t * 0.02,
             opacity: 255,
             staggerMs: slot * 22,
         };
@@ -707,13 +712,13 @@ export function computeCurvedFanLayout({
     let morePill = null;
 
     if (hasMoreTop) {
-        const tApex = 1.08;
-        const apexOffset = curveSign * Math.pow(tApex, 1.35) * maxCurvePx;
+        const tApex = 1.12;
+        const apexOffset = curveSign * Math.pow(tApex, 1.55) * maxCurvePx;
         const isWrap = remainingAfter === 0;
         morePill = {
             x: clampX(anchorX + apexOffset),
-            y: clampY(anchorY + dirY * (windowSize + 0.9) * stepH),
-            angleDeg: curveSign * dirY * -1 * Math.min(26, maxAngleDeg * 1.05),
+            y: clampY(anchorY + dirY * (windowSize + 1.1) * stepH),
+            angleDeg: curveSign * dirY * -1 * Math.min(27, maxAngleDeg * 1.08),
             remainingCount: remainingAfter,
             isWrap,
             label: isWrap ? 'More... (Top)' : `More (+${remainingAfter})...`,

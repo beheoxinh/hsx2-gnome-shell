@@ -5,7 +5,6 @@
 import Clutter from 'gi://Clutter'
 import GLib from 'gi://GLib'
 import GObject from 'gi://GObject'
-import Graphene from 'gi://Graphene'
 import Pango from 'gi://Pango'
 import St from 'gi://St'
 
@@ -88,6 +87,7 @@ export const OverflowFanOverlay = GObject.registerClass(
       this._destroyed = false
       this._closing = false
       this._items = []
+      this._itemsFingerprint = ''
       this._rows = []
       this._moreButton = null
       this._scrollOffset = 0
@@ -376,8 +376,45 @@ export const OverflowFanOverlay = GObject.registerClass(
 
       this.opened = true
       this._installStageCapture()
-      this._renderLayout({ animateOpen: true, animateScroll: false })
+      try {
+        this._renderLayout({ animateOpen: true, animateScroll: false })
+        this._itemsFingerprint = this._computeItemsFingerprint(
+          items,
+          this._maxVisible,
+        )
+      } catch (e) {
+        this.opened = false
+        this._itemsFingerprint = ''
+        this._disconnectStageCapture()
+        this._clearRows()
+        this.hide()
+        logError(e, 'DTP overflowFan:open')
+        return
+      }
       this.emit('open-state-changed')
+    }
+
+    _computeItemsFingerprint(items, maxVisible) {
+      if (!Array.isArray(items) || items.length === 0) return ''
+      const parts = items.map((item) => {
+        const id = item.window
+          ? `${item.app?.get_id?.() || ''}:${item.window.get_id?.() || ''}`
+          : item.app?.get_id?.() || ''
+        const label =
+          item.label || item.window?.get_title?.() || item.app?.get_name?.() || ''
+        const notif = item.notifState
+        const notifCount = notif
+          ? Number.isFinite(notif.total) && notif.total > 0
+            ? notif.total
+            : notif.count || 0
+          : 0
+        const urgent =
+          notif && (notif.urgent || notif.trayUrgent || notif.unityUrgent)
+            ? 1
+            : 0
+        return `${id}|${label}|${item.isRunning ? 1 : 0}|${item.isFocused ? 1 : 0}|${notifCount}|${urgent}`
+      })
+      return `${maxVisible}::${parts.join(';;')}`
     }
 
     updateItems(items) {
@@ -386,9 +423,13 @@ export const OverflowFanOverlay = GObject.registerClass(
         this.close(false)
         return
       }
-      this._maxVisible = SETTINGS.get_int('taskbar-overflow-fan-max-items')
+      const nextMaxVisible = SETTINGS.get_int('taskbar-overflow-fan-max-items')
+      const nextFp = this._computeItemsFingerprint(items, nextMaxVisible)
+      if (nextFp === this._itemsFingerprint) return
+      this._maxVisible = nextMaxVisible
+      this._itemsFingerprint = nextFp
       this._items = items
-      this._renderLayout({ animateOpen: false, animateScroll: true })
+      this._renderLayout({ animateOpen: false, animateScroll: false })
     }
 
     close(immediate = false) {
@@ -396,6 +437,7 @@ export const OverflowFanOverlay = GObject.registerClass(
       this.cancelClose()
       this._disconnectStageCapture()
       this._closeActiveMenu(false)
+      this._itemsFingerprint = ''
 
       if (!this.opened && !this._closing) {
         this._clearRows()
@@ -425,10 +467,15 @@ export const OverflowFanOverlay = GObject.registerClass(
       actorsToClose.forEach((actor, idx) => {
         Utils.stopAnimations(actor)
         const [, , w, h] = actor.get_preferred_size()
+        const targetX = actor._targetX ?? actor.x
+        const targetY = actor._targetY ?? actor.y
+        const iconOffset = actor._iconCenterOffsetX ?? w * 0.5
+        const collapseDx = Math.round(localAnchorX - iconOffset - targetX)
+        const collapseDy = Math.round(localAnchorY - h * 0.5 - targetY)
         const isLast = idx === actorsToClose.length - 1
         actor.ease({
-          x: Math.round(localAnchorX - w * 0.5),
-          y: Math.round(localAnchorY - h * 0.5),
+          translation_x: collapseDx,
+          translation_y: collapseDy,
           opacity: 0,
           scale_x: 0.45,
           scale_y: 0.45,
@@ -479,6 +526,23 @@ export const OverflowFanOverlay = GObject.registerClass(
         } catch (_) {}
         this._moreButton = null
       }
+
+      // Sweep any orphan child left on _itemsLayer so nothing can stay stuck at (0, 0)
+      try {
+        for (const child of this._itemsLayer.get_children()) {
+          if (child?._isChromeTracked) {
+            child._isChromeTracked = false
+            try {
+              Main.layoutManager.untrackChrome(child)
+            } catch (_) {}
+          }
+          if (_isSafeActor(child)) {
+            Utils.stopAnimations(child)
+            child._iconBox?._signalsHandler?.destroy()
+            child.destroy()
+          }
+        }
+      } catch (_) {}
     }
 
     _computeCurrentLayout() {
@@ -522,80 +586,94 @@ export const OverflowFanOverlay = GObject.registerClass(
         this._itemsLayer.add_child(row)
         Utils.trackChrome(row, { affectsInputRegion: true })
         row._isChromeTracked = true
-
-        const [, , rowW, rowH] = row.get_preferred_size()
-        const iconCenterOffsetX =
-          layout.labelSide === 'LEFT'
-            ? rowW - DEFAULT_ICON_BOX_SIZE * 0.5
-            : DEFAULT_ICON_BOX_SIZE * 0.5
-
-        const targetX = Math.max(
-          8,
-          Math.min(
-            mon.width - rowW - 8,
-            Math.round(slotPos.x - mon.x - iconCenterOffsetX),
-          ),
-        )
-        const targetY = Math.max(
-          8,
-          Math.min(
-            mon.height - rowH - 8,
-            Math.round(slotPos.y - mon.y - rowH * 0.5),
-          ),
-        )
-
-        row.set_pivot_point(
-          new Graphene.Point({
-            x: iconCenterOffsetX / Math.max(1, rowW),
-            y: 0.5,
-          }),
-        )
-        row._baseScale = slotPos.scale
-        row._baseAngle = slotPos.angleDeg
-
-        if (animateOpen) {
-          row.set_position(
-            Math.round(localAnchorX - iconCenterOffsetX),
-            Math.round(localAnchorY - rowH * 0.5),
-          )
-          row.opacity = 0
-          row.set_scale(0.45, 0.45)
-          row.rotation_angle_z = 0
-
-          row.ease({
-            x: targetX,
-            y: targetY,
-            opacity: 255,
-            scale_x: slotPos.scale,
-            scale_y: slotPos.scale,
-            rotation_angle_z: slotPos.angleDeg,
-            duration: OPEN_ANIMATION_MS,
-            delay: slotPos.staggerMs,
-            mode: Clutter.AnimationMode.EASE_OUT_BACK,
-          })
-        } else if (animateScroll) {
-          row.set_position(
-            targetX,
-            Math.round(targetY + (layout.curveSign >= 0 ? 10 : -10)),
-          )
-          row.opacity = 200
-          row.set_scale(slotPos.scale, slotPos.scale)
-          row.rotation_angle_z = slotPos.angleDeg
-          row.ease({
-            x: targetX,
-            y: targetY,
-            opacity: 255,
-            duration: SCROLL_ANIMATION_MS,
-            mode: Clutter.AnimationMode.EASE_OUT_EXPO,
-          })
-        } else {
-          row.set_position(targetX, targetY)
-          row.opacity = 255
-          row.set_scale(slotPos.scale, slotPos.scale)
-          row.rotation_angle_z = slotPos.angleDeg
-        }
-
         this._rows.push(row)
+
+        try {
+          row.ensure_style()
+          row._content?.ensure_style()
+          row._iconBox?.ensure_style()
+
+          const [, , rowW, rowH] = row.get_preferred_size()
+          const [, , contentW] = row._content.get_preferred_size()
+          const [, , iconBoxW] = row._iconBox.get_preferred_size()
+          const sidePad = Math.max(0, (rowW - contentW) * 0.5)
+          const iconCenterOffsetX =
+            layout.labelSide === 'LEFT'
+              ? rowW - sidePad - iconBoxW * 0.5
+              : sidePad + iconBoxW * 0.5
+
+          const targetX = Math.max(
+            8,
+            Math.min(
+              mon.width - rowW - 8,
+              Math.round(slotPos.x - mon.x - iconCenterOffsetX),
+            ),
+          )
+          const targetY = Math.max(
+            8,
+            Math.min(
+              mon.height - rowH - 8,
+              Math.round(slotPos.y - mon.y - rowH * 0.5),
+            ),
+          )
+
+          row._targetX = targetX
+          row._targetY = targetY
+          row._targetH = rowH
+          row._iconCenterOffsetX = iconCenterOffsetX
+          row._baseScale = slotPos.scale
+          row._baseAngle = slotPos.angleDeg
+
+          row.set_pivot_point(iconCenterOffsetX / Math.max(1, rowW), 0.5)
+          row.set_position(targetX, targetY)
+
+          if (animateOpen) {
+            const startX = Math.round(localAnchorX - iconCenterOffsetX)
+            const startY = Math.round(localAnchorY - rowH * 0.5)
+            row.translation_x = startX - targetX
+            row.translation_y = startY - targetY
+            row.opacity = 0
+            row.set_scale(0.45, 0.45)
+            row.rotation_angle_z = 0
+
+            row.ease({
+              translation_x: 0,
+              translation_y: 0,
+              scale_x: slotPos.scale,
+              scale_y: slotPos.scale,
+              rotation_angle_z: slotPos.angleDeg,
+              duration: OPEN_ANIMATION_MS,
+              delay: slotPos.staggerMs,
+              mode: Clutter.AnimationMode.EASE_OUT_BACK,
+            })
+            row.ease({
+              opacity: 255,
+              duration: 140,
+              delay: slotPos.staggerMs,
+              mode: Clutter.AnimationMode.EASE_OUT_QUAD,
+            })
+          } else if (animateScroll) {
+            row.translation_x = 0
+            row.translation_y = layout.curveSign >= 0 ? 10 : -10
+            row.opacity = 200
+            row.set_scale(slotPos.scale, slotPos.scale)
+            row.rotation_angle_z = slotPos.angleDeg
+            row.ease({
+              translation_y: 0,
+              opacity: 255,
+              duration: SCROLL_ANIMATION_MS,
+              mode: Clutter.AnimationMode.EASE_OUT_EXPO,
+            })
+          } else {
+            row.translation_x = 0
+            row.translation_y = 0
+            row.opacity = 255
+            row.set_scale(slotPos.scale, slotPos.scale)
+            row.rotation_angle_z = slotPos.angleDeg
+          }
+        } catch (e) {
+          logError(e, 'DTP overflowFan:_renderLayout row')
+        }
       })
 
       if (layout.morePill) {
@@ -604,60 +682,80 @@ export const OverflowFanOverlay = GObject.registerClass(
         this._itemsLayer.add_child(moreBtn)
         Utils.trackChrome(moreBtn, { affectsInputRegion: true })
         moreBtn._isChromeTracked = true
-        const [, , pillW, pillH] = moreBtn.get_preferred_size()
-        const iconCenterOffsetX =
-          layout.labelSide === 'LEFT' ? pillW - 18 : 18
-
-        const targetX = Math.max(
-          8,
-          Math.min(
-            mon.width - pillW - 8,
-            Math.round(layout.morePill.x - mon.x - iconCenterOffsetX),
-          ),
-        )
-        const targetY = Math.max(
-          8,
-          Math.min(
-            mon.height - pillH - 8,
-            Math.round(layout.morePill.y - mon.y - pillH * 0.5),
-          ),
-        )
-
-        moreBtn.set_pivot_point(
-          new Graphene.Point({
-            x: iconCenterOffsetX / Math.max(1, pillW),
-            y: 0.5,
-          }),
-        )
-
-        if (animateOpen) {
-          moreBtn.set_position(
-            Math.round(localAnchorX - iconCenterOffsetX),
-            Math.round(localAnchorY - pillH * 0.5),
-          )
-          moreBtn.opacity = 0
-          moreBtn.set_scale(0.5, 0.5)
-          moreBtn.rotation_angle_z = 0
-
-          moreBtn.ease({
-            x: targetX,
-            y: targetY,
-            opacity: 255,
-            scale_x: 1,
-            scale_y: 1,
-            rotation_angle_z: layout.morePill.angleDeg,
-            duration: OPEN_ANIMATION_MS,
-            delay: layout.items.length * 22,
-            mode: Clutter.AnimationMode.EASE_OUT_BACK,
-          })
-        } else {
-          moreBtn.set_position(targetX, targetY)
-          moreBtn.opacity = 255
-          moreBtn.set_scale(1, 1)
-          moreBtn.rotation_angle_z = layout.morePill.angleDeg
-        }
-
         this._moreButton = moreBtn
+
+        try {
+          moreBtn.ensure_style()
+          moreBtn._content?.ensure_style()
+          moreBtn._iconBox?.ensure_style()
+
+          const [, , pillW, pillH] = moreBtn.get_preferred_size()
+          const [, , contentW] = moreBtn._content.get_preferred_size()
+          const [, , iconBoxW] = moreBtn._iconBox.get_preferred_size()
+          const sidePad = Math.max(0, (pillW - contentW) * 0.5)
+          const iconCenterOffsetX =
+            layout.labelSide === 'LEFT'
+              ? pillW - sidePad - iconBoxW * 0.5
+              : sidePad + iconBoxW * 0.5
+
+          const targetX = Math.max(
+            8,
+            Math.min(
+              mon.width - pillW - 8,
+              Math.round(layout.morePill.x - mon.x - iconCenterOffsetX),
+            ),
+          )
+          const targetY = Math.max(
+            8,
+            Math.min(
+              mon.height - pillH - 8,
+              Math.round(layout.morePill.y - mon.y - pillH * 0.5),
+            ),
+          )
+
+          moreBtn._targetX = targetX
+          moreBtn._targetY = targetY
+          moreBtn._targetH = pillH
+          moreBtn._iconCenterOffsetX = iconCenterOffsetX
+
+          moreBtn.set_pivot_point(iconCenterOffsetX / Math.max(1, pillW), 0.5)
+          moreBtn.set_position(targetX, targetY)
+
+          if (animateOpen) {
+            const startX = Math.round(localAnchorX - iconCenterOffsetX)
+            const startY = Math.round(localAnchorY - pillH * 0.5)
+            moreBtn.translation_x = startX - targetX
+            moreBtn.translation_y = startY - targetY
+            moreBtn.opacity = 0
+            moreBtn.set_scale(0.5, 0.5)
+            moreBtn.rotation_angle_z = 0
+
+            moreBtn.ease({
+              translation_x: 0,
+              translation_y: 0,
+              scale_x: 1,
+              scale_y: 1,
+              rotation_angle_z: layout.morePill.angleDeg,
+              duration: OPEN_ANIMATION_MS,
+              delay: layout.items.length * 22,
+              mode: Clutter.AnimationMode.EASE_OUT_BACK,
+            })
+            moreBtn.ease({
+              opacity: 255,
+              duration: 140,
+              delay: layout.items.length * 22,
+              mode: Clutter.AnimationMode.EASE_OUT_QUAD,
+            })
+          } else {
+            moreBtn.translation_x = 0
+            moreBtn.translation_y = 0
+            moreBtn.opacity = 255
+            moreBtn.set_scale(1, 1)
+            moreBtn.rotation_angle_z = layout.morePill.angleDeg
+          }
+        } catch (e) {
+          logError(e, 'DTP overflowFan:_renderLayout morePill')
+        }
       }
     }
 
@@ -750,6 +848,7 @@ export const OverflowFanOverlay = GObject.registerClass(
       }
 
       row.set_child(content)
+      row._content = content
       row._iconBox = iconBox
       row._item = item
 
@@ -799,44 +898,64 @@ export const OverflowFanOverlay = GObject.registerClass(
 
     _buildMorePill(layout) {
       const btn = new St.Button({
-        style_class: 'dtp-fan-more-pill',
+        style_class: 'dtp-fan-row dtp-fan-more-row',
         reactive: true,
         track_hover: true,
         can_focus: true,
       })
 
-      const box = new St.BoxLayout({
-        style_class: 'dtp-fan-more-box',
+      const content = new St.BoxLayout({
+        style_class: 'dtp-fan-row-box',
         y_align: Clutter.ActorAlign.CENTER,
       })
 
-      const icon = new St.Icon({
-        icon_name: layout.morePill.isWrap ? 'go-bottom-symbolic' : 'view-more-symbolic',
-        icon_size: 16,
-        y_align: Clutter.ActorAlign.CENTER,
-      })
       const label = new St.Label({
         text: layout.morePill.isWrap
           ? _('More… (Top)')
           : _('More (+%d)…').format(layout.morePill.remainingCount),
         y_align: Clutter.ActorAlign.CENTER,
       })
+      const labelPill = new St.Bin({
+        style_class: 'dtp-fan-label-pill dtp-fan-more-pill',
+        child: label,
+        y_align: Clutter.ActorAlign.CENTER,
+      })
+
+      const iconBox = new St.Widget({
+        style_class: 'dtp-fan-icon-box dtp-fan-more-icon-box',
+        layout_manager: new Clutter.BinLayout(),
+        width: DEFAULT_ICON_BOX_SIZE,
+        height: DEFAULT_ICON_BOX_SIZE,
+      })
+      const icon = new St.Icon({
+        icon_name: layout.morePill.isWrap ? 'go-bottom-symbolic' : 'view-more-symbolic',
+        icon_size: 20,
+        x_align: Clutter.ActorAlign.CENTER,
+        y_align: Clutter.ActorAlign.CENTER,
+      })
+      iconBox.add_child(icon)
 
       if (layout.labelSide === 'LEFT') {
-        box.add_child(label)
-        box.add_child(icon)
+        content.add_child(labelPill)
+        content.add_child(iconBox)
       } else {
-        box.add_child(icon)
-        box.add_child(label)
+        content.add_child(iconBox)
+        content.add_child(labelPill)
       }
 
-      btn.set_child(box)
+      btn.set_child(content)
+      btn._content = content
+      btn._iconBox = iconBox
 
       btn.connect('notify::hover', () => {
         if (btn.hover) {
           this.cancelClose()
-        } else if (this.opened && !this._activeMenu) {
-          this.scheduleClose(HOVER_BRIDGE_GRACE_MS)
+          btn.add_style_class_name('dtp-fan-row-hover')
+        } else {
+          btn.remove_style_class_name('dtp-fan-row-hover')
+          if (this.opened && !this._activeMenu) {
+            this.scheduleClose(HOVER_BRIDGE_GRACE_MS)
+          }
         }
       })
 
