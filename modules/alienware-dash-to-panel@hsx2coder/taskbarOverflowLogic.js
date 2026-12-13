@@ -153,10 +153,15 @@ export function computeElasticSqueeze({
     minPadding = 2,
     minMargin = 0,
     dividerSize = 0,
+    prevStage = 0,
+    prevMargin = null,
+    prevPadding = null,
     prevIconSize = null,
+    extraItemSize = 0,
     hysteresisPx = 4,
 }) {
-    const baseSlot = baseIconSize + 2 * basePadding + 2 * baseMargin;
+    const extra = Math.max(0, Number.isFinite(extraItemSize) ? extraItemSize : 0);
+    const baseSlot = baseIconSize + 2 * basePadding + 2 * baseMargin + extra;
     if (itemCount <= 0) {
         return {
             stage: 0,
@@ -171,8 +176,10 @@ export function computeElasticSqueeze({
     }
 
     const div = Math.max(0, Number.isFinite(dividerSize) ? dividerSize : 0);
+    const hy = Math.max(0, Number.isFinite(hysteresisPx) ? hysteresisPx : 0);
+    const pStage = Number.isFinite(prevStage) ? prevStage : 0;
     const baseTotal = itemCount * baseSlot + div;
-    if (baseTotal <= availableSize) {
+    if ((pStage >= 1 ? baseTotal + hy : baseTotal) <= availableSize) {
         return {
             stage: 0,
             isSqueezed: false,
@@ -188,32 +195,115 @@ export function computeElasticSqueeze({
     const effMinMargin = Math.min(baseMargin, Math.max(0, minMargin));
     const effMinPadding = Math.min(basePadding, Math.max(0, minPadding));
     const effMinIcon = Math.min(baseIconSize, Math.max(1, minIconSize));
-    const budgetPerItem = (availableSize - div) / itemCount;
+    const overhead = 2 * effMinPadding + 2 * effMinMargin + extra;
+    const minSlot = effMinIcon + overhead;
+    const minTotal = itemCount * minSlot + div;
 
-    // Stage 1a: Compress margin first
-    const slotAtMinMargin = baseIconSize + 2 * basePadding + 2 * effMinMargin;
-    if (itemCount * slotAtMinMargin + div <= availableSize) {
-        const maxMargin = Math.floor((budgetPerItem - baseIconSize - 2 * basePadding) / 2);
-        const margin = Math.max(effMinMargin, Math.min(baseMargin, maxMargin));
-        const slotSize = baseIconSize + 2 * basePadding + 2 * margin;
+    // Stage 3 exit gate: require hysteresisPx slack to relax back to Stage 2
+    if (minTotal > availableSize || (pStage >= 3 && minTotal + hy > availableSize)) {
         return {
-            stage: 1,
+            stage: 3,
             isSqueezed: true,
-            needsFallback: false,
-            iconSize: baseIconSize,
-            padding: basePadding,
-            margin,
-            slotSize,
-            totalNeeded: itemCount * slotSize + div,
+            needsFallback: true,
+            iconSize: effMinIcon,
+            padding: effMinPadding,
+            margin: effMinMargin,
+            slotSize: minSlot,
+            totalNeeded: minTotal,
         };
     }
 
-    // Stage 1b: Compress padding next, keeping margin at effMinMargin
-    const slotAtMinPad = baseIconSize + 2 * effMinPadding + 2 * effMinMargin;
-    if (itemCount * slotAtMinPad + div <= availableSize) {
-        const maxPad = Math.floor((budgetPerItem - baseIconSize - 2 * effMinMargin) / 2);
-        const padding = Math.max(effMinPadding, Math.min(basePadding, maxPad));
-        const slotSize = baseIconSize + 2 * padding + 2 * effMinMargin;
+    const budgetPerItem = (availableSize - div) / itemCount;
+    const slotAtMinMargin = baseIconSize + 2 * basePadding + 2 * effMinMargin + extra;
+    const slotAtMinPad = baseIconSize + 2 * effMinPadding + 2 * effMinMargin + extra;
+    const minPadTotal = itemCount * slotAtMinPad + div;
+
+    const canStage1 =
+        (effMinPadding < basePadding || effMinMargin < baseMargin) &&
+        (pStage >= 2 ? minPadTotal + hy <= availableSize : minPadTotal <= availableSize);
+
+    if (canStage1) {
+        // Hysteresis hold band just inside baseTotal when expanding from Stage >= 1
+        if (baseTotal <= availableSize) {
+            let holdPad =
+                prevPadding !== null && prevPadding !== undefined && Number.isFinite(prevPadding)
+                    ? Math.min(basePadding, Math.max(effMinPadding, prevPadding))
+                    : basePadding;
+            let holdMargin =
+                prevMargin !== null && prevMargin !== undefined && Number.isFinite(prevMargin)
+                    ? Math.min(baseMargin, Math.max(effMinMargin, prevMargin))
+                    : baseMargin;
+            if (holdPad === basePadding && holdMargin === baseMargin) {
+                if (holdMargin > effMinMargin) holdMargin -= 1;
+                else if (holdPad > effMinPadding) holdPad -= 1;
+            }
+            const holdSlot = baseIconSize + 2 * holdPad + 2 * holdMargin + extra;
+            return {
+                stage: 1,
+                isSqueezed: true,
+                needsFallback: false,
+                iconSize: baseIconSize,
+                padding: holdPad,
+                margin: holdMargin,
+                slotSize: holdSlot,
+                totalNeeded: itemCount * holdSlot + div,
+            };
+        }
+
+        // Stage 1a: Compress margin first
+        if (itemCount * slotAtMinMargin + div <= availableSize) {
+            const maxMargin = Math.floor(
+                (budgetPerItem - baseIconSize - 2 * basePadding - extra) / 2,
+            );
+            let margin = Math.max(effMinMargin, Math.min(baseMargin, maxMargin));
+            if (
+                pStage === 1 &&
+                prevMargin !== null &&
+                prevMargin !== undefined &&
+                Number.isFinite(prevMargin) &&
+                prevMargin >= effMinMargin &&
+                prevMargin < baseMargin
+            ) {
+                const prevTotal =
+                    itemCount * (baseIconSize + 2 * basePadding + 2 * prevMargin + extra) + div;
+                if (prevTotal <= availableSize && margin > prevMargin && (availableSize - prevTotal) < hy) {
+                    margin = prevMargin;
+                }
+            }
+            const slotSize = baseIconSize + 2 * basePadding + 2 * margin + extra;
+            return {
+                stage: 1,
+                isSqueezed: true,
+                needsFallback: false,
+                iconSize: baseIconSize,
+                padding: basePadding,
+                margin,
+                slotSize,
+                totalNeeded: itemCount * slotSize + div,
+            };
+        }
+
+        // Stage 1b: Compress padding next, keeping margin at effMinMargin
+        const maxPad = Math.floor(
+            (budgetPerItem - baseIconSize - 2 * effMinMargin - extra) / 2,
+        );
+        let padding = Math.max(effMinPadding, Math.min(basePadding, maxPad));
+        if (
+            pStage === 1 &&
+            (prevMargin === null || prevMargin === undefined || prevMargin <= effMinMargin) &&
+            prevPadding !== null &&
+            prevPadding !== undefined &&
+            Number.isFinite(prevPadding) &&
+            prevPadding >= effMinPadding &&
+            prevPadding < basePadding
+        ) {
+            const prevTotal =
+                itemCount * (baseIconSize + 2 * prevPadding + 2 * effMinMargin + extra) + div;
+            if (prevTotal <= availableSize && padding > prevPadding && (availableSize - prevTotal) < hy) {
+                padding = prevPadding;
+            }
+        }
+        const slotSize = baseIconSize + 2 * padding + 2 * effMinMargin + extra;
         return {
             stage: 1,
             isSqueezed: true,
@@ -227,10 +317,7 @@ export function computeElasticSqueeze({
     }
 
     // Stage 2: Shrink iconSize down to effMinIcon
-    const overhead = 2 * effMinPadding + 2 * effMinMargin;
-    const minSlot = effMinIcon + overhead;
-    const minTotal = itemCount * minSlot + div;
-    if (minTotal <= availableSize) {
+    if (effMinIcon < baseIconSize) {
         let iconSize = Math.max(
             effMinIcon,
             Math.min(baseIconSize - 1, Math.floor(budgetPerItem - overhead)),
@@ -247,7 +334,7 @@ export function computeElasticSqueeze({
             if (
                 prevTotal <= availableSize &&
                 iconSize > prevIconSize &&
-                (iconSize - prevIconSize) < hysteresisPx
+                ((iconSize - prevIconSize) < hy || (availableSize - prevTotal) < hy)
             ) {
                 iconSize = prevIconSize;
             }
@@ -263,6 +350,19 @@ export function computeElasticSqueeze({
             margin: effMinMargin,
             slotSize,
             totalNeeded: itemCount * slotSize + div,
+        };
+    }
+
+    if (baseTotal <= availableSize) {
+        return {
+            stage: 0,
+            isSqueezed: false,
+            needsFallback: false,
+            iconSize: baseIconSize,
+            padding: basePadding,
+            margin: baseMargin,
+            slotSize: baseSlot,
+            totalNeeded: baseTotal,
         };
     }
 
@@ -448,20 +548,25 @@ export function computePageSnapState({
     itemOffsets = [],
     itemSizes = [],
     epsilon = 1,
+    isRtl = false,
 }) {
     const safeUpper = Math.max(0, Number.isFinite(upper) ? upper : 0);
     const safePageSize = Math.max(0, Number.isFinite(pageSize) ? pageSize : 0);
     const maxScroll = Math.max(0, safeUpper - safePageSize);
-    const clampedScroll = Math.max(0, Math.min(maxScroll, Number.isFinite(scrollValue) ? scrollValue : 0));
+    const rawScroll = Math.max(0, Math.min(maxScroll, Number.isFinite(scrollValue) ? scrollValue : 0));
     const isOverflowing = safePageSize > 0 && safeUpper > safePageSize + epsilon;
+    const clampedScroll = isRtl
+        ? Math.max(0, Math.min(maxScroll, safeUpper - (rawScroll + safePageSize)))
+        : rawScroll;
 
     const hiddenPrevIndices = [];
     const hiddenNextIndices = [];
 
     if (isOverflowing && Array.isArray(itemOffsets)) {
         for (let i = 0; i < itemOffsets.length; i++) {
-            const start = itemOffsets[i];
+            const rawStart = itemOffsets[i];
             const size = (Array.isArray(itemSizes) ? itemSizes[i] : 0) ?? 0;
+            const start = isRtl ? safeUpper - (rawStart + size) : rawStart;
             const end = start + size;
             if (start < clampedScroll - epsilon) {
                 hiddenPrevIndices.push(i);
@@ -516,6 +621,7 @@ export function computePageSnapTarget({
     itemSizes = [],
     direction = 1,
     epsilon = 1,
+    isRtl = false,
 }) {
     const safeUpper = Math.max(0, Number.isFinite(upper) ? upper : 0);
     const safePageSize = Math.max(0, Number.isFinite(pageSize) ? pageSize : 0);
@@ -524,55 +630,66 @@ export function computePageSnapTarget({
         return 0;
     }
 
-    const current = Math.max(0, Math.min(maxScroll, Number.isFinite(scrollValue) ? scrollValue : 0));
+    const rawScroll = Math.max(0, Math.min(maxScroll, Number.isFinite(scrollValue) ? scrollValue : 0));
+    const current = isRtl
+        ? Math.max(0, Math.min(maxScroll, safeUpper - (rawScroll + safePageSize)))
+        : rawScroll;
+    const normOffsets = isRtl
+        ? itemOffsets.map((off, i) => safeUpper - (off + ((Array.isArray(itemSizes) ? itemSizes[i] : 0) ?? 0)))
+        : itemOffsets;
 
+    let visualTarget;
     if (direction >= 0) {
-        if (current >= maxScroll - epsilon) return maxScroll;
+        if (current >= maxScroll - epsilon) {
+            visualTarget = maxScroll;
+        } else {
+            const viewEnd = current + safePageSize;
+            let target = null;
 
-        const viewEnd = current + safePageSize;
+            for (let i = 0; i < normOffsets.length; i++) {
+                const start = normOffsets[i];
+                const size = (Array.isArray(itemSizes) ? itemSizes[i] : 0) ?? 0;
+                if (start + size > viewEnd + epsilon) {
+                    target = start;
+                    break;
+                }
+            }
+
+            if (target === null || target <= current + epsilon) {
+                const nextStart = normOffsets.find((off) => off > current + epsilon);
+                target = nextStart !== undefined ? nextStart : maxScroll;
+            }
+
+            visualTarget = Math.min(maxScroll, Math.max(0, target));
+        }
+    } else if (current <= epsilon) {
+        visualTarget = 0;
+    } else {
+        const ideal = Math.max(0, current - safePageSize);
         let target = null;
 
-        for (let i = 0; i < itemOffsets.length; i++) {
-            const start = itemOffsets[i];
-            const size = (Array.isArray(itemSizes) ? itemSizes[i] : 0) ?? 0;
-            if (start + size > viewEnd + epsilon) {
+        for (let i = 0; i < normOffsets.length; i++) {
+            const start = normOffsets[i];
+            if (start >= ideal - epsilon && start < current - epsilon) {
                 target = start;
                 break;
             }
         }
 
-        if (target === null || target <= current + epsilon) {
-            const nextStart = itemOffsets.find((off) => off > current + epsilon);
-            target = nextStart !== undefined ? nextStart : maxScroll;
-        }
-
-        return Math.min(maxScroll, Math.max(0, target));
-    }
-
-    if (current <= epsilon) return 0;
-
-    const ideal = Math.max(0, current - safePageSize);
-    let target = null;
-
-    for (let i = 0; i < itemOffsets.length; i++) {
-        const start = itemOffsets[i];
-        if (start >= ideal - epsilon && start < current - epsilon) {
-            target = start;
-            break;
-        }
-    }
-
-    if (target === null) {
-        for (let i = itemOffsets.length - 1; i >= 0; i--) {
-            if (itemOffsets[i] < current - epsilon) {
-                target = itemOffsets[i];
-                break;
+        if (target === null) {
+            for (let i = normOffsets.length - 1; i >= 0; i--) {
+                if (normOffsets[i] < current - epsilon) {
+                    target = normOffsets[i];
+                    break;
+                }
             }
         }
+
+        if (target === null) target = 0;
+        visualTarget = Math.max(0, Math.min(maxScroll, target));
     }
 
-    if (target === null) target = 0;
-    return Math.max(0, Math.min(maxScroll, target));
+    return isRtl ? Math.max(0, Math.min(maxScroll, maxScroll - visualTarget)) : visualTarget;
 }
 
 /**
@@ -629,6 +746,7 @@ export function computeCurvedFanLayout({
             canScrollDown: false,
             labelSide,
             curveSign,
+            dirY: pos === 'TOP' ? 1 : -1,
         };
     }
 
@@ -715,13 +833,22 @@ export function computeCurvedFanLayout({
         const tApex = 1.12;
         const apexOffset = curveSign * Math.pow(tApex, 1.55) * maxCurvePx;
         const isWrap = remainingAfter === 0;
+        let moreY = clampY(anchorY + dirY * (windowSize + 1.1) * stepH);
+        const lastItemY = items[items.length - 1]?.y;
+        if (lastItemY !== undefined && Math.abs(moreY - lastItemY) < stepH * 0.85) {
+            const nudgedY = clampY(lastItemY + dirY * stepH);
+            moreY = Math.abs(nudgedY - lastItemY) >= stepH * 0.5
+                ? nudgedY
+                : lastItemY + dirY * Math.round(stepH * 0.9);
+        }
+        const wrapLabel = dirY > 0 ? 'More… (Start)' : 'More... (Top)';
         morePill = {
             x: clampX(anchorX + apexOffset),
-            y: clampY(anchorY + dirY * (windowSize + 1.1) * stepH),
+            y: moreY,
             angleDeg: curveSign * dirY * -1 * Math.min(27, maxAngleDeg * 1.08),
             remainingCount: remainingAfter,
             isWrap,
-            label: isWrap ? 'More... (Top)' : `More (+${remainingAfter})...`,
+            label: isWrap ? wrapLabel : `More (+${remainingAfter})...`,
         };
     }
 
@@ -736,6 +863,7 @@ export function computeCurvedFanLayout({
         canScrollDown: clampedOffset > 0,
         labelSide,
         curveSign,
+        dirY,
     };
 }
 

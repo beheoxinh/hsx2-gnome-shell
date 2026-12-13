@@ -293,6 +293,9 @@ export const Panel = GObject.registerClass(
         })
       }
 
+      this._elasticCenteringEnabled = SETTINGS.get_boolean(
+        'taskbar-overflow-elastic-centering',
+      )
       this.geom = this.getGeometry()
 
       // Create a wrapper around the real showAppsIcon in order to add a popupMenu. Most of
@@ -865,7 +868,12 @@ export const Panel = GObject.registerClass(
         [
           SETTINGS,
           'changed::taskbar-overflow-elastic-centering',
-          () => this.queue_relayout(),
+          () => {
+            this._elasticCenteringEnabled = SETTINGS.get_boolean(
+              'taskbar-overflow-elastic-centering',
+            )
+            this.queue_relayout()
+          },
         ],
         [
           SETTINGS,
@@ -965,6 +973,9 @@ export const Panel = GObject.registerClass(
 
     _resetGeometry(forceIconReset = true) {
       this._setPanelBoxStyle()
+      this._elasticCenteringEnabled = SETTINGS.get_boolean(
+        'taskbar-overflow-elastic-centering',
+      )
       this.geom = this.getGeometry()
       const nextSig = this._computeGeomSignature(this.geom)
       const iconsNeedReset = forceIconReset || this._lastResetGeomSig !== nextSig
@@ -1186,6 +1197,7 @@ export const Panel = GObject.registerClass(
           group.tlOffset = Math.max(group.tlOffset - group.brOffset, 0)
         }
       }
+      const fullMonitorSpan = box[this.varCoord.c2] - box[this.varCoord.c1]
       let allocateGroup = (group, tlLimit, brLimit) => {
         let startPosition = tlLimit
         let currentPosition = 0
@@ -1218,20 +1230,18 @@ export const Panel = GObject.registerClass(
 
             if (
               i < group.index &&
-              (!refGroup.fixed || refGroup[this.varCoord.c2] > tlLimit)
+              (!refGroup.fixed || refGroup[this.varCoord.c2] > tlLimit + 0.5)
             ) {
               tlSize += refGroup.size
             } else if (
               i > group.index &&
-              (!refGroup.fixed || refGroup[this.varCoord.c1] < brLimit)
+              (!refGroup.fixed || refGroup[this.varCoord.c1] < brLimit - 0.5)
             ) {
               brSize += refGroup.size
             }
           }
 
-          const elasticEnabled = SETTINGS.get_boolean(
-            'taskbar-overflow-elastic-centering',
-          )
+          const elasticEnabled = Boolean(this._elasticCenteringEnabled)
           const initialGroupSize = group.size
           const initialNatSize = expandable.natSize
           const layout = computeElasticCenterLayout({
@@ -1256,10 +1266,7 @@ export const Panel = GObject.registerClass(
             if (layout.adjustedExpandableNatSize < initialNatSize) {
               maxAvail = layout.adjustedExpandableNatSize
             } else if (this.geom.dynamic && this._elementGroups.length == 1) {
-              const fullSpan =
-                box[this.varCoord.c2] -
-                box[this.varCoord.c1] -
-                this.geom.varPadding * 2
+              const fullSpan = fullMonitorSpan - this.geom.varPadding * 2
               maxAvail = fullSpan - nonExpandableInGroup
             } else if (group.isCentered && !elasticEnabled) {
               maxAvail =

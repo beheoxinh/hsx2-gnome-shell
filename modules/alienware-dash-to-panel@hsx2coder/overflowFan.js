@@ -87,6 +87,7 @@ export const OverflowFanOverlay = GObject.registerClass(
       this._destroyed = false
       this._closing = false
       this._items = []
+      this._pendingItems = null
       this._itemsFingerprint = ''
       this._rows = []
       this._moreButton = null
@@ -96,8 +97,12 @@ export const OverflowFanOverlay = GObject.registerClass(
       this._triggerActor = null
       this._triggerSide = 'END'
       this._maxVisible = 10
+      this._openedByHover = false
       this._openTimerId = 0
       this._closeGraceId = 0
+      this._fanScrollAcc = 0
+      this._fanScrollLastMs = 0
+      this._fanScrollLastStepMs = 0
       this._stageCaptureId = 0
       this._activeMenu = null
       this._activeMenuOpenId = 0
@@ -213,9 +218,16 @@ export const OverflowFanOverlay = GObject.registerClass(
       }
       this._openTimerId = GLib.timeout_add(GLib.PRIORITY_DEFAULT, delayMs, () => {
         this._openTimerId = 0
-        if (!this._destroyed) this.open(params)
+        if (!this._destroyed) {
+          this.open({ openedByHover: true, ...params })
+        }
         return GLib.SOURCE_REMOVE
       })
+    }
+
+    promoteFromHover() {
+      this._openedByHover = false
+      this.cancelClose()
     }
 
     scheduleClose(delayMs = HOVER_BRIDGE_GRACE_MS) {
@@ -256,6 +268,32 @@ export const OverflowFanOverlay = GObject.registerClass(
         if (checkActor(this._triggerActor)) return true
         if (this._rows.some((r) => checkActor(r))) return true
         if (checkActor(this._moreButton)) return true
+
+        // Hover-bridge corridor between trigger actor and Row 0 so slow pointer
+        // transit from the taskbar pill to the first fan row never drops the fan.
+        const firstRow = this._rows[0]
+        if (
+          _isSafeActor(this._triggerActor) &&
+          this._triggerActor.visible &&
+          _isSafeActor(firstRow) &&
+          firstRow.visible
+        ) {
+          const [tx, ty] = this._triggerActor.get_transformed_position()
+          const [tw, th] = this._triggerActor.get_transformed_size()
+          const targetBox =
+            firstRow._iconBox && _isSafeActor(firstRow._iconBox)
+              ? firstRow._iconBox
+              : firstRow
+          const [ix, iy] = targetBox.get_transformed_position()
+          const [iw, ih] = targetBox.get_transformed_size()
+          const panelPos = _sideToPosition(this._panel.geom.position)
+          const isVert = panelPos === 'LEFT' || panelPos === 'RIGHT'
+          const bx1 = isVert ? Math.min(tx, ix) : Math.min(tx, ix) - 10
+          const bx2 = isVert ? Math.max(tx + tw, ix + iw) : Math.max(tx + tw, ix + iw) + 10
+          const by1 = isVert ? Math.min(ty, iy) - 10 : Math.min(ty, iy)
+          const by2 = isVert ? Math.max(ty + th, iy + ih) + 10 : Math.max(ty + th, iy + ih)
+          if (px >= bx1 && px <= bx2 && py >= by1 && py <= by2) return true
+        }
       } catch (_) {}
 
       return false
@@ -286,10 +324,12 @@ export const OverflowFanOverlay = GObject.registerClass(
         if (event.get_key_symbol() === Clutter.KEY_Escape) {
           if (this._activeMenu) {
             this._closeActiveMenu(false)
-          } else {
-            this.close(false)
+            return Clutter.EVENT_STOP
           }
-          return Clutter.EVENT_STOP
+          const shouldStop =
+            !this._openedByHover || this._isPointerInsideFanOrTrigger()
+          this.close(false)
+          return shouldStop ? Clutter.EVENT_STOP : Clutter.EVENT_PROPAGATE
         }
         return Clutter.EVENT_PROPAGATE
       }
@@ -328,6 +368,7 @@ export const OverflowFanOverlay = GObject.registerClass(
       anchorY = null,
       triggerSide = 'END',
       maxVisible = null,
+      openedByHover = false,
     } = {}) {
       if (this._destroyed || !items || items.length === 0) return
       if (!anchorActor || !anchorActor.visible || !_isSafeActor(anchorActor)) {
@@ -343,9 +384,14 @@ export const OverflowFanOverlay = GObject.registerClass(
       }
 
       this._items = items
+      this._pendingItems = null
       this._triggerActor = anchorActor
       this._triggerSide = triggerSide || 'END'
+      this._openedByHover = Boolean(openedByHover)
       this._scrollOffset = 0
+      this._fanScrollAcc = 0
+      this._fanScrollLastMs = 0
+      this._fanScrollLastStepMs = 0
       this._maxVisible =
         maxVisible ?? SETTINGS.get_int('taskbar-overflow-fan-max-items')
 
@@ -423,9 +469,36 @@ export const OverflowFanOverlay = GObject.registerClass(
         this.close(false)
         return
       }
+      if (this._activeMenu) {
+        this._pendingItems = items
+        return
+      }
+
+      let anchorMoved = false
+      if (
+        this._triggerActor &&
+        _isSafeActor(this._triggerActor) &&
+        this._triggerActor.visible
+      ) {
+        try {
+          const [ax, ay] = this._triggerActor.get_transformed_position()
+          const [aw, ah] = this._triggerActor.get_transformed_size()
+          const nextX = ax + aw * 0.5
+          const nextY = ay + ah * 0.5
+          if (
+            Math.abs(nextX - this._anchorX) > 1 ||
+            Math.abs(nextY - this._anchorY) > 1
+          ) {
+            this._anchorX = nextX
+            this._anchorY = nextY
+            anchorMoved = true
+          }
+        } catch (_) {}
+      }
+
       const nextMaxVisible = SETTINGS.get_int('taskbar-overflow-fan-max-items')
       const nextFp = this._computeItemsFingerprint(items, nextMaxVisible)
-      if (nextFp === this._itemsFingerprint) return
+      if (nextFp === this._itemsFingerprint && !anchorMoved) return
       this._maxVisible = nextMaxVisible
       this._itemsFingerprint = nextFp
       this._items = items
@@ -436,23 +509,34 @@ export const OverflowFanOverlay = GObject.registerClass(
       this.cancelOpen()
       this.cancelClose()
       this._disconnectStageCapture()
+      this._pendingItems = null
       this._closeActiveMenu(false)
       this._itemsFingerprint = ''
+      this._openedByHover = false
+      this._fanScrollAcc = 0
+      this._fanScrollLastMs = 0
+      this._fanScrollLastStepMs = 0
 
       if (!this.opened && !this._closing) {
+        this._triggerActor = null
+        this._items = []
         this._clearRows()
         this.hide()
         return
       }
 
       const wasOpened = this.opened
+      const wasClosing = this._closing
       this.opened = false
       if (wasOpened) this.emit('open-state-changed')
 
       if (immediate || this._destroyed || this._rows.length === 0) {
         this._closing = false
+        this._triggerActor = null
+        this._items = []
         this._clearRows()
         this.hide()
+        if (wasClosing && !wasOpened) this.emit('open-state-changed')
         return
       }
 
@@ -485,8 +569,11 @@ export const OverflowFanOverlay = GObject.registerClass(
           onComplete: () => {
             if (isLast && this._closing) {
               this._closing = false
+              this._triggerActor = null
+              this._items = []
               this._clearRows()
               this.hide()
+              this.emit('open-state-changed')
             }
           },
         })
@@ -496,12 +583,6 @@ export const OverflowFanOverlay = GObject.registerClass(
     _clearRows() {
       for (const row of this._rows) {
         try {
-          if (row._isChromeTracked) {
-            row._isChromeTracked = false
-            try {
-              Main.layoutManager.untrackChrome(row)
-            } catch (_) {}
-          }
           if (_isSafeActor(row)) {
             Utils.stopAnimations(row)
             row._iconBox?._signalsHandler?.destroy()
@@ -513,12 +594,6 @@ export const OverflowFanOverlay = GObject.registerClass(
 
       if (this._moreButton) {
         try {
-          if (this._moreButton._isChromeTracked) {
-            this._moreButton._isChromeTracked = false
-            try {
-              Main.layoutManager.untrackChrome(this._moreButton)
-            } catch (_) {}
-          }
           if (_isSafeActor(this._moreButton)) {
             Utils.stopAnimations(this._moreButton)
             this._moreButton.destroy()
@@ -530,12 +605,6 @@ export const OverflowFanOverlay = GObject.registerClass(
       // Sweep any orphan child left on _itemsLayer so nothing can stay stuck at (0, 0)
       try {
         for (const child of this._itemsLayer.get_children()) {
-          if (child?._isChromeTracked) {
-            child._isChromeTracked = false
-            try {
-              Main.layoutManager.untrackChrome(child)
-            } catch (_) {}
-          }
           if (_isSafeActor(child)) {
             Utils.stopAnimations(child)
             child._iconBox?._signalsHandler?.destroy()
@@ -584,8 +653,6 @@ export const OverflowFanOverlay = GObject.registerClass(
         const row = this._buildFanRow(item, layout.labelSide)
         _watchDestroy(row)
         this._itemsLayer.add_child(row)
-        Utils.trackChrome(row, { affectsInputRegion: true })
-        row._isChromeTracked = true
         this._rows.push(row)
 
         try {
@@ -680,8 +747,6 @@ export const OverflowFanOverlay = GObject.registerClass(
         const moreBtn = this._buildMorePill(layout)
         _watchDestroy(moreBtn)
         this._itemsLayer.add_child(moreBtn)
-        Utils.trackChrome(moreBtn, { affectsInputRegion: true })
-        moreBtn._isChromeTracked = true
         this._moreButton = moreBtn
 
         try {
@@ -770,6 +835,7 @@ export const OverflowFanOverlay = GObject.registerClass(
       const content = new St.BoxLayout({
         style_class: 'dtp-fan-row-box',
         y_align: Clutter.ActorAlign.CENTER,
+        text_direction: Clutter.TextDirection.LTR,
       })
 
       const labelText =
@@ -907,11 +973,14 @@ export const OverflowFanOverlay = GObject.registerClass(
       const content = new St.BoxLayout({
         style_class: 'dtp-fan-row-box',
         y_align: Clutter.ActorAlign.CENTER,
+        text_direction: Clutter.TextDirection.LTR,
       })
 
+      const wrapText =
+        layout.dirY > 0 ? _('More… (Start)') : _('More… (Top)')
       const label = new St.Label({
         text: layout.morePill.isWrap
-          ? _('More… (Top)')
+          ? wrapText
           : _('More (+%d)…').format(layout.morePill.remainingCount),
         y_align: Clutter.ActorAlign.CENTER,
       })
@@ -927,8 +996,10 @@ export const OverflowFanOverlay = GObject.registerClass(
         width: DEFAULT_ICON_BOX_SIZE,
         height: DEFAULT_ICON_BOX_SIZE,
       })
+      const wrapIconName =
+        layout.dirY > 0 ? 'go-top-symbolic' : 'go-bottom-symbolic'
       const icon = new St.Icon({
-        icon_name: layout.morePill.isWrap ? 'go-bottom-symbolic' : 'view-more-symbolic',
+        icon_name: layout.morePill.isWrap ? wrapIconName : 'view-more-symbolic',
         icon_size: 20,
         x_align: Clutter.ActorAlign.CENTER,
         y_align: Clutter.ActorAlign.CENTER,
@@ -951,8 +1022,20 @@ export const OverflowFanOverlay = GObject.registerClass(
         if (btn.hover) {
           this.cancelClose()
           btn.add_style_class_name('dtp-fan-row-hover')
+          btn.ease({
+            scale_x: 1.05,
+            scale_y: 1.05,
+            duration: 110,
+            mode: Clutter.AnimationMode.EASE_OUT_QUAD,
+          })
         } else {
           btn.remove_style_class_name('dtp-fan-row-hover')
+          btn.ease({
+            scale_x: 1,
+            scale_y: 1,
+            duration: 110,
+            mode: Clutter.AnimationMode.EASE_OUT_QUAD,
+          })
           if (this.opened && !this._activeMenu) {
             this.scheduleClose(HOVER_BRIDGE_GRACE_MS)
           }
@@ -1005,6 +1088,10 @@ export const OverflowFanOverlay = GObject.registerClass(
       const source = row._iconBox
       if (!source || !_isSafeActor(source) || !item?.app) return
       _watchDestroy(source)
+      source._confirmDialogOwner = this
+      if (!source._signalsHandler) {
+        source._signalsHandler = new Utils.GlobalSignalsHandler()
+      }
 
       const menu = new AppIcons.TaskbarSecondaryMenu(
         source,
@@ -1020,6 +1107,7 @@ export const OverflowFanOverlay = GObject.registerClass(
       this._activeMenuSourceDestroyId = source.connect('destroy', () => {
         this._activeMenuSourceDestroyId = 0
         this._activeMenuSource = null
+        this._pendingItems = null
         this._closeActiveMenu(true)
         if (!this._destroyed && (this.opened || this._closing)) {
           this.close(true)
@@ -1061,10 +1149,11 @@ export const OverflowFanOverlay = GObject.registerClass(
         this._activeMenuOpenId = 0
       }
 
-      if (this._activeMenuSource && this._activeMenuSourceDestroyId) {
+      const source = this._activeMenuSource
+      if (source && this._activeMenuSourceDestroyId) {
         try {
-          if (_isSafeActor(this._activeMenuSource)) {
-            this._activeMenuSource.disconnect(this._activeMenuSourceDestroyId)
+          if (_isSafeActor(source)) {
+            source.disconnect(this._activeMenuSourceDestroyId)
           }
         } catch (_) {}
       }
@@ -1072,12 +1161,19 @@ export const OverflowFanOverlay = GObject.registerClass(
       this._activeMenuSource = null
 
       try {
-        this._menuManager.removeMenu(menu)
+        menu.close(BoxPointer.PopupAnimation.NONE)
       } catch (_) {}
 
       try {
-        menu.close(BoxPointer.PopupAnimation.NONE)
+        this._menuManager.removeMenu(menu)
       } catch (_) {}
+
+      if (source && _isSafeActor(source) && source._signalsHandler) {
+        try {
+          source._signalsHandler.destroy()
+          source._signalsHandler = new Utils.GlobalSignalsHandler()
+        } catch (_) {}
+      }
 
       if (deferred && !this._destroyed) {
         const idleId = GLib.idle_add(GLib.PRIORITY_DEFAULT_IDLE, () => {
@@ -1093,6 +1189,17 @@ export const OverflowFanOverlay = GObject.registerClass(
           menu.destroy()
         } catch (_) {}
       }
+
+      if (
+        this._pendingItems &&
+        this.opened &&
+        !this._destroyed &&
+        !this._closing
+      ) {
+        const pending = this._pendingItems
+        this._pendingItems = null
+        this.updateItems(pending)
+      }
     }
 
     _onScrollEvent(event) {
@@ -1100,6 +1207,7 @@ export const OverflowFanOverlay = GObject.registerClass(
         return Clutter.EVENT_PROPAGATE
       }
 
+      const nowMs = GLib.get_monotonic_time() / 1000
       let step = 0
       switch (event.get_scroll_direction()) {
         case Clutter.ScrollDirection.UP:
@@ -1111,8 +1219,32 @@ export const OverflowFanOverlay = GObject.registerClass(
           step = -1
           break
         case Clutter.ScrollDirection.SMOOTH: {
-          const [, dy] = event.get_scroll_delta()
-          if (Math.abs(dy) >= 0.25) step = dy < 0 ? 1 : -1
+          const [dx, dy] = event.get_scroll_delta()
+          if (dx === 0 && dy === 0) {
+            this._fanScrollAcc = 0
+            this._fanScrollLastMs = 0
+            return Clutter.EVENT_STOP
+          }
+          if (nowMs - this._fanScrollLastMs > 350) {
+            this._fanScrollAcc = 0
+          }
+          const delta = Math.abs(dy) >= Math.abs(dx) ? dy : dx
+          if (
+            this._fanScrollAcc !== 0 &&
+            Math.sign(delta) !== Math.sign(this._fanScrollAcc)
+          ) {
+            this._fanScrollAcc = 0
+          }
+          this._fanScrollAcc += delta
+          this._fanScrollLastMs = nowMs
+          if (
+            Math.abs(this._fanScrollAcc) >= 0.45 &&
+            nowMs - this._fanScrollLastStepMs >= 120
+          ) {
+            step = this._fanScrollAcc < 0 ? 1 : -1
+            this._fanScrollAcc = 0
+            this._fanScrollLastStepMs = nowMs
+          }
           break
         }
       }

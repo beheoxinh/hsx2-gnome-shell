@@ -2194,7 +2194,7 @@ export class TaskbarSecondaryMenu extends AppMenu.AppMenu {
         'Its icon will no longer be shown on the panel. You can show it again in Panel Settings › Hidden Applications.',
       ),
       confirmLabel: _('Hide'),
-      owner: this,
+      owner: this.sourceActor?._confirmDialogOwner ?? this,
       onConfirm: () => this._hideApp(app),
     })
   }
@@ -2207,7 +2207,14 @@ export class TaskbarSecondaryMenu extends AppMenu.AppMenu {
     if (!hiddenApps.includes(appId)) {
       hiddenApps.push(appId);
       settings.set_strv('hidden-apps', hiddenApps);
-      this.sourceActor.destroy();
+      if (
+        this.sourceActor &&
+        !this.sourceActor._confirmDialogOwner &&
+        !this.sourceActor._isDestroyed &&
+        !this.sourceActor._destroyed
+      ) {
+        this.sourceActor.destroy();
+      }
     }
   }
 
@@ -2221,7 +2228,7 @@ export class TaskbarSecondaryMenu extends AppMenu.AppMenu {
         'All of its processes will be killed immediately. Any unsaved work in it will be lost.',
       ),
       confirmLabel: _('Force Quit'),
-      owner: this,
+      owner: this.sourceActor?._confirmDialogOwner ?? this,
       onConfirm: () => this._forceQuitFromTaskbar(app),
     })
   }
@@ -2525,9 +2532,7 @@ export const ShowAppsIconWrapper = class extends EventEmitter {
   }
 
   setShowAppsPadding() {
-    let padding =
-      this.realShowAppsIcon._dtpPanel.taskbar?.getEffectiveIconPadding?.() ??
-      getIconPadding(this.realShowAppsIcon._dtpPanel)
+    let padding = getIconPadding(this.realShowAppsIcon._dtpPanel)
     let sidePadding = SETTINGS.get_int('show-apps-icon-side-padding')
     let isVertical = this.realShowAppsIcon._dtpPanel.geom.vertical
 

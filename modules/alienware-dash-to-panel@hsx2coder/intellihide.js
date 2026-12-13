@@ -502,6 +502,7 @@ export const Intellihide = class {
       Main.overview.visibleTarget ||
       this._dtpPanel.taskbar.previewMenu.opened ||
       this._dtpPanel.taskbar.overflowFan?.opened ||
+      this._dtpPanel.taskbar.overflowFan?._closing ||
       this._dtpPanel.taskbar._dragMonitor ||
       this._hover ||
       (this._dtpPanel.geom.position == St.Side.TOP &&

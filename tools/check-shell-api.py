@@ -93,6 +93,73 @@ CALL = re.compile(r'\b(St|Clutter|Meta|Shell)\.([A-Z]\w*)\.(\w+)\s*\(')
 CLASS_USE = re.compile(r'\bnew\s+(St|Clutter|Meta|Shell)\.([A-Z]\w*)\b')
 STATIC_USE = re.compile(r'\b(St|Clutter|Meta|Shell)\.([A-Z]\w*)\.(?=[A-Z_])')
 
+# High-risk Clutter.Actor multi-argument setters where passing a single
+# Graphene.Point / single scalar compiles in JS but throws at runtime in GJS.
+ACTOR_SETTER_MIN_ARGS = {
+    'set_pivot_point': 2,
+    'set_position': 2,
+    'set_size': 2,
+    'set_scale': 2,
+    'set_translation': 3,
+}
+ACTOR_SETTER_CALL = re.compile(
+    r'\.(' + '|'.join(ACTOR_SETTER_MIN_ARGS) + r')\s*\('
+)
+
+
+def count_call_args(text, open_paren_idx):
+    """Count top-level arguments in a JS call starting at `(`. Returns None if spread/unbalanced."""
+    depth = 1
+    i = open_paren_idx + 1
+    n = len(text)
+    in_str = None
+    in_line_comment = False
+    in_block_comment = False
+    has_token = False
+    commas = 0
+    while i < n and depth > 0:
+        ch = text[i]
+        nxt = text[i + 1] if i + 1 < n else ''
+        if in_line_comment:
+            if ch == '\n':
+                in_line_comment = False
+        elif in_block_comment:
+            if ch == '*' and nxt == '/':
+                in_block_comment = False
+                i += 1
+        elif in_str:
+            if ch == '\\':
+                i += 1
+            elif ch == in_str:
+                in_str = None
+        else:
+            if ch == '/' and nxt == '/':
+                in_line_comment = True
+                i += 1
+            elif ch == '/' and nxt == '*':
+                in_block_comment = True
+                i += 1
+            elif ch in ('"', "'", '`'):
+                in_str = ch
+                has_token = True
+            elif ch in ('(', '[', '{'):
+                depth += 1
+                has_token = True
+            elif ch in (')', ']', '}'):
+                depth -= 1
+                if depth == 0:
+                    break
+            elif ch == ',' and depth == 1:
+                commas += 1
+            elif ch == '.' and text[i:i + 3] == '...' and depth == 1:
+                return None
+            elif not ch.isspace():
+                has_token = True
+        i += 1
+    if depth != 0:
+        return None
+    return (commas + 1) if has_token else 0
+
 SKIP = ('.git', '.bak', 'tools', 'node_modules')
 
 # Code this refactor owns. Upstream ports predate it and already carry whatever
@@ -109,6 +176,8 @@ OWNED_PREFIXES = (
     # the engine files the refactor carved up
     './modules/alienware-gnome-customizer-manager@hsx2coder/lib/API.js',
     './modules/alienware-dash-to-panel@hsx2coder/lib/api.js',
+    './modules/alienware-dash-to-panel@hsx2coder/overflowFan.js',
+    './modules/alienware-dash-to-panel@hsx2coder/taskbarOverflowLogic.js',
     './modules/alienware-advanced-alt-tab@hsx2coder/lib/api.js',
 )
 
@@ -151,6 +220,26 @@ def main():
                     line = text[:m.start()].count('\n') + 1
                     problems.append(f'{path}:{line}: new {ns}.{cls}() '
                                     f'- {ns} has no such class')
+            if owned(path):
+                for m in ACTOR_SETTER_CALL.finditer(text):
+                    line_start = text.rfind('\n', 0, m.start()) + 1
+                    before = text[line_start:m.start()]
+                    prefix = before.lstrip()
+                    if prefix.startswith('//') or prefix.startswith('*'):
+                        continue
+                    # Skip matches inside single/double/template strings on the same line
+                    if (before.count("'") % 2 == 1 or before.count('"') % 2 == 1
+                            or before.count('`') % 2 == 1):
+                        continue
+                    meth = m.group(1)
+                    argc = count_call_args(text, m.end() - 1)
+                    min_args = ACTOR_SETTER_MIN_ARGS[meth]
+                    if argc is not None and argc < min_args:
+                        line = text[:m.start()].count('\n') + 1
+                        problems.append(
+                            f'{path}:{line}: .{meth}() passed {argc} arg(s), '
+                            f'requires at least {min_args}'
+                        )
 
     blocking = [p for p in problems if owned(p.split(':')[0])]
     upstream = [p for p in problems if not owned(p.split(':')[0])]

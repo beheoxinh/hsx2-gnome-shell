@@ -3012,17 +3012,65 @@ const Preferences = class {
     )
 
     // Taskbar overflow behavior & options dialog
-    this._builder
-      .get_object('taskbar_overflow_mode_combo')
-      .set_active_id(this._settings.get_string('taskbar-overflow-mode'))
-    this._builder
-      .get_object('taskbar_overflow_mode_combo')
-      .connect('changed', (widget) => {
-        const activeId = widget.get_active_id()
-        if (activeId) {
-          this._settings.set_string('taskbar-overflow-mode', activeId)
-        }
-      })
+    const overflowCombo = this._builder.get_object('taskbar_overflow_mode_combo')
+    const fanMaxSpin = this._builder.get_object(
+      'taskbar_overflow_fan_max_items_spinbutton',
+    )
+    const squeezeMinSpin = this._builder.get_object(
+      'taskbar_overflow_squeeze_min_icon_size_spinbutton',
+    )
+
+    overflowCombo.set_active_id(
+      this._settings.get_string('taskbar-overflow-mode'),
+    )
+    overflowCombo.connect('changed', (widget) => {
+      const activeId = widget.get_active_id()
+      if (
+        activeId &&
+        this._settings.get_string('taskbar-overflow-mode') !== activeId
+      ) {
+        this._settings.set_string('taskbar-overflow-mode', activeId)
+      }
+    })
+
+    const setOverflowRowSensitivity = (widgetId, sensitive) => {
+      let row = this._builder.get_object(widgetId)
+      while (row && !(row instanceof Adw.ActionRow)) {
+        row = row.get_parent()
+      }
+      row?.set_sensitive(sensitive)
+    }
+
+    const updateOverflowSensitivity = () => {
+      const mode = this._settings.get_string('taskbar-overflow-mode')
+      const hasOverflowUi = mode !== 'NONE'
+      const usesFanPartition =
+        mode === 'STACKED_FAN' || mode === 'ELASTIC_SQUEEZE'
+      const usesSqueeze = mode === 'ELASTIC_SQUEEZE'
+
+      setOverflowRowSensitivity(
+        'taskbar_overflow_urgent_beacon_switch',
+        hasOverflowUi,
+      )
+      setOverflowRowSensitivity(
+        'taskbar_overflow_mru_priority_switch',
+        usesFanPartition,
+      )
+      setOverflowRowSensitivity(
+        'taskbar_overflow_fan_hover_open_switch',
+        hasOverflowUi,
+      )
+      setOverflowRowSensitivity(
+        'taskbar_overflow_fan_max_items_spinbutton',
+        hasOverflowUi,
+      )
+      setOverflowRowSensitivity(
+        'taskbar_overflow_squeeze_min_icon_size_spinbutton',
+        usesSqueeze,
+      )
+    }
+
+    updateOverflowSensitivity()
 
     this._settings.bind(
       'taskbar-overflow-elastic-centering',
@@ -3055,31 +3103,61 @@ const Preferences = class {
       Gio.SettingsBindFlags.DEFAULT,
     )
 
-    this._builder
-      .get_object('taskbar_overflow_fan_max_items_spinbutton')
-      .set_value(this._settings.get_int('taskbar-overflow-fan-max-items'))
-    this._builder
-      .get_object('taskbar_overflow_fan_max_items_spinbutton')
-      .connect('value-changed', (widget) => {
-        this._settings.set_int(
-          'taskbar-overflow-fan-max-items',
-          widget.get_value(),
-        )
-      })
+    fanMaxSpin.set_value(this._settings.get_int('taskbar-overflow-fan-max-items'))
+    fanMaxSpin.connect('value-changed', (widget) => {
+      const val = widget.get_value()
+      if (this._settings.get_int('taskbar-overflow-fan-max-items') !== val) {
+        this._settings.set_int('taskbar-overflow-fan-max-items', val)
+      }
+    })
 
-    this._builder
-      .get_object('taskbar_overflow_squeeze_min_icon_size_spinbutton')
-      .set_value(
-        this._settings.get_int('taskbar-overflow-squeeze-min-icon-size'),
-      )
-    this._builder
-      .get_object('taskbar_overflow_squeeze_min_icon_size_spinbutton')
-      .connect('value-changed', (widget) => {
-        this._settings.set_int(
-          'taskbar-overflow-squeeze-min-icon-size',
-          widget.get_value(),
-        )
+    squeezeMinSpin.set_value(
+      this._settings.get_int('taskbar-overflow-squeeze-min-icon-size'),
+    )
+    squeezeMinSpin.connect('value-changed', (widget) => {
+      const val = widget.get_value()
+      if (
+        this._settings.get_int('taskbar-overflow-squeeze-min-icon-size') !== val
+      ) {
+        this._settings.set_int('taskbar-overflow-squeeze-min-icon-size', val)
+      }
+    })
+
+    const overflowSignalIds = [
+      this._settings.connect('changed::taskbar-overflow-mode', () => {
+        const mode = this._settings.get_string('taskbar-overflow-mode')
+        if (overflowCombo.get_active_id() !== mode) {
+          overflowCombo.set_active_id(mode)
+        }
+        updateOverflowSensitivity()
+      }),
+      this._settings.connect('changed::taskbar-overflow-fan-max-items', () => {
+        const val = this._settings.get_int('taskbar-overflow-fan-max-items')
+        if (fanMaxSpin.get_value() !== val) {
+          fanMaxSpin.set_value(val)
+        }
+      }),
+      this._settings.connect(
+        'changed::taskbar-overflow-squeeze-min-icon-size',
+        () => {
+          const val = this._settings.get_int(
+            'taskbar-overflow-squeeze-min-icon-size',
+          )
+          if (squeezeMinSpin.get_value() !== val) {
+            squeezeMinSpin.set_value(val)
+          }
+        },
+      ),
+    ]
+
+    if (this.notebook) {
+      const closeSigId = this.notebook.connect('close-request', () => {
+        for (const sigId of overflowSignalIds) {
+          this._settings.disconnect(sigId)
+        }
+        this.notebook.disconnect(closeSigId)
       })
+    }
 
     this._builder
       .get_object('taskbar_overflow_options_button')
@@ -3112,18 +3190,12 @@ const Preferences = class {
             ]) {
               this._builder.get_object(id).set_active(this._settings.get_boolean(key))
             }
-            this._builder
-              .get_object('taskbar_overflow_fan_max_items_spinbutton')
-              .set_value(
-                this._settings.get_int('taskbar-overflow-fan-max-items'),
-              )
-            this._builder
-              .get_object('taskbar_overflow_squeeze_min_icon_size_spinbutton')
-              .set_value(
-                this._settings.get_int(
-                  'taskbar-overflow-squeeze-min-icon-size',
-                ),
-              )
+            fanMaxSpin.set_value(
+              this._settings.get_int('taskbar-overflow-fan-max-items'),
+            )
+            squeezeMinSpin.set_value(
+              this._settings.get_int('taskbar-overflow-squeeze-min-icon-size'),
+            )
           },
         )
         dialog.present()

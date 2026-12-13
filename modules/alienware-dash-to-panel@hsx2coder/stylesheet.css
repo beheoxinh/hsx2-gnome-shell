@@ -74,10 +74,6 @@
 	background-color: rgba(80, 150, 255, 0.4);
 }
 
-#dashtopanelTaskbar .scrollview-fade {
-	background-gradient-end: rgba(0, 0, 0, 0);
-}
-
 .dashtopanelSecondaryMenu {
 	max-width: 400px;
 }
@@ -591,10 +587,6 @@
     border-radius: 1px;
 }
 
-.dashtopanelMainPanel.vertical .dtp-pinned-divider {
-    background-color: rgba(255, 255, 255, 0.22);
-}
-
 .dtp-running-group-start {
     margin-left: 10px;
 }
@@ -678,6 +670,10 @@
 }
 
 .dtp-overflow-rail {
+    background-color: transparent;
+}
+
+.dtp-overflow-rail-track {
     background-color: rgba(255, 255, 255, 0.12);
     border-radius: 2px;
 }
@@ -763,13 +759,7 @@
 
 .dtp-fan-more-pill {
     background-color: rgba(24, 26, 34, 0.90);
-    border: 1px solid rgba(255, 255, 255, 0.20);
-    border-radius: 14px;
-    padding: 5px 12px;
-    color: rgba(255, 255, 255, 0.92);
-    font-size: 12px;
-    font-weight: 600;
-    box-shadow: 0 4px 14px rgba(0, 0, 0, 0.38);
+    border-color: rgba(255, 255, 255, 0.20);
 }
 
 .dtp-fan-row-hover .dtp-fan-more-pill {

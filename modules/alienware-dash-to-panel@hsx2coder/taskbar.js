@@ -175,15 +175,89 @@ const OverflowRailActor = GObject.registerClass(
     _init(delegate) {
       super._init({
         style_class: 'dtp-overflow-rail',
+        layout_manager: new Clutter.FixedLayout(),
         reactive: true,
         visible: false,
       })
       this._delegate = delegate
+      this._railLen = 0
+      this._railThick = 0
+      this._thumbStartFrac = 0
+      this._thumbSizeFrac = 1
+      this._lastThumbPos = -1
+      this._lastThumbLen = -1
+
+      this._track = new St.Widget({
+        style_class: 'dtp-overflow-rail-track',
+        reactive: false,
+      })
       this._thumb = new St.Widget({
         style_class: 'dtp-overflow-rail-thumb',
         reactive: false,
       })
+      this.add_child(this._track)
       this.add_child(this._thumb)
+    }
+
+    _computeThumbMetrics(railLen) {
+      const vertical = this._delegate.dtpPanel.geom.vertical
+      const thumbLen = Math.max(8, Math.round(railLen * this._thumbSizeFrac))
+      let thumbPos = Math.min(
+        Math.max(0, railLen - thumbLen),
+        Math.round(railLen * this._thumbStartFrac),
+      )
+      const isRtl =
+        !vertical &&
+        (this.get_text_direction() === Clutter.TextDirection.RTL ||
+          Clutter.get_default_text_direction() === Clutter.TextDirection.RTL)
+      if (isRtl) {
+        thumbPos = Math.max(0, railLen - thumbLen - thumbPos)
+      }
+      return { thumbPos, thumbLen }
+    }
+
+    setThumbRatios(startFrac, sizeFrac) {
+      const nextStart = Number.isFinite(startFrac)
+        ? Math.max(0, Math.min(1, startFrac))
+        : 0
+      const nextSize = Number.isFinite(sizeFrac)
+        ? Math.max(0.08, Math.min(1, sizeFrac))
+        : 1
+      if (
+        Math.abs(nextStart - this._thumbStartFrac) < 1e-4 &&
+        Math.abs(nextSize - this._thumbSizeFrac) < 1e-4
+      ) {
+        return
+      }
+      this._thumbStartFrac = nextStart
+      this._thumbSizeFrac = nextSize
+
+      if (this._railLen <= 0 || this._railThick <= 0) return
+
+      const vertical = this._delegate.dtpPanel.geom.vertical
+      const { thumbPos, thumbLen } = this._computeThumbMetrics(this._railLen)
+      if (
+        thumbPos === this._lastThumbPos &&
+        thumbLen === this._lastThumbLen
+      ) {
+        return
+      }
+
+      if (thumbLen !== this._lastThumbLen) {
+        this._lastThumbPos = thumbPos
+        this._lastThumbLen = thumbLen
+        this.queue_relayout()
+        return
+      }
+
+      this._lastThumbPos = thumbPos
+      if (vertical) {
+        this._thumb.translation_x = 0
+        this._thumb.translation_y = thumbPos
+      } else {
+        this._thumb.translation_y = 0
+        this._thumb.translation_x = thumbPos
+      }
     }
 
     vfunc_allocate(box) {
@@ -197,28 +271,44 @@ const OverflowRailActor = GObject.registerClass(
       const fc2 = panel.fixedCoord.c2
       const railLen = Math.max(0, box[c2] - box[c1])
       const railThick = Math.max(0, box[fc2] - box[fc1])
+      this._railLen = railLen
+      this._railThick = railThick
+
+      const trackThick = Math.min(2, railThick)
+      const crossOff = Math.max(0, Math.round((railThick - trackThick) * 0.5))
+
+      const trackBox = new Clutter.ActorBox()
+      trackBox[c1] = 0
+      trackBox[c2] = railLen
+      trackBox[fc1] = crossOff
+      trackBox[fc2] = crossOff + trackThick
+      Utils.sanitizeBox(trackBox, 'taskbar-rail-track')
+      this._track.allocate(trackBox)
+
       const psState = this._delegate._pageSnapState
-      const thumbStartFrac = psState ? psState.railThumbStart : 0
-      const thumbSizeFrac = psState ? psState.railThumbSize : 1
-      const thumbLen = Math.max(8, Math.round(railLen * thumbSizeFrac))
-      let thumbPos = Math.min(
-        Math.max(0, railLen - thumbLen),
-        Math.round(railLen * thumbStartFrac),
-      )
-      const isRtl =
-        !vertical &&
-        (this.get_text_direction() === Clutter.TextDirection.RTL ||
-          Clutter.get_default_text_direction() === Clutter.TextDirection.RTL)
-      if (isRtl) {
-        thumbPos = Math.max(0, railLen - thumbLen - thumbPos)
+      if (psState) {
+        this._thumbStartFrac = psState.railThumbStart
+        this._thumbSizeFrac = psState.railThumbSize
       }
+      const { thumbPos, thumbLen } = this._computeThumbMetrics(railLen)
+      this._lastThumbPos = thumbPos
+      this._lastThumbLen = thumbLen
+
       const thumbBox = new Clutter.ActorBox()
-      thumbBox[c1] = thumbPos
-      thumbBox[c2] = Math.min(railLen, thumbPos + thumbLen)
-      thumbBox[fc1] = 0
-      thumbBox[fc2] = railThick
+      thumbBox[c1] = 0
+      thumbBox[c2] = Math.min(railLen, thumbLen)
+      thumbBox[fc1] = crossOff
+      thumbBox[fc2] = crossOff + trackThick
       Utils.sanitizeBox(thumbBox, 'taskbar-rail-thumb')
       this._thumb.allocate(thumbBox)
+
+      if (vertical) {
+        this._thumb.translation_x = 0
+        this._thumb.translation_y = thumbPos
+      } else {
+        this._thumb.translation_y = 0
+        this._thumb.translation_x = thumbPos
+      }
     }
   },
 )
@@ -432,38 +522,68 @@ export const TaskbarActor = GObject.registerClass(
         let isOuterStart =
           panel.geom.position === St.Side.TOP ||
           panel.geom.position === St.Side.LEFT
+        let hitThick = Math.min(6, Math.max(2, availFixedSize))
         let railF1 = isOuterStart
           ? box[panel.fixedCoord.c1]
-          : Math.max(box[panel.fixedCoord.c1], box[panel.fixedCoord.c2] - 2)
+          : Math.max(box[panel.fixedCoord.c1], box[panel.fixedCoord.c2] - hitThick)
         childBox[panel.varCoord.c1] = railStart
         childBox[panel.varCoord.c2] = railEnd
         childBox[panel.fixedCoord.c1] = railF1
-        childBox[panel.fixedCoord.c2] = railF1 + 2
+        childBox[panel.fixedCoord.c2] = railF1 + hitThick
         Utils.sanitizeBox(childBox, 'taskbar-rail')
         railActor.allocate(childBox)
       }
 
-      if (divider && divider.visible) {
-        let target = this._delegate._dividerTargetItem
-        let showDiv = false
+      if (divider) {
+        let target = divider.visible ? this._delegate._dividerTargetItem : null
+        let divOpacity = 0
+        let divAllocated = false
         if (target && target.visible && _isSafeActor(target)) {
           let targetAlloc = target.get_allocation_box()
           let divPos = isRtl
-            ? Math.round(scrollStart + targetAlloc[panel.varCoord.c2] - scrollValue + 5)
-            : Math.round(scrollStart + targetAlloc[panel.varCoord.c1] - scrollValue - 5)
-          if (divPos >= scrollStart + 2 && divPos <= scrollEnd - 3) {
+            ? Math.round(
+                scrollStart + targetAlloc[panel.varCoord.c2] - scrollValue + 5,
+              )
+            : Math.round(
+                scrollStart + targetAlloc[panel.varCoord.c1] - scrollValue - 5,
+              )
+          if (divPos >= scrollStart + 1 && divPos <= scrollEnd - 2) {
             let divLen = Math.max(12, Math.round(availFixedSize * 0.52))
-            let divOffset = Math.max(0, Math.round((availFixedSize - divLen) * 0.5))
+            let divOffset = Math.max(
+              0,
+              Math.round((availFixedSize - divLen) * 0.5),
+            )
             childBox[panel.varCoord.c1] = divPos
             childBox[panel.varCoord.c2] = divPos + 1
             childBox[panel.fixedCoord.c1] = box[panel.fixedCoord.c1] + divOffset
-            childBox[panel.fixedCoord.c2] = childBox[panel.fixedCoord.c1] + divLen
+            childBox[panel.fixedCoord.c2] =
+              childBox[panel.fixedCoord.c1] + divLen
             Utils.sanitizeBox(childBox, 'taskbar-divider')
             divider.allocate(childBox)
-            showDiv = true
+            divAllocated = true
+            divOpacity = 255
+            const fadeMargin = scrollview._dtpFadeSize || 0
+            if (fadeMargin > 0) {
+              const minDist = Math.min(
+                divPos - scrollStart,
+                scrollEnd - divPos,
+              )
+              if (minDist < fadeMargin) {
+                divOpacity = Math.round(
+                  255 * Math.max(0, minDist / fadeMargin),
+                )
+              }
+            }
           }
         }
-        divider.opacity = showDiv ? 255 : 0
+        if (!divAllocated) {
+          childBox[panel.varCoord.c1] = 0
+          childBox[panel.varCoord.c2] = 0
+          childBox[panel.fixedCoord.c1] = 0
+          childBox[panel.fixedCoord.c2] = 0
+          divider.allocate(childBox)
+        }
+        if (divider.opacity !== divOpacity) divider.opacity = divOpacity
       }
 
       const effectiveAvail =
@@ -638,10 +758,27 @@ export const Taskbar = class extends EventEmitter {
     this._hiddenFanItems = []
     this._pageSnapState = null
     this._pageSnapDescriptors = []
+    this._cachedPageSnapOffsets = null
+    this._cachedPageSnapSizes = null
     this._lastFadeKey = ''
     this._activeHoverZoom = null
     this._smoothScrollAcc = 0
-    this._smoothScrollLastMs = 0
+    this._smoothScrollInputMs = 0
+    this._smoothScrollLastStepMs = 0
+    this._overflowMode =
+      SETTINGS.get_string('taskbar-overflow-mode') || OverflowMode.STACKED_FAN
+    this._dividerEnabled = SETTINGS.get_boolean(
+      'taskbar-overflow-pinned-divider',
+    )
+    this._beaconEnabled =
+      SETTINGS.get_boolean('taskbar-overflow-urgent-beacon') &&
+      SETTINGS.get_boolean('progress-show-count')
+    this._mruPriorityEnabled = SETTINGS.get_boolean(
+      'taskbar-overflow-mru-priority',
+    )
+    this._fanHoverOpenEnabled = SETTINGS.get_boolean(
+      'taskbar-overflow-fan-hover-open',
+    )
 
     this._initOverflowWidgets(isVertical)
 
@@ -743,7 +880,12 @@ export const Taskbar = class extends EventEmitter {
       [
         SETTINGS,
         'changed::progress-show-count',
-        () => this._refreshOverflowNotifications(),
+        () => {
+          this._beaconEnabled =
+            SETTINGS.get_boolean('taskbar-overflow-urgent-beacon') &&
+            SETTINGS.get_boolean('progress-show-count')
+          this._refreshOverflowNotifications()
+        },
       ],
       [
         AppFavorites.getAppFavorites(),
@@ -820,9 +962,10 @@ export const Taskbar = class extends EventEmitter {
         adjustment,
         'notify::value',
         () => {
-          this._maybeUpdateScrollviewFade(adjustment)
           if (this._getOverflowMode() === OverflowMode.PAGE_SNAP) {
-            this._schedulePageSnapRefresh()
+            this._updatePageSnapScrollViewOnly(adjustment)
+          } else {
+            this._maybeUpdateScrollviewFade(adjustment)
           }
         },
       ],
@@ -1022,12 +1165,15 @@ export const Taskbar = class extends EventEmitter {
       (mode === OverflowMode.PAGE_SNAP || mode === OverflowMode.NONE) &&
       this._scrollView._dtpFadeSize > 0
     const fadeSize = fadeEnabled ? this._scrollView._dtpFadeSize : 0
-    const startFade = fadeEnabled && value > 1 ? fadeSize : 0
-    const endFade = fadeEnabled && value + pageSize < upper - 1 ? fadeSize : 0
     const isVert = this.dtpPanel.geom.vertical
+    const isRtl = this._isHorizontalRtl()
+    const hasLeftPixels = fadeEnabled && value > 1
+    const hasRightPixels = fadeEnabled && value + pageSize < upper - 1
+    const startFade = (isRtl ? hasRightPixels : hasLeftPixels) ? fadeSize : 0
+    const endFade = (isRtl ? hasLeftPixels : hasRightPixels) ? fadeSize : 0
 
-    const left = isVert ? 0 : startFade
-    const right = isVert ? 0 : endFade
+    const left = isVert ? 0 : isRtl ? endFade : startFade
+    const right = isVert ? 0 : isRtl ? startFade : endFade
     const top = isVert ? startFade : 0
     const bottom = isVert ? endFade : 0
     const fadeKey = `${left},${right},${top},${bottom}`
@@ -1065,27 +1211,50 @@ export const Taskbar = class extends EventEmitter {
     const mode = this._getOverflowMode()
 
     if (mode === OverflowMode.PAGE_SNAP && this._pageSnapState?.isOverflowing) {
+      const isRtl = this._isHorizontalRtl()
       let direction = 0
       switch (event.get_scroll_direction()) {
         case Clutter.ScrollDirection.UP:
-        case Clutter.ScrollDirection.LEFT:
           direction = -1
           break
         case Clutter.ScrollDirection.DOWN:
-        case Clutter.ScrollDirection.RIGHT:
           direction = 1
+          break
+        case Clutter.ScrollDirection.LEFT:
+          direction = isRtl ? 1 : -1
+          break
+        case Clutter.ScrollDirection.RIGHT:
+          direction = isRtl ? -1 : 1
           break
         case Clutter.ScrollDirection.SMOOTH: {
           const [dx, dy] = event.get_scroll_delta()
           const nowMs = GLib.get_monotonic_time() / 1000
-          if (nowMs - this._smoothScrollLastMs < 140) {
+          if (dx === 0 && dy === 0) {
+            this._smoothScrollAcc = 0
+            this._smoothScrollInputMs = 0
             return Clutter.EVENT_STOP
           }
-          this._smoothScrollAcc += Math.abs(dy) >= Math.abs(dx) ? dy : dx
-          if (Math.abs(this._smoothScrollAcc) >= 0.35) {
+          if (nowMs - this._smoothScrollInputMs > 350) {
+            this._smoothScrollAcc = 0
+          }
+          const rawDelta = Math.abs(dy) >= Math.abs(dx) ? dy : dx
+          const delta =
+            isRtl && Math.abs(dx) > Math.abs(dy) ? -rawDelta : rawDelta
+          if (
+            this._smoothScrollAcc !== 0 &&
+            Math.sign(delta) !== Math.sign(this._smoothScrollAcc)
+          ) {
+            this._smoothScrollAcc = 0
+          }
+          this._smoothScrollAcc += delta
+          this._smoothScrollInputMs = nowMs
+          if (
+            Math.abs(this._smoothScrollAcc) >= 0.35 &&
+            nowMs - this._smoothScrollLastStepMs >= 140
+          ) {
             direction = this._smoothScrollAcc > 0 ? 1 : -1
             this._smoothScrollAcc = 0
-            this._smoothScrollLastMs = nowMs
+            this._smoothScrollLastStepMs = nowMs
           }
           break
         }
@@ -1211,6 +1380,8 @@ export const Taskbar = class extends EventEmitter {
     this.emit('end-drag')
 
     this._toggleFavoriteHighlight()
+    this._overflowDirty = true
+    this._scheduleOverflowLayout()
   }
 
   _onDragMotion(dragEvent) {
@@ -1522,11 +1693,11 @@ export const Taskbar = class extends EventEmitter {
 
   _adjustIconSize() {
     let availSize = this._getBaseIconSize()
-    if (
+    const isSqueezed =
       this._getOverflowMode() === OverflowMode.ELASTIC_SQUEEZE &&
       this._squeezeState?.isSqueezed &&
       Number.isFinite(this._squeezeState.iconSize)
-    ) {
+    if (isSqueezed) {
       availSize = this._squeezeState.iconSize
     }
 
@@ -1535,7 +1706,9 @@ export const Taskbar = class extends EventEmitter {
     // For the icon size, we only consider children which are "proper"
     // icons and which are not animating out (which means they will be
     // destroyed at the end of the animation)
-    let iconChildren = this._getTaskbarIcons().concat([this._showAppsIcon])
+    let iconChildren = isSqueezed
+      ? this._getTaskbarIcons()
+      : this._getTaskbarIcons().concat([this._showAppsIcon])
     let scale = this.iconSize / availSize
 
     this.iconSize = availSize
@@ -1956,11 +2129,13 @@ export const Taskbar = class extends EventEmitter {
     let posProp = isVertical ? 'y' : 'x'
     let pos = isVertical ? y : x
 
-    let currentAppIcons = this._getAppIcons().filter(
+    const allAppIcons = this._getAppIcons()
+    const currentAppIcons = allAppIcons.filter(
       (appIcon) => appIcon._dashItemContainer?.visible !== false,
     )
-    let sourceIndex = currentAppIcons.indexOf(source)
-    let hoveredIndex = Utils.findIndex(
+    const realSourceIndex = allAppIcons.indexOf(source)
+    const sourceIndex = currentAppIcons.indexOf(source)
+    const hoveredIndex = Utils.findIndex(
       currentAppIcons,
       (appIcon) =>
         pos >= appIcon._dashItemContainer[posProp] &&
@@ -1970,7 +2145,7 @@ export const Taskbar = class extends EventEmitter {
     )
 
     if (!this._dragInfo) {
-      this._dragInfo = [sourceIndex, source]
+      this._dragInfo = [realSourceIndex, source]
     }
 
     if (hoveredIndex >= 0) {
@@ -2027,7 +2202,7 @@ export const Taskbar = class extends EventEmitter {
       }
     }
 
-    return this._dragInfo[0] !== sourceIndex
+    return this._dragInfo[0] !== realSourceIndex
       ? DND.DragMotionResult.MOVE_DROP
       : DND.DragMotionResult.CONTINUE
   }
@@ -2131,6 +2306,8 @@ export const Taskbar = class extends EventEmitter {
     }
 
     appFavorites.emit('changed')
+    this._overflowDirty = true
+    this._scheduleOverflowLayout()
 
     return true
   }
@@ -2215,8 +2392,33 @@ export const Taskbar = class extends EventEmitter {
 
   // ── Taskbar Overflow (Stacked Fan, Page Snap + Rail, Elastic Squeeze, Divider, Beacon) ──
 
+  _isHorizontalRtl() {
+    return (
+      !this.dtpPanel.geom.vertical &&
+      (this._container?.get_text_direction() === Clutter.TextDirection.RTL ||
+        Clutter.get_default_text_direction() === Clutter.TextDirection.RTL)
+    )
+  }
+
+  _syncOverflowSettingsCache() {
+    this._overflowMode =
+      SETTINGS.get_string('taskbar-overflow-mode') || OverflowMode.STACKED_FAN
+    this._dividerEnabled = SETTINGS.get_boolean(
+      'taskbar-overflow-pinned-divider',
+    )
+    this._beaconEnabled =
+      SETTINGS.get_boolean('taskbar-overflow-urgent-beacon') &&
+      SETTINGS.get_boolean('progress-show-count')
+    this._mruPriorityEnabled = SETTINGS.get_boolean(
+      'taskbar-overflow-mru-priority',
+    )
+    this._fanHoverOpenEnabled = SETTINGS.get_boolean(
+      'taskbar-overflow-fan-hover-open',
+    )
+  }
+
   _getOverflowMode() {
-    return SETTINGS.get_string('taskbar-overflow-mode') || OverflowMode.STACKED_FAN
+    return this._overflowMode || OverflowMode.STACKED_FAN
   }
 
   getEffectiveIconPadding() {
@@ -2310,17 +2512,22 @@ export const Taskbar = class extends EventEmitter {
     })
     this._overflowStackBtn.connect('clicked', () => {
       if (this.overflowFan?.opened) {
-        this.overflowFan.close(false)
+        if (this.overflowFan._openedByHover) {
+          this.overflowFan.promoteFromHover()
+        } else {
+          this.overflowFan.close(false)
+        }
       } else if (this._hiddenFanItems.length > 0) {
         this.overflowFan?.open({
           items: this._hiddenFanItems,
           anchorActor: this._overflowStackBtn,
           triggerSide: this._getFanTriggerSide('END'),
+          openedByHover: false,
         })
       }
     })
     this._overflowStackBtn.connect('notify::hover', () => {
-      if (!SETTINGS.get_boolean('taskbar-overflow-fan-hover-open')) return
+      if (!this._fanHoverOpenEnabled) return
       if (this._overflowStackBtn.hover) {
         if (this._hiddenFanItems.length > 0) {
           this.overflowFan?.requestOpen(
@@ -2378,7 +2585,7 @@ export const Taskbar = class extends EventEmitter {
         this._snapPage(side === 'START' ? -1 : 1)
       })
       btn.connect('notify::hover', () => {
-        if (!SETTINGS.get_boolean('taskbar-overflow-fan-hover-open')) return
+        if (!this._fanHoverOpenEnabled) return
         if (btn.hover) {
           const sideItems = this._getPageSnapHiddenFanItems(side)
           if (sideItems.length > 0) {
@@ -2416,16 +2623,11 @@ export const Taskbar = class extends EventEmitter {
       const vertical = this.dtpPanel.geom.vertical
       const len = vertical ? rh : rw
       if (len <= 0) return Clutter.EVENT_STOP
-      let frac = Math.max(0, Math.min(1, (vertical ? py - ry : px - rx) / len))
-      if (
-        !vertical &&
-        Clutter.get_default_text_direction() === Clutter.TextDirection.RTL
-      ) {
-        frac = 1 - frac
-      }
+      const frac = Math.max(0, Math.min(1, (vertical ? py - ry : px - rx) / len))
       const adjustment =
         this._scrollView[this.dtpPanel.getOrientation()[0] + 'adjustment']
       const target = Math.round(frac * this._pageSnapState.maxScroll)
+      adjustment.remove_transition?.('value')
       adjustment.ease(target, {
         duration: 240,
         mode: Clutter.AnimationMode.EASE_OUT_EXPO,
@@ -2447,6 +2649,7 @@ export const Taskbar = class extends EventEmitter {
   }
 
   _onOverflowSettingChanged(key) {
+    this._syncOverflowSettingsCache()
     if (key === 'taskbar-overflow-mode') {
       this.overflowFan?.close(true)
       const orientation = this.dtpPanel.getOrientation()
@@ -2454,11 +2657,19 @@ export const Taskbar = class extends EventEmitter {
       if (adjustment) {
         // St.Adjustment only exposes remove_transition, not remove_all_transitions
         adjustment.remove_transition?.('value')
-        adjustment.set_value(0)
+        const startVal = this._isHorizontalRtl()
+          ? Math.max(0, adjustment.upper - adjustment.page_size)
+          : 0
+        adjustment.set_value(startVal)
       }
       this._pageSnapState = null
+      this._cachedPageSnapOffsets = null
+      this._cachedPageSnapSizes = null
       this._lastPageSnapUpper = -1
       this._lastPageSnapPage = -1
+      this._smoothScrollAcc = 0
+      this._smoothScrollInputMs = 0
+      this._smoothScrollLastStepMs = 0
       this._lastFadeKey = ''
       this._pendingFadeMargin = { top: 0, right: 0, bottom: 0, left: 0 }
       this._scrollView.update_fade_effect(
@@ -2476,7 +2687,13 @@ export const Taskbar = class extends EventEmitter {
 
   _onAppStateChanged(app) {
     const appId = app?.get_id?.()
-    if (appId && app.state === Shell.AppState.RUNNING && !this._mruSeq.has(appId)) {
+    if (!appId) return
+    if (app.state === Shell.AppState.STOPPED) {
+      this._mruSeq.delete(appId)
+    } else if (
+      app.state === Shell.AppState.RUNNING &&
+      !this._mruSeq.has(appId)
+    ) {
       this._mruSeq.set(appId, ++this._mruCounter)
     }
   }
@@ -2485,6 +2702,9 @@ export const Taskbar = class extends EventEmitter {
     const win = global.display.focus_window
     const app = win ? tracker.get_window_app(win) : null
     const appId = app?.get_id?.()
+    if (win) {
+      this._mruSeq.set(`w:${win.get_id()}`, ++this._mruCounter)
+    }
     if (appId) {
       this._mruSeq.set(appId, ++this._mruCounter)
     }
@@ -2501,11 +2721,40 @@ export const Taskbar = class extends EventEmitter {
       })
       if (targetItem && targetItem.visible) {
         try {
-          Utils.ensureActorVisibleInScrollView(
-            this._scrollView,
-            targetItem,
-            this._scrollView._dtpFadeSize,
-          )
+          const orientation = this.dtpPanel.getOrientation()
+          const adjustment = this._scrollView[orientation[0] + 'adjustment']
+          const [scrollValue, , upper, , , pageSize] = adjustment.get_values()
+          const maxScroll = Math.max(0, upper - pageSize)
+          if (maxScroll > 1) {
+            const vertical = this.dtpPanel.geom.vertical
+            const alloc = targetItem.get_allocation_box()
+            const itemStart = vertical ? alloc.y1 : alloc.x1
+            const itemEnd = vertical ? alloc.y2 : alloc.x2
+            const pad = Math.max(this._scrollView._dtpFadeSize || 0, 8)
+            if (
+              itemStart < scrollValue + pad ||
+              itemEnd > scrollValue + pageSize - pad
+            ) {
+              let rawTarget
+              if (itemStart < scrollValue + pad) {
+                rawTarget = Math.max(0, itemStart - pad)
+                if (rawTarget <= pad) rawTarget = 0
+              } else {
+                rawTarget = Math.min(maxScroll, itemEnd + pad - pageSize)
+                if (rawTarget >= maxScroll - pad) rawTarget = maxScroll
+              }
+              const target = Math.max(0, Math.min(maxScroll, Math.round(rawTarget)))
+              if (Math.abs(target - scrollValue) > 1) {
+                adjustment.remove_transition?.('value')
+                adjustment.ease(target, {
+                  duration: 240,
+                  mode: Clutter.AnimationMode.EASE_OUT_EXPO,
+                  onComplete: () => this._schedulePageSnapRefresh(),
+                })
+                return
+              }
+            }
+          }
         } catch (_) {}
       }
       this._schedulePageSnapRefresh()
@@ -2577,21 +2826,24 @@ export const Taskbar = class extends EventEmitter {
 
   _updateBeaconWidget(btn, dot, states) {
     if (!btn || !dot) return
-    const enabled =
-      SETTINGS.get_boolean('taskbar-overflow-urgent-beacon') &&
-      SETTINGS.get_boolean('progress-show-count')
-    if (!enabled) {
-      btn.remove_style_class_name('dtp-urgent-beacon')
-      dot.visible = false
+    if (!this._beaconEnabled) {
+      if (btn.has_style_class_name('dtp-urgent-beacon')) {
+        btn.remove_style_class_name('dtp-urgent-beacon')
+      }
+      if (dot.visible) dot.visible = false
       return
     }
     const agg = aggregateHiddenNotifications(states)
     if (agg.active) {
-      btn.add_style_class_name('dtp-urgent-beacon')
-      dot.visible = true
+      if (!btn.has_style_class_name('dtp-urgent-beacon')) {
+        btn.add_style_class_name('dtp-urgent-beacon')
+      }
+      if (!dot.visible) dot.visible = true
     } else {
-      btn.remove_style_class_name('dtp-urgent-beacon')
-      dot.visible = false
+      if (btn.has_style_class_name('dtp-urgent-beacon')) {
+        btn.remove_style_class_name('dtp-urgent-beacon')
+      }
+      if (dot.visible) dot.visible = false
     }
   }
 
@@ -2661,6 +2913,7 @@ export const Taskbar = class extends EventEmitter {
         }
       }
       const width = itemContainer._dtpLastSlotWidth || baseSlot
+      const mruKey = d.window ? `w:${d.window.get_id()}` : appId
       return {
         itemContainer,
         delegate: d,
@@ -2672,7 +2925,8 @@ export const Taskbar = class extends EventEmitter {
         isPinned,
         isRunning,
         isFocused,
-        lastActiveSeq: this._mruSeq.get(appId) ?? 0,
+        lastActiveSeq:
+          this._mruSeq.get(mruKey) ?? this._mruSeq.get(appId) ?? 0,
         width,
         notifState: mon?.getState?.(app) ?? null,
       }
@@ -2687,9 +2941,12 @@ export const Taskbar = class extends EventEmitter {
     this._squeezeState = null
     this._appliedSqueezePad = null
     this._appliedSqueezeMargin = null
+    if (refreshIcons && this.fullScrollView && !this.isGroupApps && !this.dtpPanel.geom.vertical) {
+      this.fullScrollView = 0
+      this._getAppIcons().forEach((a) => a.updateTitleStyle?.())
+    }
     if (hadSqueeze && refreshIcons) {
       this._getAppIcons().forEach((a) => a._setAppIconPadding())
-      this._showAppsIconWrapper?.setShowAppsPadding?.()
       this._adjustIconSize()
     }
   }
@@ -2703,10 +2960,19 @@ export const Taskbar = class extends EventEmitter {
         nextTarget = match.itemContainer
       }
     }
-    if (prevTarget && prevTarget !== nextTarget && _isSafeActor(prevTarget)) {
+    if (
+      prevTarget &&
+      prevTarget !== nextTarget &&
+      _isSafeActor(prevTarget) &&
+      prevTarget.has_style_class_name('dtp-running-group-start')
+    ) {
       prevTarget.remove_style_class_name('dtp-running-group-start')
     }
-    if (nextTarget && _isSafeActor(nextTarget)) {
+    if (
+      nextTarget &&
+      _isSafeActor(nextTarget) &&
+      !nextTarget.has_style_class_name('dtp-running-group-start')
+    ) {
       nextTarget.add_style_class_name('dtp-running-group-start')
     }
     this._dividerTargetItem = nextTarget
@@ -2729,7 +2995,12 @@ export const Taskbar = class extends EventEmitter {
   }
 
   _updateOverflowStackButton(hiddenDescriptors) {
-    const key = hiddenDescriptors.map((d) => d.id).join('|')
+    const miniIconSize = 11
+    const preview = hiddenDescriptors.slice(0, 4)
+    const key =
+      preview.map((d) => d.app?.get_id?.() || d.id).join('|') +
+      ':' +
+      miniIconSize
     this._hiddenFanItems = hiddenDescriptors.map((d) => ({
       app: d.app,
       window: d.window,
@@ -2744,9 +3015,8 @@ export const Taskbar = class extends EventEmitter {
       this._lastStackKey = key
       this._overflowStackGrid.destroy_all_children()
       const layout = this._overflowStackGrid.layout_manager
-      const preview = hiddenDescriptors.slice(0, 4)
       preview.forEach((d, idx) => {
-        const icon = d.app.create_icon_texture(11)
+        const icon = d.app.create_icon_texture(miniIconSize)
         layout.attach(icon, idx % 2, Math.floor(idx / 2), 1, 1)
       })
     }
@@ -2770,7 +3040,7 @@ export const Taskbar = class extends EventEmitter {
       slotSize,
       triggerSize: 56,
       dividerSize: dividerWidth,
-      preferMru: SETTINGS.get_boolean('taskbar-overflow-mru-priority'),
+      preferMru: Boolean(this._mruPriorityEnabled),
     })
 
     const visibleSet = new Set(part.visibleItems.map((d) => d.itemContainer))
@@ -2850,26 +3120,10 @@ export const Taskbar = class extends EventEmitter {
     return { offsets, sizes }
   }
 
-  _updatePageSnapState(descriptors) {
-    this._pageSnapDescriptors = descriptors
-    const orientation = this.dtpPanel.getOrientation()
-    const adjustment = this._scrollView[orientation[0] + 'adjustment']
-    const [scrollValue, , upper, , , pageSize] = adjustment.get_values()
-    this._lastPageSnapUpper = upper
-    this._lastPageSnapPage = pageSize
-
-    const { offsets, sizes } = this._measureBoxItems(descriptors)
-    const state = computePageSnapState({
-      scrollValue,
-      upper,
-      pageSize,
-      itemOffsets: offsets,
-      itemSizes: sizes,
-      epsilon: 1,
-    })
+  _applyPageSnapUiState(state, descriptors, adjustment, { relayoutRail = false } = {}) {
     this._pageSnapState = state
-
     const vertical = this.dtpPanel.geom.vertical
+    const isRtl = this._isHorizontalRtl()
     const prevWasVis = this._prevChevronBtn.visible
     const nextWasVis = this._nextChevronBtn.visible
     const railWasVis = this._railActor.visible
@@ -2879,7 +3133,9 @@ export const Taskbar = class extends EventEmitter {
       if (state.canScrollPrev) {
         const txt = vertical
           ? `▲ ${state.hiddenPrevCount}`
-          : `‹ ${state.hiddenPrevCount}`
+          : isRtl
+            ? `${state.hiddenPrevCount} ›`
+            : `‹ ${state.hiddenPrevCount}`
         if (this._prevChevronBtn._countLabel.text !== txt) {
           this._prevChevronBtn._countLabel.text = txt
         }
@@ -2894,7 +3150,9 @@ export const Taskbar = class extends EventEmitter {
       if (state.canScrollNext) {
         const txt = vertical
           ? `${state.hiddenNextCount} ▼`
-          : `${state.hiddenNextCount} ›`
+          : isRtl
+            ? `‹ ${state.hiddenNextCount}`
+            : `${state.hiddenNextCount} ›`
         if (this._nextChevronBtn._countLabel.text !== txt) {
           this._nextChevronBtn._countLabel.text = txt
         }
@@ -2906,6 +3164,7 @@ export const Taskbar = class extends EventEmitter {
       }
 
       this._railActor.visible = true
+      this._railActor.setThumbRatios(state.railThumbStart, state.railThumbSize)
 
       if (this.overflowFan?.opened) {
         if (this.overflowFan._triggerActor === this._prevChevronBtn) {
@@ -2929,10 +3188,63 @@ export const Taskbar = class extends EventEmitter {
       railWasVis !== this._railActor.visible
     ) {
       this._container.queue_relayout()
-    } else if (this._railActor.visible) {
+    } else if (relayoutRail && this._railActor.visible) {
       this._railActor.queue_relayout()
     }
     this._maybeUpdateScrollviewFade(adjustment)
+  }
+
+  _updatePageSnapScrollViewOnly(adjustment) {
+    adjustment =
+      adjustment ||
+      this._scrollView[this.dtpPanel.getOrientation()[0] + 'adjustment']
+    const [scrollValue, , upper, , , pageSize] = adjustment.get_values()
+    if (
+      !this._cachedPageSnapOffsets ||
+      this._cachedPageSnapOffsets.length !== this._pageSnapDescriptors.length ||
+      Math.abs(upper - this._lastPageSnapUpper) > 1 ||
+      Math.abs(pageSize - this._lastPageSnapPage) > 1
+    ) {
+      this._schedulePageSnapRefresh()
+      return
+    }
+    const state = computePageSnapState({
+      scrollValue,
+      upper,
+      pageSize,
+      itemOffsets: this._cachedPageSnapOffsets,
+      itemSizes: this._cachedPageSnapSizes,
+      epsilon: 1,
+      isRtl: this._isHorizontalRtl(),
+    })
+    this._applyPageSnapUiState(state, this._pageSnapDescriptors, adjustment, {
+      relayoutRail: false,
+    })
+  }
+
+  _updatePageSnapState(descriptors) {
+    this._pageSnapDescriptors = descriptors
+    const orientation = this.dtpPanel.getOrientation()
+    const adjustment = this._scrollView[orientation[0] + 'adjustment']
+    const [scrollValue, , upper, , , pageSize] = adjustment.get_values()
+    this._lastPageSnapUpper = upper
+    this._lastPageSnapPage = pageSize
+
+    const { offsets, sizes } = this._measureBoxItems(descriptors)
+    this._cachedPageSnapOffsets = offsets
+    this._cachedPageSnapSizes = sizes
+    const state = computePageSnapState({
+      scrollValue,
+      upper,
+      pageSize,
+      itemOffsets: offsets,
+      itemSizes: sizes,
+      epsilon: 1,
+      isRtl: this._isHorizontalRtl(),
+    })
+    this._applyPageSnapUiState(state, descriptors, adjustment, {
+      relayoutRail: true,
+    })
   }
 
   _getPageSnapHiddenFanItems(side) {
@@ -2969,8 +3281,10 @@ export const Taskbar = class extends EventEmitter {
       itemSizes: sizes,
       direction,
       epsilon: 1,
+      isRtl: this._isHorizontalRtl(),
     })
 
+    adjustment.remove_transition?.('value')
     adjustment.ease(target, {
       duration: 240,
       mode: Clutter.AnimationMode.EASE_OUT_EXPO,
@@ -2990,10 +3304,21 @@ export const Taskbar = class extends EventEmitter {
     this._lastLayoutAvail = availableSize
 
     const descriptors = this._buildItemDescriptors()
+    if (this._mruSeq.size > 0) {
+      const liveMruKeys = new Set()
+      for (const d of descriptors) {
+        if (d.window) liveMruKeys.add(`w:${d.window.get_id()}`)
+        const aId = d.app?.get_id?.()
+        if (aId) liveMruKeys.add(aId)
+      }
+      for (const key of this._mruSeq.keys()) {
+        if (!liveMruKeys.has(key)) this._mruSeq.delete(key)
+      }
+    }
     this._syncNotifSubscriptions(descriptors)
 
     const mode = this._getOverflowMode()
-    const dividerEnabled = SETTINGS.get_boolean('taskbar-overflow-pinned-divider')
+    const dividerEnabled = Boolean(this._dividerEnabled)
     const dividerWidth = dividerEnabled ? 10 : 0
 
     if (mode === OverflowMode.NONE) {
@@ -3055,6 +3380,46 @@ export const Taskbar = class extends EventEmitter {
         descriptors.some((d) => d.isPinned) &&
         descriptors.some((d) => !d.isPinned && d.isRunning)
 
+      let extraItemSize = 0
+      const vertical = this.dtpPanel.geom.vertical
+      if (!this.isGroupApps && !vertical && descriptors.length > 0) {
+        const totalCurrentW =
+          descriptors.reduce((sum, d) => sum + d.width, 0) +
+          (hasDivider ? dividerWidth : 0)
+        const nextFull = this.fullScrollView
+          ? totalCurrentW > availableSize - 4
+            ? 1
+            : 0
+          : totalCurrentW > availableSize
+            ? 1
+            : 0
+        if (this.fullScrollView !== nextFull) {
+          this.fullScrollView = nextFull
+          this._getAppIcons().forEach((a) => a.updateTitleStyle?.())
+        }
+        const curSlot =
+          (this._squeezeState?.iconSize ?? baseIconSize) +
+          2 * (this._squeezeState?.padding ?? basePadding) +
+          2 * (this._squeezeState?.margin ?? baseMargin)
+        let sumExtra = 0
+        let measured = 0
+        for (const d of descriptors) {
+          if (d.itemContainer.visible) {
+            let [, natW] = d.itemContainer[this.dtpPanel.sizeFunc](-1)
+            if (d.itemContainer.has_style_class_name('dtp-running-group-start')) {
+              natW = Math.max(0, natW - dividerWidth)
+            }
+            if (Number.isFinite(natW) && natW > curSlot) {
+              sumExtra += natW - curSlot
+            }
+            measured++
+          }
+        }
+        if (measured > 0) {
+          extraItemSize = Math.round(sumExtra / measured)
+        }
+      }
+
       const squeeze = computeElasticSqueeze({
         availableSize,
         itemCount: descriptors.length,
@@ -3065,8 +3430,11 @@ export const Taskbar = class extends EventEmitter {
         minPadding: 2,
         minMargin: 0,
         dividerSize: hasDivider ? dividerWidth : 0,
-        prevIconSize:
-          this._squeezeState?.stage === 2 ? this._squeezeState.iconSize : null,
+        prevStage: this._squeezeState?.stage ?? 0,
+        prevMargin: this._squeezeState?.margin ?? null,
+        prevPadding: this._squeezeState?.padding ?? null,
+        prevIconSize: this._squeezeState?.iconSize ?? null,
+        extraItemSize,
         hysteresisPx: 4,
       })
       this._squeezeState = squeeze
@@ -3078,14 +3446,20 @@ export const Taskbar = class extends EventEmitter {
         this._appliedSqueezePad = squeeze.padding
         this._appliedSqueezeMargin = squeeze.margin
         this._getAppIcons().forEach((a) => a._setAppIconPadding())
-        this._showAppsIconWrapper?.setShowAppsPadding?.()
       }
 
       this._adjustIconSize()
 
       if (squeeze.needsFallback) {
+        const fanDescriptors = descriptors.map((d) => ({
+          ...d,
+          width:
+            !this.isGroupApps && !vertical
+              ? Math.min(d.width, squeeze.slotSize)
+              : squeeze.slotSize,
+        }))
         this._applyStackedFanPartition(
-          descriptors,
+          fanDescriptors,
           availableSize,
           squeeze.slotSize,
           dividerWidth,

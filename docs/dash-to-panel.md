@@ -21,6 +21,7 @@ Dash to Panel (DTP) là extension thay thế dash của GNOME Shell bằng một
 - Secondary menu (right-click) với tuỳ biến
 - Show Desktop button
 - App icon hover animation (RIPPLE, PLANK, SIMPLE)
+- Taskbar Overflow 3 chế độ (Stacked Fan với Curved Fan Tree, Page Snap + Micro-Rail, Elastic Squeeze) + Elastic Centering + Glass Hairline Divider + Ambient Notification Beacon
 - Media player controller (sub-module Advanced Media Controller)
 
 ---
@@ -44,7 +45,9 @@ alienware-dash-to-panel@hsx2coder/
 ├── panelSettings.js          ← Panel settings manager
 ├── panelStyle.js             ← CSS styling manager
 ├── panelPositions.js         ← Position calculations
-├── taskbar.js                ← Taskbar rendering
+├── taskbar.js                ← Taskbar rendering & overflow orchestration
+├── taskbarOverflowLogic.js   ← Pure ES module: Elastic Centering, Squeeze, MRU Partition, Page Snap, Curved Fan geometry
+├── overflowFan.js            ← Curved Fan Tree overlay (shared by Stacked Fan & Page Snap)
 ├── appIcons.js               ← Application icon rendering
 ├── confirmDialog.js          ← Dialog xác nhận cho hành động phá huỷ (mục 4.2.1)
 ├── aloneProcesses.js         ← Quét/kill app scope bị bỏ rơi (mục 4.2.1)
@@ -64,7 +67,7 @@ alienware-dash-to-panel@hsx2coder/
 
 ## 3. GSchema Keys
 
-Schema: `org.gnome.shell.extensions.dash-to-panel` (250 keys)
+Schema: `org.gnome.shell.extensions.dash-to-panel` (259 keys)
 Sub-schema: `org.gnome.shell.extensions.advanced-media-controller` (~30 keys)
 
 ### 3.1 Panel Appearance
@@ -134,6 +137,19 @@ Sub-schema: `org.gnome.shell.extensions.advanced-media-controller` (~30 keys)
 | `animate-appicon-hover-animation-type` | s | 'RIPPLE' | Animation type: RIPPLE, PLANK, SIMPLE |
 | `animate-appicon-hover-animation-zoom` | (dict) | {'RIPPLE':1.35, ...} | Zoom factor per type |
 | `animate-appicon-hover-animation-duration` | (dict) | {'RIPPLE':225, ...} | Duration (ms) per type |
+
+### 3.7.1 Taskbar Overflow
+
+| Key | Type | Default | Mô tả |
+|-----|------|---------|-------|
+| `taskbar-overflow-mode` | enum (`taskbarOverflowMode`: NONE/STACKED_FAN/PAGE_SNAP/ELASTIC_SQUEEZE) | `'STACKED_FAN'` | Chế độ xử lý tràn Taskbar |
+| `taskbar-overflow-elastic-centering` | b | true | Trượt đàn hồi về khoảng trống lệch bên khi căn giữa (`CENTERED_MONITOR`) trước khi nén/tràn |
+| `taskbar-overflow-pinned-divider` | b | true | Vách kính mảnh phân tách nhóm Pinned \| Running |
+| `taskbar-overflow-urgent-beacon` | b | true | Nút tràn phát sáng/hiện chấm đỏ khi app ẩn có thông báo hoặc urgent |
+| `taskbar-overflow-mru-priority` | b | true | Ưu tiên giữ app đang focus / vừa chạy trên thanh chính ở chế độ Stacked Fan |
+| `taskbar-overflow-fan-hover-open` | b | true | Mở Curved Fan Tree khi rê chuột vào nút Mini-Stack hoặc chevron mép |
+| `taskbar-overflow-fan-max-items` | i (5–15) | 10 | Số mục tối đa hiển thị trên một trang cung quạt |
+| `taskbar-overflow-squeeze-min-icon-size` | i (16–36) | 22 | Kích thước icon tối thiểu (px) trong Elastic Squeeze trước khi fallback sang Stacked Fan |
 
 ### 3.8 Media Controller (sub-schema)
 
@@ -260,6 +276,7 @@ _mediaController.enable()
 - Show window preview: enabled
 - Multi-monitor: enabled
 - Animation type: RIPPLE
+- Taskbar overflow mode: STACKED_FAN (Elastic Centering, Glass Hairline Divider, Ambient Notification Beacon, MRU priority enabled)
 - Transparency: opaque
 
 ---
@@ -276,5 +293,5 @@ _mediaController.enable()
 ## 8. References
 
 - Source gốc: https://github.com/home-sweet-gnome/dash-to-panel
-- Schema enum values: 11 enums (appiconStyle, dotStyle, clickAction, scrollAction, position, proximityBehavior, fontWeicht, hotkeyPrefix, hotkeyOverlay, hotkeyNumberKeys, appIconHoverAnimationType)
+- Schema enum values: 12 enums (appiconStyle, dotStyle, clickAction, scrollAction, position, proximityBehavior, fontWeight, hotkeyPrefix, hotkeyOverlay, hotkeyNumberKeys, appIconHoverAnimationType, taskbarOverflowMode)
 - Dconf path: `/org/gnome/shell/extensions/dash-to-panel/`

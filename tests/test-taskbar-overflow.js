@@ -36,6 +36,24 @@ function assertInsideMonitor(assert, x, y, monitorRect, label) {
     );
 }
 
+function readModuleText(relPath) {
+    const path = `${GLib.get_current_dir()}/${relPath}`;
+    const [ok, bytes] = GLib.file_get_contents(path);
+    if (!ok)
+        throw new Error(`Failed to read ${relPath}`);
+    return new TextDecoder().decode(bytes);
+}
+
+function sliceBetween(src, startMarker, endMarker) {
+    const start = src.indexOf(startMarker);
+    if (start === -1)
+        throw new Error(`Start marker not found: ${startMarker}`);
+    const end = endMarker ? src.indexOf(endMarker, start + startMarker.length) : src.length;
+    if (end === -1)
+        throw new Error(`End marker not found: ${endMarker}`);
+    return src.slice(start, end);
+}
+
 export function run({ assert, assertEqual }) {
     return [
         // ── 1. OverflowMode ────────────────────────────────────────────────
@@ -1036,8 +1054,182 @@ export function run({ assert, assertEqual }) {
             assert(pushIdx !== -1 && pivotIdx !== -1 && pushIdx < pivotIdx,
                 'this._rows.push(row) must happen before row.set_pivot_point() to prevent orphan leaks');
             assert(
-                src.includes('_computeItemsFingerprint') && src.includes('if (nextFp === this._itemsFingerprint) return'),
+                src.includes('_computeItemsFingerprint') &&
+                    src.includes('if (nextFp === this._itemsFingerprint && !anchorMoved) return'),
                 'updateItems must deduplicate unchanged item refreshes via fingerprint guard',
+            );
+            assert(
+                !src.includes('Utils.trackChrome(row') && !src.includes('Utils.trackChrome(moreBtn'),
+                'overflowFan.js must not call per-row Utils.trackChrome on animated children',
+            );
+            assert(
+                src.includes('_openedByHover') && src.includes('promoteFromHover'),
+                'overflowFan.js must support _openedByHover click promotion and Escape handling',
+            );
+        }],
+
+        ['computeElasticSqueeze: multi-stage hysteresis (3->2, 2->1, 1->0) and extraItemSize ungrouped support', () => {
+            // minSlot = 22 + 4 = 26 -> 10 * 26 = 260. At 262 (< 260 + 4), prevStage=3 must hold Stage 3!
+            const holdStage3 = computeElasticSqueeze({
+                availableSize: 262,
+                itemCount: 10,
+                baseIconSize: 36,
+                basePadding: 6,
+                baseMargin: 4,
+                minIconSize: 22,
+                minPadding: 2,
+                minMargin: 0,
+                prevStage: 3,
+                prevIconSize: 22,
+                prevPadding: 2,
+                prevMargin: 0,
+                hysteresisPx: 4,
+            });
+            assertEqual(holdStage3.stage, 3, 'hysteresis holds Stage 3 within 4px of minTotal');
+            assertEqual(holdStage3.needsFallback, true, 'needsFallback remains true in Stage 3 hold');
+
+            // At 265 (>= 260 + 4), Stage 3 -> Stage 2 succeeds
+            const relaxTo2 = computeElasticSqueeze({
+                availableSize: 265,
+                itemCount: 10,
+                baseIconSize: 36,
+                basePadding: 6,
+                baseMargin: 4,
+                minIconSize: 22,
+                minPadding: 2,
+                minMargin: 0,
+                prevStage: 3,
+                prevIconSize: 22,
+                prevPadding: 2,
+                prevMargin: 0,
+                hysteresisPx: 4,
+            });
+            assertEqual(relaxTo2.stage, 2, 'Stage 3 relaxes to Stage 2 once minTotal + hysteresis is cleared');
+
+            // minPadTotal = 10 * 40 = 400. At 402 (< 400 + 4), prevStage=2 holds Stage 2!
+            const holdStage2 = computeElasticSqueeze({
+                availableSize: 402,
+                itemCount: 10,
+                baseIconSize: 36,
+                basePadding: 6,
+                baseMargin: 4,
+                minIconSize: 22,
+                minPadding: 2,
+                minMargin: 0,
+                prevStage: 2,
+                prevIconSize: 35,
+                prevPadding: 2,
+                prevMargin: 0,
+                hysteresisPx: 4,
+            });
+            assertEqual(holdStage2.stage, 2, 'hysteresis holds Stage 2 within 4px of minPadTotal');
+
+            // baseTotal = 10 * 56 = 560. At 562 (< 560 + 4), prevStage=1 holds Stage 1!
+            const holdStage1 = computeElasticSqueeze({
+                availableSize: 562,
+                itemCount: 10,
+                baseIconSize: 36,
+                basePadding: 6,
+                baseMargin: 4,
+                minIconSize: 22,
+                minPadding: 2,
+                minMargin: 0,
+                prevStage: 1,
+                prevMargin: 3,
+                prevPadding: 6,
+                hysteresisPx: 4,
+            });
+            assertEqual(holdStage1.stage, 1, 'hysteresis holds Stage 1 within 4px of baseTotal');
+
+            // extraItemSize = 100 adds 100px per ungrouped window item
+            const ungrouped = computeElasticSqueeze({
+                availableSize: 1200,
+                itemCount: 10,
+                baseIconSize: 36,
+                basePadding: 6,
+                baseMargin: 4,
+                extraItemSize: 100,
+            });
+            assert(ungrouped.isSqueezed, '10 items at baseSlot 156 > 1200 triggers squeeze');
+            assertEqual(ungrouped.slotSize, ungrouped.iconSize + 2 * ungrouped.padding + 2 * ungrouped.margin + 100,
+                'slotSize includes extraItemSize');
+        }],
+
+        ['computePageSnapState & computePageSnapTarget: horizontal RTL normalization', () => {
+            // 10 items of 50px in RTL order (item 0 at [450, 500], item 9 at [0, 50])
+            const rtlOffsets = [450, 400, 350, 300, 250, 200, 150, 100, 50, 0];
+            const sizes = Array(10).fill(50);
+
+            // At logical START (rightmost edge): scrollValue = 300 (showing [300, 500] = items 0..3)
+            const atStart = computePageSnapState({
+                scrollValue: 300,
+                upper: 500,
+                pageSize: 200,
+                itemOffsets: rtlOffsets,
+                itemSizes: sizes,
+                isRtl: true,
+            });
+            assertEqual(atStart.canScrollPrev, false, 'RTL start cannot scroll prev');
+            assertEqual(atStart.canScrollNext, true, 'RTL start can scroll next');
+            assertEqual(atStart.hiddenPrevCount, 0, 'RTL start has 0 hidden prev');
+            assertEqual(atStart.hiddenNextIndices.join(','), '4,5,6,7,8,9', 'RTL start hides items 4..9 off left');
+            assertEqual(atStart.railThumbStart, 0, 'RTL start logical railThumbStart is 0');
+
+            // Next snap in RTL advances toward left edge (scrollValue < 300)
+            const nextVal = computePageSnapTarget({
+                scrollValue: 300,
+                upper: 500,
+                pageSize: 200,
+                itemOffsets: rtlOffsets,
+                itemSizes: sizes,
+                direction: +1,
+                isRtl: true,
+            });
+            assertEqual(nextVal, 100, 'RTL forward snap moves scrollValue from 300 to 100');
+
+            // Prev snap from 100 returns cleanly to start (300)
+            const prevVal = computePageSnapTarget({
+                scrollValue: 100,
+                upper: 500,
+                pageSize: 200,
+                itemOffsets: rtlOffsets,
+                itemSizes: sizes,
+                direction: -1,
+                isRtl: true,
+            });
+            assertEqual(prevVal, 300, 'RTL backward snap returns to start 300');
+        }],
+
+        ['computeCurvedFanLayout: TOP wrap uses Start label and windowSize=1 prevents morePill overlap', () => {
+            const top = computeCurvedFanLayout({
+                totalCount: 15,
+                scrollOffset: 99,
+                maxVisible: 5,
+                anchorX: 1600,
+                anchorY: 44,
+                monitorRect: { x: 0, y: 0, width: 1920, height: 1080 },
+                panelPosition: 'TOP',
+                triggerSide: 'END',
+            });
+            assertEqual(top.dirY, 1, 'TOP panel returns dirY = 1');
+            assertEqual(top.morePill.isWrap, true, 'TOP wrapped');
+            assert(top.morePill.label.includes('Start'), 'TOP wrap label mentions Start');
+
+            const tiny = computeCurvedFanLayout({
+                totalCount: 4,
+                scrollOffset: 0,
+                maxVisible: 5,
+                anchorX: 1800,
+                anchorY: 110,
+                monitorRect: { x: 0, y: 0, width: 1920, height: 120 },
+                panelPosition: 'BOTTOM',
+                triggerSide: 'END',
+                itemHeight: 44,
+            });
+            assertEqual(tiny.items.length, 1, 'tiny height clamps windowSize to 1');
+            assert(
+                Math.abs(tiny.morePill.y - tiny.items[0].y) >= 20,
+                `morePill.y (${tiny.morePill.y}) must not overlap items[0].y (${tiny.items[0].y})`,
             );
         }],
 
@@ -1083,6 +1275,394 @@ export function run({ assert, assertEqual }) {
                 assertEqual(res.badgeText, '', `${flag}: badgeText empty when count 0`);
                 assertEqual(res.active, true, `${flag}: active true when urgent`);
             }
+        }],
+
+        // ── 10. Hardened pure-logic cycles & multi-edge coverage ───────────
+        ['computeElasticSqueeze: full 0->1->2->3->2->1->0 cycle and ungrouped extraItemSize Stage 3 fallback', () => {
+            const baseArgs = {
+                itemCount: 10,
+                baseIconSize: 36,
+                basePadding: 6,
+                baseMargin: 4,
+                minIconSize: 22,
+                minPadding: 2,
+                minMargin: 0,
+                hysteresisPx: 4,
+            };
+            const stepFrom = (availableSize, prev) => computeElasticSqueeze({
+                ...baseArgs,
+                availableSize,
+                prevStage: prev ? prev.stage : 0,
+                prevMargin: prev ? prev.margin : null,
+                prevPadding: prev ? prev.padding : null,
+                prevIconSize: prev ? prev.iconSize : null,
+            });
+
+            const s0 = stepFrom(600, null);
+            assertEqual(s0.stage, 0, 'cycle starts at stage 0');
+            const s1a = stepFrom(520, s0);
+            assertEqual(s1a.stage, 1, '0 -> 1 margin compression');
+            const s1b = stepFrom(440, s1a);
+            assertEqual(s1b.stage, 1, '1a -> 1b padding compression');
+            const s2 = stepFrom(330, s1b);
+            assertEqual(s2.stage, 2, '1 -> 2 icon shrink');
+            const s3 = stepFrom(240, s2);
+            assertEqual(s3.stage, 3, '2 -> 3 fallback');
+            assertEqual(s3.needsFallback, true, 'stage 3 sets needsFallback');
+
+            const hold3 = stepFrom(262, s3);
+            assertEqual(hold3.stage, 3, 'hysteresis holds stage 3 at 262 (< 264)');
+            const relax2 = stepFrom(265, hold3);
+            assertEqual(relax2.stage, 2, '3 -> 2 relaxation at 265 (>= 264)');
+            const hold2 = stepFrom(402, relax2);
+            assertEqual(hold2.stage, 2, 'hysteresis holds stage 2 at 402 (< 404)');
+            const relax1 = stepFrom(405, hold2);
+            assertEqual(relax1.stage, 1, '2 -> 1 relaxation at 405 (>= 404)');
+            const hold1 = stepFrom(562, relax1);
+            assertEqual(hold1.stage, 1, 'hysteresis holds stage 1 at 562 (< 564)');
+            const relax0 = stepFrom(565, hold1);
+            assertEqual(relax0.stage, 0, '1 -> 0 relaxation at 565 (>= 564)');
+            assertEqual(relax0.isSqueezed, false, 'stage 0 clears isSqueezed');
+
+            // Ungrouped extraItemSize=100 Stage 3 fallback: minSlot = 22 + 4 + 100 = 126 -> 10 * 126 = 1260
+            const ungroupedFallback = computeElasticSqueeze({
+                ...baseArgs,
+                availableSize: 1200,
+                extraItemSize: 100,
+            });
+            assertEqual(ungroupedFallback.stage, 3, 'ungrouped extraItemSize triggers Stage 3 fallback');
+            assertEqual(ungroupedFallback.needsFallback, true, 'ungrouped Stage 3 needsFallback');
+            assertEqual(ungroupedFallback.slotSize, 126, 'ungrouped Stage 3 slotSize includes extraItemSize');
+            assertEqual(ungroupedFallback.totalNeeded, 1260, 'ungrouped Stage 3 totalNeeded');
+        }],
+
+        ['computePageSnapState & computePageSnapTarget: RTL START, MID, END states and edge clamping', () => {
+            const rtlOffsets = [450, 400, 350, 300, 250, 200, 150, 100, 50, 0];
+            const sizes = Array(10).fill(50);
+
+            // START (scrollValue = 300)
+            const start = computePageSnapState({
+                scrollValue: 300,
+                upper: 500,
+                pageSize: 200,
+                itemOffsets: rtlOffsets,
+                itemSizes: sizes,
+                isRtl: true,
+            });
+            assertEqual(start.canScrollPrev, false, 'RTL START canScrollPrev false');
+            assertEqual(start.canScrollNext, true, 'RTL START canScrollNext true');
+            assertEqual(start.railThumbStart, 0, 'RTL START railThumbStart 0');
+            assertEqual(
+                computePageSnapTarget({
+                    scrollValue: 300,
+                    upper: 500,
+                    pageSize: 200,
+                    itemOffsets: rtlOffsets,
+                    itemSizes: sizes,
+                    direction: -1,
+                    isRtl: true,
+                }),
+                300,
+                'RTL START backward target clamps at 300',
+            );
+
+            // MID (scrollValue = 150 -> logical clampedScroll = 150, showing items 3..6)
+            const mid = computePageSnapState({
+                scrollValue: 150,
+                upper: 500,
+                pageSize: 200,
+                itemOffsets: rtlOffsets,
+                itemSizes: sizes,
+                isRtl: true,
+            });
+            assertEqual(mid.canScrollPrev, true, 'RTL MID canScrollPrev true');
+            assertEqual(mid.canScrollNext, true, 'RTL MID canScrollNext true');
+            assertEqual(mid.hiddenPrevIndices.join(','), '0,1,2', 'RTL MID hiddenPrevIndices');
+            assertEqual(mid.hiddenNextIndices.join(','), '7,8,9', 'RTL MID hiddenNextIndices');
+            assert(
+                mid.railThumbStart > 0 && mid.railThumbStart + mid.railThumbSize < 1 - 1e-6,
+                'RTL MID railThumbStart strictly interior',
+            );
+
+            // END (scrollValue = 0 -> showing items 6..9)
+            const end = computePageSnapState({
+                scrollValue: 0,
+                upper: 500,
+                pageSize: 200,
+                itemOffsets: rtlOffsets,
+                itemSizes: sizes,
+                isRtl: true,
+            });
+            assertEqual(end.canScrollPrev, true, 'RTL END canScrollPrev true');
+            assertEqual(end.canScrollNext, false, 'RTL END canScrollNext false');
+            assertEqual(end.hiddenPrevIndices.join(','), '0,1,2,3,4,5', 'RTL END hiddenPrevIndices');
+            assertEqual(end.hiddenNextCount, 0, 'RTL END hiddenNextCount 0');
+            assertClose(assert, end.railThumbStart + end.railThumbSize, 1, 1e-6, 'RTL END thumb reaches 1');
+            assertEqual(
+                computePageSnapTarget({
+                    scrollValue: 0,
+                    upper: 500,
+                    pageSize: 200,
+                    itemOffsets: rtlOffsets,
+                    itemSizes: sizes,
+                    direction: +1,
+                    isRtl: true,
+                }),
+                0,
+                'RTL END forward target clamps at 0',
+            );
+        }],
+
+        ['computeCurvedFanLayout: dirY across all 4 panel positions and TOP windowSize=1 non-overlap', () => {
+            const monitor = { x: 0, y: 0, width: 1920, height: 1080 };
+            assertEqual(
+                computeCurvedFanLayout({ totalCount: 4, anchorX: 1800, anchorY: 1032, monitorRect: monitor, panelPosition: 'BOTTOM' }).dirY,
+                -1,
+                'BOTTOM dirY = -1',
+            );
+            assertEqual(
+                computeCurvedFanLayout({ totalCount: 4, anchorX: 1800, anchorY: 44, monitorRect: monitor, panelPosition: 'TOP' }).dirY,
+                1,
+                'TOP dirY = +1',
+            );
+            assertEqual(
+                computeCurvedFanLayout({ totalCount: 4, anchorX: 44, anchorY: 180, monitorRect: monitor, panelPosition: 'LEFT' }).dirY,
+                1,
+                'LEFT upper half dirY = +1',
+            );
+            assertEqual(
+                computeCurvedFanLayout({ totalCount: 4, anchorX: 44, anchorY: 900, monitorRect: monitor, panelPosition: 'LEFT' }).dirY,
+                -1,
+                'LEFT lower half dirY = -1',
+            );
+            assertEqual(
+                computeCurvedFanLayout({ totalCount: 4, anchorX: 1876, anchorY: 180, monitorRect: monitor, panelPosition: 'RIGHT' }).dirY,
+                1,
+                'RIGHT upper half dirY = +1',
+            );
+            assertEqual(
+                computeCurvedFanLayout({ totalCount: 4, anchorX: 1876, anchorY: 900, monitorRect: monitor, panelPosition: 'RIGHT' }).dirY,
+                -1,
+                'RIGHT lower half dirY = -1',
+            );
+
+            const tinyTop = computeCurvedFanLayout({
+                totalCount: 4,
+                scrollOffset: 0,
+                maxVisible: 5,
+                anchorX: 1800,
+                anchorY: 10,
+                monitorRect: { x: 0, y: 0, width: 1920, height: 120 },
+                panelPosition: 'TOP',
+                triggerSide: 'END',
+                itemHeight: 44,
+            });
+            assertEqual(tinyTop.dirY, 1, 'TOP tiny height dirY = 1');
+            assertEqual(tinyTop.items.length, 1, 'TOP tiny height clamps windowSize to 1');
+            assert(
+                tinyTop.morePill.y - tinyTop.items[0].y >= 20,
+                `TOP morePill.y (${tinyTop.morePill.y}) must stay below items[0].y (${tinyTop.items[0].y})`,
+            );
+        }],
+
+        // ── 11. Hardened source-regression invariants ──────────────────────
+        ['Source regression (overflowFan.js): menu cleanup, pending deferral, smooth scroll, hover-bridge, Escape, LTR', () => {
+            const src = readModuleText('modules/alienware-dash-to-panel@hsx2coder/overflowFan.js');
+
+            assert(
+                !src.includes('Utils.trackChrome(row') &&
+                    !src.includes('Utils.trackChrome(moreBtn') &&
+                    !src.includes('untrackChrome('),
+                'no per-row trackChrome or untrackChrome calls',
+            );
+            assert(
+                src.includes('source._confirmDialogOwner = this'),
+                'context menu source tags _confirmDialogOwner',
+            );
+
+            const closeMenuBody = sliceBetween(src, '_closeActiveMenu(deferred = false) {', '_onScrollEvent(event) {');
+            const closeIdx = closeMenuBody.indexOf('menu.close(');
+            const removeIdx = closeMenuBody.indexOf('this._menuManager.removeMenu(menu)');
+            assert(closeIdx !== -1 && removeIdx !== -1 && closeIdx < removeIdx,
+                '_closeActiveMenu calls menu.close() before removeMenu(menu)');
+            assert(
+                closeMenuBody.includes('source._signalsHandler.destroy()') &&
+                    closeMenuBody.includes('source._signalsHandler = new Utils.GlobalSignalsHandler()'),
+                '_closeActiveMenu resets source._signalsHandler',
+            );
+            assert(
+                closeMenuBody.includes('this._pendingItems') && closeMenuBody.includes('this.updateItems(pending)'),
+                '_closeActiveMenu drains deferred _pendingItems',
+            );
+
+            const updateBody = sliceBetween(src, 'updateItems(items) {', 'this._renderLayout(');
+            assert(
+                updateBody.includes('if (this._activeMenu)') && updateBody.includes('this._pendingItems = items'),
+                'updateItems defers _pendingItems while _activeMenu is open',
+            );
+
+            const scrollBody = sliceBetween(src, '_onScrollEvent(event) {', null);
+            assert(
+                scrollBody.includes('GLib.get_monotonic_time()') && scrollBody.includes('this._fanScrollAcc'),
+                '_onScrollEvent uses GLib.get_monotonic_time() and _fanScrollAcc smooth scroll accumulator',
+            );
+
+            const insideBody = sliceBetween(src, '_isPointerInsideFanOrTrigger() {', '_installStageCapture() {');
+            assert(
+                insideBody.includes('Hover-bridge corridor') &&
+                    insideBody.includes('bx1') &&
+                    insideBody.includes('by1'),
+                '_isPointerInsideFanOrTrigger preserves hover-bridge corridor',
+            );
+
+            const promoteBody = sliceBetween(src, 'promoteFromHover() {', 'scheduleClose(');
+            assert(promoteBody.includes('this._openedByHover = false'), 'promoteFromHover clears _openedByHover');
+
+            const captureBody = sliceBetween(src, '_onStageCapturedEvent(event) {', 'open({');
+            assert(
+                captureBody.includes('!this._openedByHover || this._isPointerInsideFanOrTrigger()') &&
+                    captureBody.includes('shouldStop ? Clutter.EVENT_STOP : Clutter.EVENT_PROPAGATE'),
+                '_onStageCapturedEvent propagates Escape when _openedByHover and pointer is outside fan/trigger',
+            );
+
+            const buildRowBody = sliceBetween(src, '_buildFanRow(item, labelSide) {', '_buildMorePill(layout) {');
+            const buildMoreBody = sliceBetween(src, '_buildMorePill(layout) {', '_openSecondaryMenu(row, item) {');
+            assert(buildRowBody.includes('Clutter.TextDirection.LTR'), 'fan rows force Clutter.TextDirection.LTR');
+            assert(buildMoreBody.includes('Clutter.TextDirection.LTR'), 'fan morePill forces Clutter.TextDirection.LTR');
+        }],
+
+        ['Source regression (appIcons.js): ConfirmDialog owners, _hideApp guards, ShowAppsIconWrapper padding', () => {
+            const src = readModuleText('modules/alienware-dash-to-panel@hsx2coder/appIcons.js');
+
+            const confirmHide = sliceBetween(src, '_confirmHideApp(app) {', '_hideApp(app) {');
+            const confirmQuit = sliceBetween(src, '_confirmForceQuit() {', '_showAppProperty(');
+            assert(
+                confirmHide.includes('owner: this.sourceActor?._confirmDialogOwner ?? this'),
+                '_confirmHideApp passes sourceActor?._confirmDialogOwner ?? this',
+            );
+            assert(
+                confirmQuit.includes('owner: this.sourceActor?._confirmDialogOwner ?? this'),
+                '_confirmForceQuit passes sourceActor?._confirmDialogOwner ?? this',
+            );
+
+            const hideApp = sliceBetween(src, '_hideApp(app) {', '_confirmForceQuit() {');
+            assert(
+                hideApp.includes('!this.sourceActor._confirmDialogOwner') &&
+                    hideApp.includes('!this.sourceActor._isDestroyed') &&
+                    hideApp.includes('!this.sourceActor._destroyed'),
+                '_hideApp guards disposed actor and _confirmDialogOwner before destroy()',
+            );
+
+            const showAppsPad = sliceBetween(src, 'setShowAppsPadding() {', 'createMenu() {');
+            assert(
+                showAppsPad.includes('getIconPadding(this.realShowAppsIcon._dtpPanel)'),
+                'ShowAppsIconWrapper.setShowAppsPadding uses base getIconPadding',
+            );
+        }],
+
+        ['Source regression (intellihide.js): keeps panel visible while overflowFan._closing', () => {
+            const src = readModuleText('modules/alienware-dash-to-panel@hsx2coder/intellihide.js');
+            const body = sliceBetween(src, '_checkIfShouldBeVisible(fromRevealMechanism) {', '_checkIfGrab() {');
+            assert(
+                body.includes('this._dtpPanel.taskbar.overflowFan?.opened') &&
+                    body.includes('this._dtpPanel.taskbar.overflowFan?._closing'),
+                'intellihide holds panel visible on overflowFan?.opened || overflowFan?._closing',
+            );
+        }],
+
+        ['Source regression (panel.js): fullMonitorSpan before geom.dynamic shrink and cached _elasticCenteringEnabled', () => {
+            const src = readModuleText('modules/alienware-dash-to-panel@hsx2coder/panel.js');
+            const allocBody = sliceBetween(src, 'vfunc_allocate(box) {', 'let allocateGroup =');
+            const fullAllocBody = sliceBetween(src, 'vfunc_allocate(box) {', '_samePanelBoxPadding(a, b) {');
+            assert(
+                allocBody.includes('const fullMonitorSpan = box[this.varCoord.c2] - box[this.varCoord.c1]'),
+                'vfunc_allocate captures fullMonitorSpan before geom.dynamic shrinks box',
+            );
+            const spanIdx = fullAllocBody.indexOf('const fullMonitorSpan =');
+            const dynamicIdx = fullAllocBody.indexOf('if (this.geom.dynamic && this._elementGroups.length == 1)');
+            assert(spanIdx !== -1 && dynamicIdx !== -1 && spanIdx < dynamicIdx,
+                'fullMonitorSpan is captured before geom.dynamic branch');
+            assert(
+                fullAllocBody.includes('this._elasticCenteringEnabled') &&
+                    !fullAllocBody.includes('SETTINGS.get_boolean') &&
+                    !fullAllocBody.includes('SETTINGS.get_int'),
+                'vfunc_allocate reads cached _elasticCenteringEnabled without GSettings reads',
+            );
+        }],
+
+        ['Source regression (taskbar.js): GPU rail translation, cached page-snap, no Date.now, window MRU, stack key, DND', () => {
+            const src = readModuleText('modules/alienware-dash-to-panel@hsx2coder/taskbar.js');
+
+            const setThumb = sliceBetween(src, 'setThumbRatios(startFrac, sizeFrac) {', 'vfunc_allocate(box) {');
+            const steadyBranch = setThumb.slice(setThumb.indexOf('if (thumbLen !== this._lastThumbLen)'));
+            assert(
+                steadyBranch.includes('this._thumb.translation_x = thumbPos') &&
+                    steadyBranch.includes('this._thumb.translation_y = thumbPos'),
+                'OverflowRailActor.setThumbRatios updates GPU translation_x/translation_y on steady thumbLen',
+            );
+            assert(
+                steadyBranch.indexOf('this.queue_relayout()') < steadyBranch.indexOf('this._thumb.translation_y = thumbPos'),
+                'steady thumbLen translation branch does not call queue_relayout()',
+            );
+
+            const scrollOnly = sliceBetween(src, '_updatePageSnapScrollViewOnly(adjustment) {', '_updatePageSnapState(descriptors) {');
+            assert(
+                scrollOnly.includes('this._cachedPageSnapOffsets') &&
+                    scrollOnly.includes('this._cachedPageSnapSizes') &&
+                    scrollOnly.includes('this._pageSnapDescriptors') &&
+                    scrollOnly.includes('relayoutRail: false'),
+                '_updatePageSnapScrollViewOnly uses cached descriptors/offsets and skips rail relayout',
+            );
+
+            assert(!src.includes('Date.now()'), 'taskbar.js must not call Date.now()');
+
+            assert(
+                src.includes('`w:${win.get_id()}`') && src.includes('this._mruSeq.get(mruKey)'),
+                'taskbar.js tracks window-keyed _mruSeq entries',
+            );
+            const applyOverflow = sliceBetween(src, '_applyOverflowLayout() {', 'const mode = this._getOverflowMode()');
+            assert(
+                applyOverflow.includes('liveMruKeys') && applyOverflow.includes('this._mruSeq.delete(key)'),
+                '_applyOverflowLayout prunes stale _mruSeq keys',
+            );
+
+            const stackBtn = sliceBetween(src, '_updateOverflowStackButton(hiddenDescriptors) {', '_syncNotifSubscriptions(');
+            assert(
+                stackBtn.includes('hiddenDescriptors.slice(0, 4)') && stackBtn.includes('this._lastStackKey'),
+                '_updateOverflowStackButton keys 4-item preview via _lastStackKey',
+            );
+
+            const dragOver = sliceBetween(src, 'handleDragOver(source, actor, x, y) {', 'acceptDrop(source) {');
+            assert(
+                dragOver.includes('const realSourceIndex = allAppIcons.indexOf(source)') &&
+                    dragOver.includes('this._dragInfo = [realSourceIndex, source]') &&
+                    dragOver.includes('this._dragInfo[0] !== realSourceIndex'),
+                'DND handleDragOver tracks realSourceIndex against allAppIcons',
+            );
+        }],
+
+        ['Source regression (prefs.js & stylesheet.css): overflow sync/disconnect and rail CSS invariants', () => {
+            const prefsSrc = readModuleText('modules/alienware-dash-to-panel@hsx2coder/prefs.js');
+            const overflowSection = sliceBetween(
+                prefsSrc,
+                'const overflowSignalIds = [',
+                "get_object('taskbar_overflow_options_button')",
+            );
+            assert(
+                overflowSection.includes("'changed::taskbar-overflow-mode'") &&
+                    overflowSection.includes("'changed::taskbar-overflow-fan-max-items'") &&
+                    overflowSection.includes("'changed::taskbar-overflow-squeeze-min-icon-size'"),
+                'prefs.js binds two-way overflow settings listeners',
+            );
+            assert(
+                overflowSection.includes("this.notebook.connect('close-request'") &&
+                    overflowSection.includes('this._settings.disconnect(sigId)'),
+                'prefs.js disconnects overflow settings listeners on close-request',
+            );
+
+            const cssSrc = readModuleText('modules/alienware-dash-to-panel@hsx2coder/stylesheet.css');
+            assert(!cssSrc.includes('.scrollview-fade'), 'stylesheet.css must not keep dead .scrollview-fade rule');
+            assert(cssSrc.includes('.dtp-overflow-rail-track'), 'stylesheet.css defines .dtp-overflow-rail-track');
         }],
     ];
 }
