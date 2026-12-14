@@ -1888,5 +1888,176 @@ export function run({ assert, assertEqual }) {
                 'BoxTaskbarOverflowOptions.ui defines fan icon size adjustment and spinbutton',
             );
         }],
+
+        // ── 13. Curved Fan <-> TaskbarAppIcon parity ──────────────────────
+        ['classifyFanPress: modalGroup (ConfirmDialog / ModalDialog) returns inside while unrelated stays outside', () => {
+            const modalGroup = { id: 'modalDialogGroup', parent: null };
+            const confirmDialog = { id: 'confirmDialog', parent: modalGroup };
+            const confirmBtn = { id: 'confirmButton', parent: confirmDialog };
+            const row = { id: 'row', parent: null };
+            const unrelated = { id: 'desktopActor', parent: null };
+
+            const isDescendantOf = (actor, ancestor) => {
+                let cur = actor;
+                while (cur) {
+                    if (cur === ancestor) return true;
+                    cur = cur.parent || null;
+                }
+                return false;
+            };
+
+            const ctx = {
+                rows: [row],
+                modalGroup,
+                isDescendantOf,
+            };
+
+            assertEqual(classifyFanPress({ ...ctx, target: modalGroup }), 'inside', 'direct modalGroup returns inside');
+            assertEqual(classifyFanPress({ ...ctx, target: confirmBtn }), 'inside', 'modalGroup descendant returns inside');
+            assertEqual(classifyFanPress({ ...ctx, target: unrelated }), 'outside', 'unrelated actor returns outside');
+            assertEqual(classifyFanPress({ ...ctx, target: null }), 'unknown', 'null target still returns unknown');
+        }],
+
+        ['Source regression (taskbar.js & appIcons.js): delegate passing, disablePreview guard, mapped launch animation', () => {
+            const taskbarSrc = readModuleText('modules/alienware-dash-to-panel@hsx2coder/taskbar.js');
+            const stackBody = sliceBetween(
+                taskbarSrc,
+                '_updateOverflowStackButton(hiddenDescriptors) {',
+                '_syncNotifSubscriptions(',
+            );
+            const pageSnapHiddenBody = sliceBetween(
+                taskbarSrc,
+                '_getPageSnapHiddenFanItems(side) {',
+                '_snapPage(direction) {',
+            );
+            assert(stackBody.includes('appIcon: d.delegate'), '_updateOverflowStackButton passes appIcon: d.delegate');
+            assert(
+                pageSnapHiddenBody.includes('appIcon: d.delegate'),
+                '_getPageSnapHiddenFanItems passes appIcon: d.delegate',
+            );
+
+            const appIconsSrc = readModuleText('modules/alienware-dash-to-panel@hsx2coder/appIcons.js');
+            const activateBody = sliceBetween(
+                appIconsSrc,
+                'activate(button, modifiers, handleAsGrouped, options = null) {',
+                '_launchNewInstance(ctrlPressed) {',
+            );
+            assert(
+                activateBody.includes('const { disablePreview = false } = options || {}'),
+                'TaskbarAppIcon.activate unpacks { disablePreview = false }',
+            );
+            const togglePreviewBody = sliceBetween(activateBody, "case 'TOGGLE-SHOWPREVIEW':", "case 'TOGGLE-CYCLE':");
+            const disableIdx = togglePreviewBody.indexOf('else if (disablePreview)');
+            const previewOpenIdx = togglePreviewBody.indexOf('this._previewMenu.open(this)');
+            assert(
+                disableIdx !== -1 && previewOpenIdx !== -1 && disableIdx < previewOpenIdx,
+                'TOGGLE-SHOWPREVIEW handles disablePreview before _previewMenu.open(this)',
+            );
+
+            const launchBody = sliceBetween(appIconsSrc, '_launchNewInstance(ctrlPressed) {', '_updateWindows() {');
+            assert(
+                launchBody.includes('this.mapped') && launchBody.includes('this.animateLaunch()'),
+                '_launchNewInstance guards animateLaunch() with this.mapped',
+            );
+        }],
+
+        ['Source regression (overflowFan.js): TaskbarAppIcon parity, modalGroup, menu lifecycle, keyboard nav, touch timers', () => {
+            const fanSrc = readModuleText('modules/alienware-dash-to-panel@hsx2coder/overflowFan.js');
+
+            // 1. modalDialogGroup passed to classifyFanPress & deferred _closeActiveMenu(true) in capture/close
+            const captureBody = sliceBetween(fanSrc, '_onStageCapturedEvent(event) {', 'open({');
+            assert(
+                captureBody.includes('modalGroup: Main.layoutManager?.modalDialogGroup ?? null'),
+                '_onStageCapturedEvent passes modalDialogGroup to classifyFanPress',
+            );
+            assert(
+                captureBody.includes('this._closeActiveMenu(true)'),
+                '_onStageCapturedEvent uses deferred _closeActiveMenu(true)',
+            );
+
+            const closeBody = sliceBetween(fanSrc, 'close(immediate = false) {', '_clearRows() {');
+            assert(
+                closeBody.includes('this._closeActiveMenu(!immediate && !this._destroyed)'),
+                'close(false) defers menu destruction via _closeActiveMenu(!immediate && !this._destroyed)',
+            );
+
+            // 2. updateItems checks _activeMenu BEFORE empty items guard
+            const updateBody = sliceBetween(fanSrc, 'updateItems(items) {', 'this._renderLayout(');
+            const activeMenuIdx = updateBody.indexOf('if (this._activeMenu)');
+            const emptyItemsIdx = updateBody.indexOf('if (!items || items.length === 0)');
+            assert(
+                activeMenuIdx !== -1 && emptyItemsIdx !== -1 && activeMenuIdx < emptyItemsIdx,
+                'updateItems checks if (this._activeMenu) before !items || items.length === 0',
+            );
+
+            // 3. Click delegation through item.appIcon.activate(..., { disablePreview: true })
+            const activateBody = sliceBetween(
+                fanSrc,
+                '_activateItem(',
+                '_openSecondaryMenu(row, item) {',
+            );
+            assert(
+                activateBody.includes('item.appIcon.activate(') && activateBody.includes('disablePreview: true'),
+                '_activateItem delegates through item.appIcon.activate(..., { disablePreview: true })',
+            );
+
+            // 4. menu.itemActivated hook auto-closes fan, and vertical panels anchor menu on row
+            const menuBody = sliceBetween(
+                fanSrc,
+                '_openSecondaryMenu(row, item) {',
+                '_flushPendingMenuDestroys() {',
+            );
+            assert(
+                menuBody.includes('menu.itemActivated') &&
+                    menuBody.includes('menu._dtpItemActivated = true') &&
+                    menuBody.includes('if (wasActivated)') &&
+                    menuBody.includes('this.close(false)'),
+                '_openSecondaryMenu hooks menu.itemActivated to auto-close fan',
+            );
+            assert(
+                menuBody.includes("const isVertical = panelPos === 'LEFT' || panelPos === 'RIGHT'") &&
+                    menuBody.includes('const source = isVertical ? row : row._iconBox'),
+                '_openSecondaryMenu anchors vertical panel context menus cleanly on row',
+            );
+
+            // 5. Keyboard navigation (Up/Down/Enter/Space/Menu/Shift+F10) & popup-menu signal
+            assert(
+                captureBody.includes('Clutter.KEY_Up') &&
+                    captureBody.includes('Clutter.KEY_Down') &&
+                    captureBody.includes('Clutter.KEY_Return') &&
+                    captureBody.includes('Clutter.KEY_KP_Enter') &&
+                    captureBody.includes('Clutter.KEY_space') &&
+                    captureBody.includes('Clutter.KEY_Menu'),
+                '_onStageCapturedEvent handles Up/Down/Enter/Space/Menu keyboard navigation',
+            );
+
+            const rowBuildBody = sliceBetween(fanSrc, '_buildFanRow(item, labelSide) {', '_buildMorePill(layout) {');
+            assert(
+                rowBuildBody.includes("row.connect('popup-menu'") &&
+                    rowBuildBody.includes("row.connect('touch-event'"),
+                '_buildFanRow connects popup-menu and touch-event long-press handler',
+            );
+
+            // 6. Touch long-press timer cancelled on release/leave/destroy/_clearRows
+            for (const hook of [
+                "row.connect('notify::hover'",
+                "row.connect('leave-event'",
+                "row.connect('destroy'",
+                "row.connect('button-press-event'",
+                'Clutter.EventType.TOUCH_END',
+                'Clutter.EventType.TOUCH_CANCEL',
+            ]) {
+                assert(
+                    rowBuildBody.includes(hook) && rowBuildBody.includes('_cancelRowTouchTimer(row)'),
+                    `_buildFanRow cancels touch timer alongside ${hook}`,
+                );
+            }
+            const clearRowsBody = sliceBetween(fanSrc, '_clearRows() {', '_getSizeMetrics() {');
+            assert(
+                clearRowsBody.includes('this._cancelRowTouchTimer(row)') &&
+                    clearRowsBody.includes('this._cancelRowTouchTimer(child)'),
+                '_clearRows cancels any remaining _touchMenuTimerId on rows and layer children',
+            );
+        }],
     ];
 }

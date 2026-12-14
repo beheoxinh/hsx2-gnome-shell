@@ -940,6 +940,7 @@ export function classifyFanPress({
     moreButton = null,
     triggerActor = null,
     menuActor = null,
+    modalGroup = null,
     isDescendantOf = null,
 } = {}) {
     if (!target) return 'unknown';
@@ -954,6 +955,7 @@ export function classifyFanPress({
     if (moreButton && check(target, moreButton)) return 'inside';
     if (triggerActor && check(target, triggerActor)) return 'inside';
     if (menuActor && check(target, menuActor)) return 'inside';
+    if (modalGroup && check(target, modalGroup)) return 'inside';
 
     return 'outside';
 }

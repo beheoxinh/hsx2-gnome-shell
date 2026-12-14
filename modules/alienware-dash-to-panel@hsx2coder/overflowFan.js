@@ -99,6 +99,8 @@ export const OverflowFanOverlay = GObject.registerClass(
       this._triggerSide = 'END'
       this._maxVisible = 10
       this._fanIconSize = 32
+      this._lastDirY = -1
+      this._lastLabelSide = 'LEFT'
       this._openedByHover = false
       this._openTimerId = 0
       this._closeGraceId = 0
@@ -110,6 +112,7 @@ export const OverflowFanOverlay = GObject.registerClass(
       this._activeMenuOpenId = 0
       this._activeMenuSourceDestroyId = 0
       this._activeMenuSource = null
+      this._activeMenuRow = null
       this._pendingMenuDestroyIds = new Map()
 
       this._itemsLayer = new St.Widget({
@@ -327,20 +330,99 @@ export const OverflowFanOverlay = GObject.registerClass(
       }
     }
 
+    _getFocusableButtons() {
+      const list = [...this._rows]
+      if (this._moreButton && _isSafeActor(this._moreButton)) {
+        list.push(this._moreButton)
+      }
+      return list.filter((b) => _isSafeActor(b) && b.visible)
+    }
+
+    _cancelRowTouchTimer(row) {
+      if (row?._touchMenuTimerId) {
+        try {
+          GLib.source_remove(row._touchMenuTimerId)
+        } catch (_) {}
+        row._touchMenuTimerId = 0
+      }
+    }
+
     _onStageCapturedEvent(event) {
       if (!this.opened || this._destroyed) return Clutter.EVENT_PROPAGATE
 
       const type = event.type()
       if (type === Clutter.EventType.KEY_PRESS) {
-        if (event.get_key_symbol() === Clutter.KEY_Escape) {
+        const sym = event.get_key_symbol()
+        if (sym === Clutter.KEY_Escape) {
           if (this._activeMenu) {
-            this._closeActiveMenu(false)
+            this._closeActiveMenu(true)
             return Clutter.EVENT_STOP
           }
           const shouldStop =
             !this._openedByHover || this._isPointerInsideFanOrTrigger()
           this.close(false)
           return shouldStop ? Clutter.EVENT_STOP : Clutter.EVENT_PROPAGATE
+        }
+
+        if (!this._activeMenu && Main.modalCount === 0) {
+          if (sym === Clutter.KEY_Up || sym === Clutter.KEY_Down) {
+            const buttons = this._getFocusableButtons()
+            if (buttons.length > 0) {
+              const focusIdx = buttons.findIndex((b) => b.has_key_focus?.())
+              const hoverIdx =
+                focusIdx !== -1
+                  ? focusIdx
+                  : buttons.findIndex((b) => b.hover)
+              if (
+                this._openedByHover &&
+                focusIdx === -1 &&
+                hoverIdx === -1 &&
+                !this._isPointerInsideFanOrTrigger()
+              ) {
+                return Clutter.EVENT_PROPAGATE
+              }
+              const isUp = sym === Clutter.KEY_Up
+              const dir =
+                this._lastDirY < 0 ? (isUp ? 1 : -1) : isUp ? -1 : 1
+              const nextIdx =
+                hoverIdx === -1
+                  ? dir > 0
+                    ? 0
+                    : buttons.length - 1
+                  : (hoverIdx + dir + buttons.length) % buttons.length
+              this.cancelClose()
+              buttons[nextIdx].grab_key_focus()
+              return Clutter.EVENT_STOP
+            }
+          } else if (
+            sym === Clutter.KEY_Return ||
+            sym === Clutter.KEY_KP_Enter ||
+            sym === Clutter.KEY_space
+          ) {
+            const focused = this._getFocusableButtons().find((b) =>
+              b.has_key_focus?.(),
+            )
+            if (focused) {
+              if (focused === this._moreButton) {
+                focused._activateMorePage?.()
+              } else if (focused._item) {
+                this._activateItem(focused._item, 1, event.get_state())
+              }
+              return Clutter.EVENT_STOP
+            }
+          } else if (
+            sym === Clutter.KEY_Menu ||
+            (sym === Clutter.KEY_F10 &&
+              Boolean(event.get_state() & Clutter.ModifierType.SHIFT_MASK))
+          ) {
+            const targetRow =
+              this._rows.find((r) => _isSafeActor(r) && r.has_key_focus?.()) ||
+              this._rows.find((r) => _isSafeActor(r) && r.hover)
+            if (targetRow && targetRow._item) {
+              this._openSecondaryMenu(targetRow, targetRow._item)
+              return Clutter.EVENT_STOP
+            }
+          }
         }
         return Clutter.EVENT_PROPAGATE
       }
@@ -360,12 +442,13 @@ export const OverflowFanOverlay = GObject.registerClass(
           menuActor: _isSafeActor(this._activeMenu?.actor)
             ? this._activeMenu.actor
             : null,
+          modalGroup: Main.layoutManager?.modalDialogGroup ?? null,
           isDescendantOf: _isDescendantOf,
         })
         if (pressKind !== 'outside') {
           return Clutter.EVENT_PROPAGATE
         }
-        this._closeActiveMenu(false)
+        this._closeActiveMenu(true)
         this.close(false)
       }
 
@@ -478,12 +561,13 @@ export const OverflowFanOverlay = GObject.registerClass(
 
     updateItems(items) {
       if (!this.opened || this._destroyed) return
-      if (!items || items.length === 0) {
-        this.close(false)
-        return
-      }
       if (this._activeMenu) {
         this._pendingItems = items
+        if (!Array.isArray(this._pendingItems)) this._pendingItems = []
+        return
+      }
+      if (!items || items.length === 0) {
+        this.close(false)
         return
       }
 
@@ -529,7 +613,7 @@ export const OverflowFanOverlay = GObject.registerClass(
       this.cancelClose()
       this._disconnectStageCapture()
       this._pendingItems = null
-      this._closeActiveMenu(false)
+      this._closeActiveMenu(!immediate && !this._destroyed)
       this._itemsFingerprint = ''
       this._openedByHover = false
       this._fanScrollAcc = 0
@@ -602,9 +686,11 @@ export const OverflowFanOverlay = GObject.registerClass(
     _clearRows() {
       for (const row of this._rows) {
         try {
+          this._cancelRowTouchTimer(row)
           if (_isSafeActor(row)) {
             Utils.stopAnimations(row)
             row._iconBox?._signalsHandler?.destroy()
+            row._signalsHandler?.destroy()
             row.destroy()
           }
         } catch (_) {}
@@ -624,9 +710,11 @@ export const OverflowFanOverlay = GObject.registerClass(
       // Sweep any orphan child left on _itemsLayer so nothing can stay stuck at (0, 0)
       try {
         for (const child of this._itemsLayer.get_children()) {
+          this._cancelRowTouchTimer(child)
           if (_isSafeActor(child)) {
             Utils.stopAnimations(child)
             child._iconBox?._signalsHandler?.destroy()
+            child._signalsHandler?.destroy()
             child.destroy()
           }
         }
@@ -669,6 +757,8 @@ export const OverflowFanOverlay = GObject.registerClass(
       const metrics = this._getSizeMetrics()
       const layout = this._computeCurrentLayout(metrics)
       this._scrollOffset = layout.clampedOffset
+      this._lastDirY = layout.dirY
+      this._lastLabelSide = layout.labelSide
 
       this._clearRows()
 
@@ -936,11 +1026,7 @@ export const OverflowFanOverlay = GObject.registerClass(
       }
 
       // Context metadata for TaskbarSecondaryMenu
-      iconBox.app = item.app
-      iconBox.window = item.window || null
-      iconBox.dtpPanel = this._panel
-      iconBox._signalsHandler = new Utils.GlobalSignalsHandler()
-      iconBox._fanRow = row
+      this._attachMenuSourceContract(iconBox, row, item)
 
       if (labelSide === 'LEFT') {
         content.add_child(labelPill)
@@ -954,11 +1040,15 @@ export const OverflowFanOverlay = GObject.registerClass(
       row._content = content
       row._iconBox = iconBox
       row._item = item
+      row._lastPressModifiers = 0
+      row._touchMenuTimerId = 0
 
-      row.connect('notify::hover', () => {
-        if (row.hover) {
+      const updateHighlight = (active) => {
+        if (active) {
           this.cancelClose()
-          row.add_style_class_name('dtp-fan-row-hover')
+          if (!row.has_style_class_name('dtp-fan-row-hover')) {
+            row.add_style_class_name('dtp-fan-row-hover')
+          }
           const baseScale = row._baseScale || 1
           row.ease({
             scale_x: baseScale * 1.06,
@@ -967,9 +1057,8 @@ export const OverflowFanOverlay = GObject.registerClass(
             mode: Clutter.AnimationMode.EASE_OUT_QUAD,
           })
         } else {
-          if (this._activeMenu && this._activeMenuSource === iconBox) {
-            return
-          }
+          if (row.hover || row.has_key_focus?.()) return
+          if (this._activeMenu && this._activeMenuRow === row) return
           row.remove_style_class_name('dtp-fan-row-hover')
           const baseScale = row._baseScale || 1
           row.ease({
@@ -982,9 +1071,23 @@ export const OverflowFanOverlay = GObject.registerClass(
             this.scheduleClose(HOVER_BRIDGE_GRACE_MS)
           }
         }
+      }
+
+      row.connect('notify::hover', () => {
+        if (!row.hover) this._cancelRowTouchTimer(row)
+        updateHighlight(row.hover)
       })
+      row.connect('key-focus-in', () => updateHighlight(true))
+      row.connect('key-focus-out', () => updateHighlight(false))
+      row.connect('leave-event', () => {
+        this._cancelRowTouchTimer(row)
+        return Clutter.EVENT_PROPAGATE
+      })
+      row.connect('destroy', () => this._cancelRowTouchTimer(row))
 
       row.connect('button-press-event', (_actor, event) => {
+        this._cancelRowTouchTimer(row)
+        row._lastPressModifiers = event.get_state()
         const button = event.get_button()
         if (button === 3) {
           row.fake_release?.()
@@ -993,16 +1096,50 @@ export const OverflowFanOverlay = GObject.registerClass(
         }
         if (button === 2) {
           row.fake_release?.()
-          this._launchNewWindow(item)
+          this._activateItem(item, 2, row._lastPressModifiers)
           return Clutter.EVENT_STOP
         }
         return Clutter.EVENT_PROPAGATE
       })
 
+      row.connect('touch-event', (_actor, event) => {
+        const evType = event.type()
+        if (evType === Clutter.EventType.TOUCH_BEGIN) {
+          this._cancelRowTouchTimer(row)
+          row._touchMenuTimerId = GLib.timeout_add(
+            GLib.PRIORITY_DEFAULT,
+            500,
+            () => {
+              row._touchMenuTimerId = 0
+              if (!this._destroyed && this.opened && _isSafeActor(row)) {
+                row.fake_release?.()
+                this._openSecondaryMenu(row, item)
+              }
+              return GLib.SOURCE_REMOVE
+            },
+          )
+        } else if (
+          evType === Clutter.EventType.TOUCH_END ||
+          evType === Clutter.EventType.TOUCH_CANCEL
+        ) {
+          this._cancelRowTouchTimer(row)
+        }
+        return Clutter.EVENT_PROPAGATE
+      })
+
+      row.connect('popup-menu', () => {
+        this._openSecondaryMenu(row, item)
+        return Clutter.EVENT_STOP
+      })
+
       row.connect('scroll-event', (_actor, event) => this._onScrollEvent(event))
 
       row.connect('clicked', () => {
-        this._activateItem(item)
+        const mods =
+          Clutter.get_current_event()?.get_state?.() ??
+          row._lastPressModifiers ??
+          0
+        this._activateItem(item, 1, mods)
       })
 
       return row
@@ -1071,10 +1208,12 @@ export const OverflowFanOverlay = GObject.registerClass(
       btn._content = content
       btn._iconBox = iconBox
 
-      btn.connect('notify::hover', () => {
-        if (btn.hover) {
+      const updateMoreHighlight = (active) => {
+        if (active) {
           this.cancelClose()
-          btn.add_style_class_name('dtp-fan-row-hover')
+          if (!btn.has_style_class_name('dtp-fan-row-hover')) {
+            btn.add_style_class_name('dtp-fan-row-hover')
+          }
           btn.ease({
             scale_x: 1.05,
             scale_y: 1.05,
@@ -1082,6 +1221,7 @@ export const OverflowFanOverlay = GObject.registerClass(
             mode: Clutter.AnimationMode.EASE_OUT_QUAD,
           })
         } else {
+          if (btn.hover || btn.has_key_focus?.()) return
           btn.remove_style_class_name('dtp-fan-row-hover')
           btn.ease({
             scale_x: 1,
@@ -1093,11 +1233,15 @@ export const OverflowFanOverlay = GObject.registerClass(
             this.scheduleClose(HOVER_BRIDGE_GRACE_MS)
           }
         }
-      })
+      }
+
+      btn.connect('notify::hover', () => updateMoreHighlight(btn.hover))
+      btn.connect('key-focus-in', () => updateMoreHighlight(true))
+      btn.connect('key-focus-out', () => updateMoreHighlight(false))
 
       btn.connect('scroll-event', (_actor, event) => this._onScrollEvent(event))
 
-      btn.connect('clicked', () => {
+      const activateMorePage = () => {
         const winSize = Math.max(1, layout.visibleIndices.length)
         const maxOffset = Math.max(0, this._items.length - winSize)
         if (maxOffset <= 0) return
@@ -1106,9 +1250,54 @@ export const OverflowFanOverlay = GObject.registerClass(
             ? 0
             : Math.min(maxOffset, this._scrollOffset + winSize)
         this._renderLayout({ animateOpen: false, animateScroll: true })
-      })
+      }
+      btn._activateMorePage = activateMorePage
+      btn.connect('clicked', activateMorePage)
 
       return btn
+    }
+
+    _attachMenuSourceContract(source, row, item) {
+      if (!source || !_isSafeActor(source)) return
+      source.app = item.app
+      source.window = item.window || null
+      source.dtpPanel = this._panel
+      source.isLauncher = Boolean(item.isLauncher)
+      source._confirmDialogOwner = this
+      source._fanRow = row
+      if (!source._signalsHandler) {
+        source._signalsHandler = new Utils.GlobalSignalsHandler()
+      }
+      if (source !== row && typeof source.fake_release !== 'function') {
+        source.fake_release = () => row.fake_release?.()
+      }
+      source.getAppIconInterestingWindows = (isolateMonitors) =>
+        AppIcons.getInterestingWindows(
+          item.app,
+          this._panel.monitor,
+          isolateMonitors,
+        )
+      source.animateLaunch = () => {
+        if (!_isSafeActor(row?._iconBox)) return
+        Utils.stopAnimations(row._iconBox)
+        row._iconBox.set_scale(1, 1)
+        row._iconBox.ease({
+          scale_x: 1.18,
+          scale_y: 1.18,
+          duration: 120,
+          mode: Clutter.AnimationMode.EASE_OUT_QUAD,
+          onComplete: () => {
+            if (_isSafeActor(row._iconBox)) {
+              row._iconBox.ease({
+                scale_x: 1,
+                scale_y: 1,
+                duration: 140,
+                mode: Clutter.AnimationMode.EASE_OUT_QUAD,
+              })
+            }
+          },
+        })
+      }
     }
 
     _launchNewWindow(item) {
@@ -1125,29 +1314,70 @@ export const OverflowFanOverlay = GObject.registerClass(
       this.close(false)
     }
 
-    _activateItem(item) {
+    _activateItem(item, button = 1, modifiers = 0) {
+      const maskedMods =
+        (modifiers || 0) &
+        (Clutter.ModifierType.SHIFT_MASK | Clutter.ModifierType.CONTROL_MASK)
+      const ctrlPressed = Boolean(
+        maskedMods & Clutter.ModifierType.CONTROL_MASK,
+      )
+      const shiftPressed = Boolean(
+        maskedMods & Clutter.ModifierType.SHIFT_MASK,
+      )
+      const actionKey =
+        button === 2
+          ? shiftPressed
+            ? 'shift-middle-click-action'
+            : 'middle-click-action'
+          : shiftPressed
+            ? 'shift-click-action'
+            : 'click-action'
+      const action = SETTINGS.get_string(actionKey)
+      const isRunning =
+        !item.isLauncher &&
+        (item.isRunning ||
+          AppIcons.getInterestingWindows(item.app, this._panel.monitor).length >
+            0)
+
+      if (!ctrlPressed && isRunning && action === 'NOTHING') {
+        return
+      }
+
       try {
-        if (item.window) {
-          Main.activateWindow(item.window)
+        if (
+          item.appIcon &&
+          _isSafeActor(item.appIcon) &&
+          typeof item.appIcon.activate === 'function'
+        ) {
+          item.appIcon.activate(button, maskedMods, false, {
+            disablePreview: true,
+          })
+        } else if (ctrlPressed || (button === 2 && action === 'LAUNCH')) {
+          this._launchNewWindow(item)
+          return
         } else {
-          const windows = AppIcons.getInterestingWindows(
-            item.app,
-            this._panel.monitor,
-          )
-          if (windows.length > 0) {
-            AppIcons.activateFirstWindow(item.app, this._panel.monitor)
+          if (item.window) {
+            Main.activateWindow(item.window)
           } else {
-            const allWindows = item.app?.get_windows?.()
-            if (allWindows && allWindows.length > 0) {
-              Main.activateWindow(allWindows[0])
-            } else if (typeof item.app?.activate === 'function') {
-              item.app.activate()
+            const windows = AppIcons.getInterestingWindows(
+              item.app,
+              this._panel.monitor,
+            )
+            if (windows.length > 0) {
+              AppIcons.activateFirstWindow(item.app, this._panel.monitor)
             } else {
-              item.app?.open_new_window?.(-1)
+              const allWindows = item.app?.get_windows?.()
+              if (allWindows && allWindows.length > 0) {
+                Main.activateWindow(allWindows[0])
+              } else if (typeof item.app?.activate === 'function') {
+                item.app.activate()
+              } else {
+                item.app?.open_new_window?.(-1)
+              }
             }
           }
+          if (Main.overview.visible) Main.overview.hide()
         }
-        if (Main.overview.visible) Main.overview.hide()
       } catch (e) {
         logError(e, 'DTP overflowFan:_activateItem')
       }
@@ -1157,24 +1387,33 @@ export const OverflowFanOverlay = GObject.registerClass(
     _openSecondaryMenu(row, item) {
       this._closeActiveMenu(false)
       this.cancelClose()
+      this._cancelRowTouchTimer(row)
 
-      const source = row._iconBox
-      if (!source || !_isSafeActor(source) || !item?.app) return
+      if (!row || !_isSafeActor(row) || !item?.app) return
+      const panelPos = _sideToPosition(this._panel.geom.position)
+      const isVertical = panelPos === 'LEFT' || panelPos === 'RIGHT'
+      const source = isVertical ? row : row._iconBox
+      const menuSide = isVertical
+        ? this._lastLabelSide === 'RIGHT'
+          ? St.Side.LEFT
+          : St.Side.RIGHT
+        : this._panel.geom.position
+
+      if (!source || !_isSafeActor(source)) return
       _watchDestroy(source)
-      source._confirmDialogOwner = this
-      if (!source._signalsHandler) {
-        source._signalsHandler = new Utils.GlobalSignalsHandler()
-      }
+      this._attachMenuSourceContract(source, row, item)
 
       if (!row.has_style_class_name('dtp-fan-row-hover')) {
         row.add_style_class_name('dtp-fan-row-hover')
       }
 
-      const menu = new AppIcons.TaskbarSecondaryMenu(
-        source,
-        this._panel.geom.position,
-      )
+      const menu = new AppIcons.TaskbarSecondaryMenu(source, menuSide)
       menu.blockSourceEvents = true
+      const origItemActivated = menu.itemActivated.bind(menu)
+      menu.itemActivated = (animate) => {
+        menu._dtpItemActivated = true
+        origItemActivated(animate)
+      }
       menu.setApp(item.app)
       Main.uiGroup.add_child(menu.actor)
       this._menuManager.addMenu(menu)
@@ -1182,9 +1421,11 @@ export const OverflowFanOverlay = GObject.registerClass(
 
       this._activeMenu = menu
       this._activeMenuSource = source
+      this._activeMenuRow = row
       this._activeMenuSourceDestroyId = source.connect('destroy', () => {
         this._activeMenuSourceDestroyId = 0
         this._activeMenuSource = null
+        this._activeMenuRow = null
         this._pendingItems = null
         this._closeActiveMenu(true)
         if (!this._destroyed && (this.opened || this._closing)) {
@@ -1193,8 +1434,12 @@ export const OverflowFanOverlay = GObject.registerClass(
       })
       this._activeMenuOpenId = menu.connect('open-state-changed', (_m, isOpen) => {
         if (!isOpen) {
+          const wasActivated = Boolean(menu._dtpItemActivated)
+          if (wasActivated) this._pendingItems = null
           this._closeActiveMenu(true)
-          if (this.opened && !this._isPointerInsideFanOrTrigger()) {
+          if (wasActivated) {
+            this.close(false)
+          } else if (this.opened && !this._isPointerInsideFanOrTrigger()) {
             this.scheduleClose(HOVER_BRIDGE_GRACE_MS)
           }
         }
@@ -1228,6 +1473,7 @@ export const OverflowFanOverlay = GObject.registerClass(
       }
 
       const source = this._activeMenuSource
+      const menuRow = this._activeMenuRow
       if (source && this._activeMenuSourceDestroyId) {
         try {
           if (_isSafeActor(source)) {
@@ -1237,6 +1483,7 @@ export const OverflowFanOverlay = GObject.registerClass(
       }
       this._activeMenuSourceDestroyId = 0
       this._activeMenuSource = null
+      this._activeMenuRow = null
 
       try {
         menu.close(BoxPointer.PopupAnimation.NONE)
@@ -1253,8 +1500,13 @@ export const OverflowFanOverlay = GObject.registerClass(
         } catch (_) {}
       }
 
-      const fanRow = source?._fanRow
-      if (fanRow && _isSafeActor(fanRow) && !fanRow.hover) {
+      const fanRow = menuRow || source?._fanRow
+      if (
+        fanRow &&
+        _isSafeActor(fanRow) &&
+        !fanRow.hover &&
+        !fanRow.has_key_focus?.()
+      ) {
         fanRow.remove_style_class_name('dtp-fan-row-hover')
         const baseScale = fanRow._baseScale || 1
         fanRow.ease({

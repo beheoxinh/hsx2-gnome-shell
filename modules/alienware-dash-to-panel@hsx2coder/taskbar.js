@@ -3004,6 +3004,7 @@ export const Taskbar = class extends EventEmitter {
     this._hiddenFanItems = hiddenDescriptors.map((d) => ({
       app: d.app,
       window: d.window,
+      appIcon: d.delegate,
       isLauncher: d.isLauncher,
       label: d.label,
       isRunning: d.isRunning,
@@ -3259,6 +3260,7 @@ export const Taskbar = class extends EventEmitter {
       .map((d) => ({
         app: d.app,
         window: d.window,
+        appIcon: d.delegate,
         isLauncher: d.isLauncher,
         label: d.label,
         isRunning: d.isRunning,

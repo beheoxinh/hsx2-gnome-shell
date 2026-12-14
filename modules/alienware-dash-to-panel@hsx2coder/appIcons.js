@@ -1311,7 +1311,8 @@ export const TaskbarAppIcon = GObject.registerClass(
       )
     }
 
-    activate(button, modifiers, handleAsGrouped) {
+    activate(button, modifiers, handleAsGrouped, options = null) {
+      const { disablePreview = false } = options || {}
       let event = Clutter.get_current_event()
 
       modifiers = event ? event.get_state() : modifiers || 0
@@ -1463,6 +1464,13 @@ export const TaskbarAppIcon = GObject.registerClass(
 
                   if (appHasFocus) minimizeWindow(this.app, false, monitor)
                   else activateFirstWindow(this.app, monitor)
+                } else if (disablePreview) {
+                  closePreview()
+
+                  if (doubleClick) minimizeWindow(this.app, true, monitor)
+                  else if (appHasFocus)
+                    cycleThroughWindows(this.app, false, false, monitor)
+                  else activateFirstWindow(this.app, monitor)
                 } else {
                   if (doubleClick) {
                     // minimize all windows if double clicked
@@ -1511,7 +1519,9 @@ export const TaskbarAppIcon = GObject.registerClass(
 
     _launchNewInstance(ctrlPressed) {
       let maybeAnimate = () =>
-        SETTINGS.get_boolean('animate-window-launch') && this.animateLaunch()
+        this.mapped &&
+        SETTINGS.get_boolean('animate-window-launch') &&
+        this.animateLaunch()
 
       if (
         (ctrlPressed || this.app.state == Shell.AppState.RUNNING) &&
