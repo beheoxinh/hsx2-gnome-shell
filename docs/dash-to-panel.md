@@ -67,7 +67,7 @@ alienware-dash-to-panel@hsx2coder/
 
 ## 3. GSchema Keys
 
-Schema: `org.gnome.shell.extensions.dash-to-panel` (259 keys)
+Schema: `org.gnome.shell.extensions.dash-to-panel` (260 keys)
 Sub-schema: `org.gnome.shell.extensions.advanced-media-controller` (~30 keys)
 
 ### 3.1 Panel Appearance
@@ -149,6 +149,7 @@ Sub-schema: `org.gnome.shell.extensions.advanced-media-controller` (~30 keys)
 | `taskbar-overflow-mru-priority` | b | true | Ưu tiên giữ app đang focus / vừa chạy trên thanh chính ở chế độ Stacked Fan |
 | `taskbar-overflow-fan-hover-open` | b | true | Mở Curved Fan Tree khi rê chuột vào nút Mini-Stack hoặc chevron mép |
 | `taskbar-overflow-fan-max-items` | i (5–15) | 10 | Số mục tối đa hiển thị trên một trang cung quạt |
+| `taskbar-overflow-fan-icon-size` | i (20–64) | 32 | Kích thước icon và hàng hiển thị trong Curved Fan Tree (px), tự co giãn tỷ lệ nhãn/độ cong |
 | `taskbar-overflow-squeeze-min-icon-size` | i (16–36) | 22 | Kích thước icon tối thiểu (px) trong Elastic Squeeze trước khi fallback sang Stacked Fan |
 
 ### 3.8 Media Controller (sub-schema)

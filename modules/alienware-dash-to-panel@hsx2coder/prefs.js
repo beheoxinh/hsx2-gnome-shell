@@ -3016,6 +3016,9 @@ const Preferences = class {
     const fanMaxSpin = this._builder.get_object(
       'taskbar_overflow_fan_max_items_spinbutton',
     )
+    const fanIconSizeSpin = this._builder.get_object(
+      'taskbar_overflow_fan_icon_size_spinbutton',
+    )
     const squeezeMinSpin = this._builder.get_object(
       'taskbar_overflow_squeeze_min_icon_size_spinbutton',
     )
@@ -3065,6 +3068,10 @@ const Preferences = class {
         hasOverflowUi,
       )
       setOverflowRowSensitivity(
+        'taskbar_overflow_fan_icon_size_spinbutton',
+        hasOverflowUi,
+      )
+      setOverflowRowSensitivity(
         'taskbar_overflow_squeeze_min_icon_size_spinbutton',
         usesSqueeze,
       )
@@ -3111,6 +3118,16 @@ const Preferences = class {
       }
     })
 
+    fanIconSizeSpin.set_value(
+      this._settings.get_int('taskbar-overflow-fan-icon-size'),
+    )
+    fanIconSizeSpin.connect('value-changed', (widget) => {
+      const val = widget.get_value()
+      if (this._settings.get_int('taskbar-overflow-fan-icon-size') !== val) {
+        this._settings.set_int('taskbar-overflow-fan-icon-size', val)
+      }
+    })
+
     squeezeMinSpin.set_value(
       this._settings.get_int('taskbar-overflow-squeeze-min-icon-size'),
     )
@@ -3135,6 +3152,12 @@ const Preferences = class {
         const val = this._settings.get_int('taskbar-overflow-fan-max-items')
         if (fanMaxSpin.get_value() !== val) {
           fanMaxSpin.set_value(val)
+        }
+      }),
+      this._settings.connect('changed::taskbar-overflow-fan-icon-size', () => {
+        const val = this._settings.get_int('taskbar-overflow-fan-icon-size')
+        if (fanIconSizeSpin.get_value() !== val) {
+          fanIconSizeSpin.set_value(val)
         }
       }),
       this._settings.connect(
@@ -3174,6 +3197,7 @@ const Preferences = class {
               'taskbar-overflow-mru-priority',
               'taskbar-overflow-fan-hover-open',
               'taskbar-overflow-fan-max-items',
+              'taskbar-overflow-fan-icon-size',
               'taskbar-overflow-squeeze-min-icon-size',
             ]) {
               this._settings.set_value(
@@ -3192,6 +3216,9 @@ const Preferences = class {
             }
             fanMaxSpin.set_value(
               this._settings.get_int('taskbar-overflow-fan-max-items'),
+            )
+            fanIconSizeSpin.set_value(
+              this._settings.get_int('taskbar-overflow-fan-icon-size'),
             )
             squeezeMinSpin.set_value(
               this._settings.get_int('taskbar-overflow-squeeze-min-icon-size'),

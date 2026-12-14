@@ -105,6 +105,10 @@ ACTOR_SETTER_MIN_ARGS = {
 ACTOR_SETTER_CALL = re.compile(
     r'\.(' + '|'.join(ACTOR_SETTER_MIN_ARGS) + r')\s*\('
 )
+# Clutter-18 / Mutter 50: Clutter.Event.get_source() returns NULL for all
+# non-crossing events (including BUTTON_PRESS / TOUCH_BEGIN). Use
+# global.stage.get_event_actor(event) instead.
+EVENT_GET_SOURCE_CALL = re.compile(r'\b(?:event|evt|ev|e)\w*\.get_source\s*\(\s*\)')
 
 
 def count_call_args(text, open_paren_idx):
@@ -240,6 +244,20 @@ def main():
                             f'{path}:{line}: .{meth}() passed {argc} arg(s), '
                             f'requires at least {min_args}'
                         )
+                for m in EVENT_GET_SOURCE_CALL.finditer(text):
+                    line_start = text.rfind('\n', 0, m.start()) + 1
+                    before = text[line_start:m.start()]
+                    prefix = before.lstrip()
+                    if prefix.startswith('//') or prefix.startswith('*'):
+                        continue
+                    if (before.count("'") % 2 == 1 or before.count('"') % 2 == 1
+                            or before.count('`') % 2 == 1):
+                        continue
+                    line = text[:m.start()].count('\n') + 1
+                    problems.append(
+                        f'{path}:{line}: {m.group(0)} returns NULL for non-crossing '
+                        f'events in Clutter-18; use global.stage.get_event_actor(event)'
+                    )
 
     blocking = [p for p in problems if owned(p.split(':')[0])]
     upstream = [p for p in problems if not owned(p.split(':')[0])]

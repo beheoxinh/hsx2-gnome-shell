@@ -1476,6 +1476,12 @@
       <summary>Maximum visible items in Curved Fan</summary>
       <description>Maximum number of items displayed simultaneously along the Curved Fan Tree arc.</description>
     </key>
+    <key type="i" name="taskbar-overflow-fan-icon-size">
+      <default>32</default>
+      <range min="20" max="64"/>
+      <summary>Curved Fan item size (px)</summary>
+      <description>Icon size in pixels used to scale rows, labels, spacing, and curve sweep inside the Curved Fan Tree.</description>
+    </key>
     <key type="b" name="taskbar-overflow-fan-hover-open">
       <default>true</default>
       <summary>Open Curved Fan on hover</summary>

@@ -12,6 +12,8 @@ import {
     computePageSnapTarget,
     computeCurvedFanLayout,
     aggregateHiddenNotifications,
+    classifyFanPress,
+    computeFanSizeMetrics,
 } from '../modules/alienware-dash-to-panel@hsx2coder/taskbarOverflowLogic.js';
 
 function assertClose(assert, actual, expected, eps, msg) {
@@ -1663,6 +1665,228 @@ export function run({ assert, assertEqual }) {
             const cssSrc = readModuleText('modules/alienware-dash-to-panel@hsx2coder/stylesheet.css');
             assert(!cssSrc.includes('.scrollview-fade'), 'stylesheet.css must not keep dead .scrollview-fade rule');
             assert(cssSrc.includes('.dtp-overflow-rail-track'), 'stylesheet.css defines .dtp-overflow-rail-track');
+        }],
+
+        // ── 12. Curved Fan press classification & adjustable fan size ──────
+        ['classifyFanPress: null/undefined returns unknown, direct/descendant targets return inside, unrelated returns outside', () => {
+            const row1 = { id: 'row1', parent: null };
+            const row1Child = { id: 'row1Child', parent: row1 };
+            const moreBtn = { id: 'moreBtn', parent: null };
+            const moreChild = { id: 'moreChild', parent: moreBtn };
+            const trigger = { id: 'trigger', parent: null };
+            const triggerChild = { id: 'triggerChild', parent: trigger };
+            const menu = { id: 'menu', parent: null };
+            const menuChild = { id: 'menuChild', parent: menu };
+            const unrelated = { id: 'windowActor', parent: null };
+
+            const isDescendantOf = (actor, ancestor) => {
+                let cur = actor;
+                while (cur) {
+                    if (cur === ancestor) return true;
+                    cur = cur.parent || null;
+                }
+                return false;
+            };
+
+            const baseCtx = {
+                rows: [row1],
+                moreButton: moreBtn,
+                triggerActor: trigger,
+                menuActor: menu,
+                isDescendantOf,
+            };
+
+            assertEqual(classifyFanPress({ ...baseCtx, target: null }), 'unknown', 'null target returns unknown');
+            assertEqual(classifyFanPress({ ...baseCtx, target: undefined }), 'unknown', 'undefined target returns unknown');
+            assertEqual(classifyFanPress({}), 'unknown', 'empty call returns unknown');
+
+            for (const [label, target] of [
+                ['direct row', row1],
+                ['row descendant', row1Child],
+                ['direct moreButton', moreBtn],
+                ['moreButton descendant', moreChild],
+                ['direct triggerActor', trigger],
+                ['triggerActor descendant', triggerChild],
+                ['direct menuActor', menu],
+                ['menuActor descendant', menuChild],
+            ]) {
+                assertEqual(classifyFanPress({ ...baseCtx, target }), 'inside', `${label} returns inside`);
+            }
+
+            // Default equality check without custom isDescendantOf
+            assertEqual(classifyFanPress({ rows: [row1], target: row1 }), 'inside', 'direct match without callback');
+            assertEqual(classifyFanPress({ ...baseCtx, target: unrelated }), 'outside', 'unrelated actor returns outside');
+        }],
+
+        ['computeFanSizeMetrics: baseline 32px, [20, 64] & non-finite clamping, and monotonic scaling', () => {
+            const baseline = computeFanSizeMetrics(32);
+            const expectedBaseline = {
+                iconSize: 32,
+                iconBoxSize: 40,
+                rowHeight: 46,
+                fontSize: 12,
+                labelMaxWidth: 210,
+                labelPadV: 5,
+                labelPadH: 12,
+                labelRadius: 14,
+                rowSpacing: 8,
+                moreIconSize: 20,
+                curveSweepPx: 115,
+            };
+            for (const [k, v] of Object.entries(expectedBaseline)) {
+                assertEqual(baseline[k], v, `baseline 32px ${k}`);
+            }
+
+            // Default argument matches 32px baseline
+            assertEqual(JSON.stringify(computeFanSizeMetrics()), JSON.stringify(baseline), 'default equals 32px');
+
+            // Clamping: < 20 -> 20, > 64 -> 64, non-finite -> 32
+            assertEqual(computeFanSizeMetrics(10).iconSize, 20, 'clamps < 20 to 20');
+            assertEqual(computeFanSizeMetrics(-5).iconSize, 20, 'clamps negative to 20');
+            assertEqual(computeFanSizeMetrics(96).iconSize, 64, 'clamps > 64 to 64');
+            assertEqual(computeFanSizeMetrics(NaN).iconSize, 32, 'NaN falls back to 32');
+            assertEqual(computeFanSizeMetrics(Infinity).iconSize, 32, 'Infinity falls back to 32');
+            assertEqual(computeFanSizeMetrics(null).iconSize, 32, 'null falls back to 32');
+
+            // Monotonic scaling across 20 -> 32 -> 48 -> 64
+            const sizes = [20, 32, 48, 64].map((px) => computeFanSizeMetrics(px));
+            for (let i = 1; i < sizes.length; i++) {
+                for (const key of ['iconSize', 'iconBoxSize', 'rowHeight', 'curveSweepPx']) {
+                    assert(
+                        sizes[i][key] > sizes[i - 1][key],
+                        `${key} strictly increases from ${sizes[i - 1].iconSize}px (${sizes[i - 1][key]}) to ${sizes[i].iconSize}px (${sizes[i][key]})`,
+                    );
+                }
+            }
+        }],
+
+        ['computeCurvedFanLayout: custom maxCurvePx and large itemHeight stay bounded, cap windowSize, and widen sweep', () => {
+            const monitor = { x: 0, y: 0, width: 1920, height: 1080 };
+            const smallMetrics = computeFanSizeMetrics(20);
+            const largeMetrics = computeFanSizeMetrics(64);
+
+            const smallLayout = computeCurvedFanLayout({
+                totalCount: 15,
+                maxVisible: 15,
+                anchorX: 1600,
+                anchorY: 1032,
+                monitorRect: monitor,
+                panelPosition: 'BOTTOM',
+                triggerSide: 'END',
+                itemHeight: smallMetrics.rowHeight,
+                maxCurvePx: smallMetrics.curveSweepPx,
+            });
+            const largeLayout = computeCurvedFanLayout({
+                totalCount: 15,
+                maxVisible: 15,
+                anchorX: 1600,
+                anchorY: 1032,
+                monitorRect: monitor,
+                panelPosition: 'BOTTOM',
+                triggerSide: 'END',
+                itemHeight: largeMetrics.rowHeight,
+                maxCurvePx: largeMetrics.curveSweepPx,
+            });
+
+            assert(
+                largeLayout.visibleIndices.length < smallLayout.visibleIndices.length,
+                `64px rowHeight (${largeLayout.visibleIndices.length}) caps windowSize tighter than 20px (${smallLayout.visibleIndices.length})`,
+            );
+            for (const it of largeLayout.items) {
+                assertInsideMonitor(assert, it.x, it.y, monitor, `large fan item ${it.index}`);
+            }
+            if (largeLayout.morePill) {
+                assertInsideMonitor(assert, largeLayout.morePill.x, largeLayout.morePill.y, monitor, 'large fan morePill');
+            }
+
+            // Equal item count comparison: larger maxCurvePx widens arc sweep
+            const fixedCountSmall = computeCurvedFanLayout({
+                totalCount: 6,
+                maxVisible: 6,
+                anchorX: 1500,
+                anchorY: 1032,
+                monitorRect: monitor,
+                panelPosition: 'BOTTOM',
+                triggerSide: 'END',
+                itemHeight: smallMetrics.rowHeight,
+                maxCurvePx: smallMetrics.curveSweepPx,
+            });
+            const fixedCountLarge = computeCurvedFanLayout({
+                totalCount: 6,
+                maxVisible: 6,
+                anchorX: 1500,
+                anchorY: 1032,
+                monitorRect: monitor,
+                panelPosition: 'BOTTOM',
+                triggerSide: 'END',
+                itemHeight: largeMetrics.rowHeight,
+                maxCurvePx: largeMetrics.curveSweepPx,
+            });
+            const smallSweep = Math.abs(fixedCountSmall.items.at(-1).x - fixedCountSmall.items[0].x);
+            const largeSweep = Math.abs(fixedCountLarge.items.at(-1).x - fixedCountLarge.items[0].x);
+            assert(
+                largeSweep > smallSweep,
+                `64px maxCurvePx sweep (${largeSweep.toFixed(1)}px) widens arc over 20px (${smallSweep.toFixed(1)}px)`,
+            );
+        }],
+
+        ['Source regression (overflowFan.js, prefs.js, UI): Clutter-18 click fix & adjustable fan size wiring', () => {
+            const fanSrc = readModuleText('modules/alienware-dash-to-panel@hsx2coder/overflowFan.js');
+            assert(!fanSrc.includes('event.get_source('), 'overflowFan.js must not call event.get_source()');
+            assert(
+                fanSrc.includes('global.stage.get_event_actor(event)') &&
+                    fanSrc.includes('classifyFanPress('),
+                'overflowFan.js resolves press target via global.stage.get_event_actor(event) and classifyFanPress',
+            );
+            assert(
+                fanSrc.includes('menu.blockSourceEvents = true'),
+                'overflowFan.js sets menu.blockSourceEvents = true on secondary menu',
+            );
+
+            const rowPressBody = sliceBetween(fanSrc, "row.connect('button-press-event'", "row.connect('scroll-event'");
+            const btn3Idx = rowPressBody.indexOf('if (button === 3)');
+            const btn2Idx = rowPressBody.indexOf('if (button === 2)');
+            assert(btn3Idx !== -1 && btn2Idx !== -1, 'row button-press-event handles button 3 and button 2');
+            assert(
+                rowPressBody.slice(btn3Idx, btn2Idx).includes('row.fake_release'),
+                'button 3 calls row.fake_release?.() before opening menu',
+            );
+            assert(
+                rowPressBody.slice(btn2Idx).includes('row.fake_release'),
+                'button 2 calls row.fake_release?.() before launching new window',
+            );
+            assert(
+                fanSrc.includes("SETTINGS.get_int('taskbar-overflow-fan-icon-size')") &&
+                    fanSrc.includes("'changed::taskbar-overflow-fan-icon-size'"),
+                'overflowFan.js reads and listens to taskbar-overflow-fan-icon-size',
+            );
+
+            const prefsSrc = readModuleText('modules/alienware-dash-to-panel@hsx2coder/prefs.js');
+            assert(
+                prefsSrc.includes("'taskbar_overflow_fan_icon_size_spinbutton'") &&
+                    prefsSrc.includes("'taskbar-overflow-fan-icon-size'") &&
+                    prefsSrc.includes("'changed::taskbar-overflow-fan-icon-size'"),
+                'prefs.js wires taskbar_overflow_fan_icon_size_spinbutton <-> taskbar-overflow-fan-icon-size two-way',
+            );
+            const sensitivityBody = sliceBetween(prefsSrc, 'const updateOverflowSensitivity = () => {', 'updateOverflowSensitivity()');
+            assert(
+                sensitivityBody.includes("'taskbar_overflow_fan_icon_size_spinbutton'"),
+                'prefs.js updates sensitivity for taskbar_overflow_fan_icon_size_spinbutton',
+            );
+            const resetBody = sliceBetween(prefsSrc, "get_object('taskbar_overflow_options_button')", 'dialog.present()');
+            assert(
+                resetBody.includes("'taskbar-overflow-fan-icon-size'") &&
+                    resetBody.includes('fanIconSizeSpin.set_value('),
+                'prefs.js resets taskbar-overflow-fan-icon-size and updates spinbutton',
+            );
+
+            const uiSrc = readModuleText('modules/alienware-dash-to-panel@hsx2coder/ui/BoxTaskbarOverflowOptions.ui');
+            assert(
+                uiSrc.includes('id="taskbar_overflow_fan_icon_size_adjustment"') &&
+                    uiSrc.includes('id="taskbar_overflow_fan_icon_size_spinbutton"') &&
+                    uiSrc.includes('<property name="adjustment">taskbar_overflow_fan_icon_size_adjustment</property>'),
+                'BoxTaskbarOverflowOptions.ui defines fan icon size adjustment and spinbutton',
+            );
         }],
     ];
 }

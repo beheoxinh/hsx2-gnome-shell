@@ -710,6 +710,7 @@ export function computeCurvedFanLayout({
     triggerSide = 'END',
     itemHeight = 44,
     itemWidth = 220,
+    maxCurvePx: customMaxCurvePx = null,
 }) {
     const monX = monitorRect?.x ?? 0;
     const monY = monitorRect?.y ?? 0;
@@ -802,7 +803,16 @@ export function computeCurvedFanLayout({
     const availableCurveRoom = curveSign > 0
         ? Math.max(0, (monX + monW - pad - iconHalf) - anchorX)
         : Math.max(0, anchorX - (monX + pad + iconHalf));
-    const desiredMaxCurvePx = Math.min(130, 16 + windowSize * 10);
+    const hasCustomCurve =
+        customMaxCurvePx !== null &&
+        customMaxCurvePx !== undefined &&
+        Number.isFinite(customMaxCurvePx) &&
+        customMaxCurvePx > 0;
+    const sweepBase = Math.min(hasCustomCurve ? customMaxCurvePx : 115, monW * 0.18);
+    const desiredMaxCurvePx = Math.min(
+        sweepBase,
+        16 + windowSize * 10 * (sweepBase / 115),
+    );
     const maxCurvePx = Math.min(desiredMaxCurvePx, Math.max(24, availableCurveRoom));
     const maxAngleDeg = 25;
     const items = visibleIndices.map((index, slot) => {
@@ -912,5 +922,76 @@ export function aggregateHiddenNotifications(states) {
         hasUrgent,
         badgeText,
         active: totalCount > 0 || hasUrgent,
+    };
+}
+
+/**
+ * Classify a stage pointer/touch press for Curved Fan dismissal.
+ * Clutter-18 returns null for event.get_source(), so callers resolve
+ * global.stage.get_event_actor(event) and treat null ('unknown') safely
+ * without closing interactive fan menus.
+ *
+ * @param {object} params
+ * @returns {'unknown'|'inside'|'outside'}
+ */
+export function classifyFanPress({
+    target = null,
+    rows = [],
+    moreButton = null,
+    triggerActor = null,
+    menuActor = null,
+    isDescendantOf = null,
+} = {}) {
+    if (!target) return 'unknown';
+
+    const check = typeof isDescendantOf === 'function'
+        ? isDescendantOf
+        : (child, ancestor) => child === ancestor;
+
+    if (Array.isArray(rows) && rows.some((r) => r && check(target, r))) {
+        return 'inside';
+    }
+    if (moreButton && check(target, moreButton)) return 'inside';
+    if (triggerActor && check(target, triggerActor)) return 'inside';
+    if (menuActor && check(target, menuActor)) return 'inside';
+
+    return 'outside';
+}
+
+/**
+ * Compute proportional Curved Fan Tree layout & CSS dimensions from
+ * a user-configured icon size in [20, 64] px (default 32 px).
+ *
+ * @param {number} [iconSize=32]
+ * @returns {object}
+ */
+export function computeFanSizeMetrics(iconSize = 32) {
+    const raw = Number.isFinite(iconSize) ? Math.round(iconSize) : 32;
+    const clampedIcon = Math.max(20, Math.min(64, raw));
+    const scale = clampedIcon / 32;
+    const iconBoxSize = clampedIcon + Math.max(8, Math.round(8 * scale));
+    const rowHeight = iconBoxSize + Math.max(4, Math.round(6 * scale));
+    const fontSize = Math.max(10, Math.min(20, Math.round(12 * (0.65 + 0.35 * scale))));
+    const labelMaxWidth = Math.round(210 * (0.75 + 0.25 * scale));
+    const labelPadV = Math.max(3, Math.round(5 * scale));
+    const labelPadH = Math.max(8, Math.round(12 * scale));
+    const labelRadius = Math.max(10, Math.round(14 * scale));
+    const rowSpacing = Math.max(6, Math.round(8 * scale));
+    const moreIconSize = Math.max(14, Math.round(clampedIcon * 0.625));
+    const curveSweepPx = Math.round(115 * (0.75 + 0.25 * scale));
+
+    return {
+        iconSize: clampedIcon,
+        scale,
+        iconBoxSize,
+        rowHeight,
+        fontSize,
+        labelMaxWidth,
+        labelPadV,
+        labelPadH,
+        labelRadius,
+        rowSpacing,
+        moreIconSize,
+        curveSweepPx,
     };
 }

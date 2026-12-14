@@ -16,15 +16,16 @@ import { gettext as _ } from 'resource:///org/gnome/shell/extensions/extension.j
 import * as AppIcons from './appIcons.js'
 import * as Utils from './utils.js'
 import { SETTINGS } from './extension.js'
-import { computeCurvedFanLayout } from './taskbarOverflowLogic.js'
+import {
+  classifyFanPress,
+  computeCurvedFanLayout,
+  computeFanSizeMetrics,
+} from './taskbarOverflowLogic.js'
 
 const OPEN_ANIMATION_MS = 240
 const CLOSE_ANIMATION_MS = 150
 const SCROLL_ANIMATION_MS = 160
 const HOVER_BRIDGE_GRACE_MS = 220
-const DEFAULT_ROW_HEIGHT = 46
-const DEFAULT_ICON_SIZE = 32
-const DEFAULT_ICON_BOX_SIZE = 40
 
 function _sideToPosition(side) {
   switch (side) {
@@ -97,6 +98,7 @@ export const OverflowFanOverlay = GObject.registerClass(
       this._triggerActor = null
       this._triggerSide = 'END'
       this._maxVisible = 10
+      this._fanIconSize = 32
       this._openedByHover = false
       this._openTimerId = 0
       this._closeGraceId = 0
@@ -153,6 +155,15 @@ export const OverflowFanOverlay = GObject.registerClass(
           'changed::hidden-apps',
           () => {
             if (this.opened || this._closing) this.close(false)
+          },
+        ],
+        [
+          SETTINGS,
+          'changed::taskbar-overflow-fan-icon-size',
+          () => {
+            if (this.opened && !this._destroyed && !this._closing) {
+              this.updateItems(this._items)
+            }
           },
         ],
       )
@@ -338,20 +349,20 @@ export const OverflowFanOverlay = GObject.registerClass(
         type === Clutter.EventType.BUTTON_PRESS ||
         type === Clutter.EventType.TOUCH_BEGIN
       ) {
-        const target = event.get_source()
-        const inRows = this._rows.some((r) => _isSafeActor(r) && _isDescendantOf(target, r))
-        const inMore =
-          this._moreButton &&
-          _isSafeActor(this._moreButton) &&
-          _isDescendantOf(target, this._moreButton)
-        const inTrigger =
-          this._triggerActor &&
-          _isSafeActor(this._triggerActor) &&
-          _isDescendantOf(target, this._triggerActor)
-        const inMenu =
-          this._activeMenu?.actor &&
-          _isDescendantOf(target, this._activeMenu.actor)
-        if (inRows || inMore || inTrigger || inMenu) {
+        const target = global.stage.get_event_actor(event)
+        const pressKind = classifyFanPress({
+          target,
+          rows: this._rows.filter(_isSafeActor),
+          moreButton: _isSafeActor(this._moreButton) ? this._moreButton : null,
+          triggerActor: _isSafeActor(this._triggerActor)
+            ? this._triggerActor
+            : null,
+          menuActor: _isSafeActor(this._activeMenu?.actor)
+            ? this._activeMenu.actor
+            : null,
+          isDescendantOf: _isDescendantOf,
+        })
+        if (pressKind !== 'outside') {
           return Clutter.EVENT_PROPAGATE
         }
         this._closeActiveMenu(false)
@@ -394,6 +405,7 @@ export const OverflowFanOverlay = GObject.registerClass(
       this._fanScrollLastStepMs = 0
       this._maxVisible =
         maxVisible ?? SETTINGS.get_int('taskbar-overflow-fan-max-items')
+      this._fanIconSize = SETTINGS.get_int('taskbar-overflow-fan-icon-size')
 
       if (anchorX != null && anchorY != null) {
         this._anchorX = anchorX
@@ -427,6 +439,7 @@ export const OverflowFanOverlay = GObject.registerClass(
         this._itemsFingerprint = this._computeItemsFingerprint(
           items,
           this._maxVisible,
+          this._fanIconSize,
         )
       } catch (e) {
         this.opened = false
@@ -440,7 +453,7 @@ export const OverflowFanOverlay = GObject.registerClass(
       this.emit('open-state-changed')
     }
 
-    _computeItemsFingerprint(items, maxVisible) {
+    _computeItemsFingerprint(items, maxVisible, iconSize = this._fanIconSize) {
       if (!Array.isArray(items) || items.length === 0) return ''
       const parts = items.map((item) => {
         const id = item.window
@@ -460,7 +473,7 @@ export const OverflowFanOverlay = GObject.registerClass(
             : 0
         return `${id}|${label}|${item.isRunning ? 1 : 0}|${item.isFocused ? 1 : 0}|${notifCount}|${urgent}`
       })
-      return `${maxVisible}::${parts.join(';;')}`
+      return `${maxVisible}:${iconSize}::${parts.join(';;')}`
     }
 
     updateItems(items) {
@@ -497,9 +510,15 @@ export const OverflowFanOverlay = GObject.registerClass(
       }
 
       const nextMaxVisible = SETTINGS.get_int('taskbar-overflow-fan-max-items')
-      const nextFp = this._computeItemsFingerprint(items, nextMaxVisible)
+      const nextIconSize = SETTINGS.get_int('taskbar-overflow-fan-icon-size')
+      const nextFp = this._computeItemsFingerprint(
+        items,
+        nextMaxVisible,
+        nextIconSize,
+      )
       if (nextFp === this._itemsFingerprint && !anchorMoved) return
       this._maxVisible = nextMaxVisible
+      this._fanIconSize = nextIconSize
       this._itemsFingerprint = nextFp
       this._items = items
       this._renderLayout({ animateOpen: false, animateScroll: false })
@@ -614,7 +633,14 @@ export const OverflowFanOverlay = GObject.registerClass(
       } catch (_) {}
     }
 
-    _computeCurrentLayout() {
+    _getSizeMetrics() {
+      const configured =
+        this._fanIconSize ??
+        SETTINGS.get_int('taskbar-overflow-fan-icon-size')
+      return computeFanSizeMetrics(configured)
+    }
+
+    _computeCurrentLayout(metrics = this._getSizeMetrics()) {
       const mon = this._panel.monitor
       const panelPosition = _sideToPosition(this._panel.geom.position)
       return computeCurvedFanLayout({
@@ -631,14 +657,17 @@ export const OverflowFanOverlay = GObject.registerClass(
         },
         panelPosition,
         triggerSide: this._triggerSide,
-        itemHeight: DEFAULT_ROW_HEIGHT,
-        itemWidth: 220,
+        itemHeight: metrics.rowHeight,
+        itemWidth:
+          metrics.labelMaxWidth + metrics.iconBoxSize + metrics.rowSpacing,
+        maxCurvePx: metrics.curveSweepPx,
       })
     }
 
     _renderLayout({ animateOpen, animateScroll }) {
       const mon = this._panel.monitor
-      const layout = this._computeCurrentLayout()
+      const metrics = this._getSizeMetrics()
+      const layout = this._computeCurrentLayout(metrics)
       this._scrollOffset = layout.clampedOffset
 
       this._clearRows()
@@ -825,6 +854,7 @@ export const OverflowFanOverlay = GObject.registerClass(
     }
 
     _buildFanRow(item, labelSide) {
+      const metrics = this._getSizeMetrics()
       const row = new St.Button({
         style_class: 'dtp-fan-row',
         reactive: true,
@@ -836,6 +866,7 @@ export const OverflowFanOverlay = GObject.registerClass(
         style_class: 'dtp-fan-row-box',
         y_align: Clutter.ActorAlign.CENTER,
         text_direction: Clutter.TextDirection.LTR,
+        style: `spacing: ${metrics.rowSpacing}px;`,
       })
 
       const labelText =
@@ -843,6 +874,7 @@ export const OverflowFanOverlay = GObject.registerClass(
       const label = new St.Label({
         text: labelText,
         y_align: Clutter.ActorAlign.CENTER,
+        style: `font-size: ${metrics.fontSize}px;`,
       })
       label.clutter_text.ellipsize = Pango.EllipsizeMode.END
 
@@ -850,16 +882,20 @@ export const OverflowFanOverlay = GObject.registerClass(
         style_class: 'dtp-fan-label-pill',
         child: label,
         y_align: Clutter.ActorAlign.CENTER,
+        style:
+          `max-width: ${metrics.labelMaxWidth}px; ` +
+          `padding: ${metrics.labelPadV}px ${metrics.labelPadH}px; ` +
+          `border-radius: ${metrics.labelRadius}px;`,
       })
 
       const iconBox = new St.Widget({
         style_class: 'dtp-fan-icon-box',
         layout_manager: new Clutter.BinLayout(),
-        width: DEFAULT_ICON_BOX_SIZE,
-        height: DEFAULT_ICON_BOX_SIZE,
+        width: metrics.iconBoxSize,
+        height: metrics.iconBoxSize,
       })
 
-      const iconActor = item.app.create_icon_texture(DEFAULT_ICON_SIZE)
+      const iconActor = item.app.create_icon_texture(metrics.iconSize)
       iconActor.set_x_align(Clutter.ActorAlign.CENTER)
       iconActor.set_y_align(Clutter.ActorAlign.CENTER)
       iconBox.add_child(iconActor)
@@ -904,6 +940,7 @@ export const OverflowFanOverlay = GObject.registerClass(
       iconBox.window = item.window || null
       iconBox.dtpPanel = this._panel
       iconBox._signalsHandler = new Utils.GlobalSignalsHandler()
+      iconBox._fanRow = row
 
       if (labelSide === 'LEFT') {
         content.add_child(labelPill)
@@ -930,6 +967,9 @@ export const OverflowFanOverlay = GObject.registerClass(
             mode: Clutter.AnimationMode.EASE_OUT_QUAD,
           })
         } else {
+          if (this._activeMenu && this._activeMenuSource === iconBox) {
+            return
+          }
           row.remove_style_class_name('dtp-fan-row-hover')
           const baseScale = row._baseScale || 1
           row.ease({
@@ -947,7 +987,13 @@ export const OverflowFanOverlay = GObject.registerClass(
       row.connect('button-press-event', (_actor, event) => {
         const button = event.get_button()
         if (button === 3) {
+          row.fake_release?.()
           this._openSecondaryMenu(row, item)
+          return Clutter.EVENT_STOP
+        }
+        if (button === 2) {
+          row.fake_release?.()
+          this._launchNewWindow(item)
           return Clutter.EVENT_STOP
         }
         return Clutter.EVENT_PROPAGATE
@@ -963,6 +1009,7 @@ export const OverflowFanOverlay = GObject.registerClass(
     }
 
     _buildMorePill(layout) {
+      const metrics = this._getSizeMetrics()
       const btn = new St.Button({
         style_class: 'dtp-fan-row dtp-fan-more-row',
         reactive: true,
@@ -974,6 +1021,7 @@ export const OverflowFanOverlay = GObject.registerClass(
         style_class: 'dtp-fan-row-box',
         y_align: Clutter.ActorAlign.CENTER,
         text_direction: Clutter.TextDirection.LTR,
+        style: `spacing: ${metrics.rowSpacing}px;`,
       })
 
       const wrapText =
@@ -983,24 +1031,29 @@ export const OverflowFanOverlay = GObject.registerClass(
           ? wrapText
           : _('More (+%d)…').format(layout.morePill.remainingCount),
         y_align: Clutter.ActorAlign.CENTER,
+        style: `font-size: ${metrics.fontSize}px;`,
       })
       const labelPill = new St.Bin({
         style_class: 'dtp-fan-label-pill dtp-fan-more-pill',
         child: label,
         y_align: Clutter.ActorAlign.CENTER,
+        style:
+          `max-width: ${metrics.labelMaxWidth}px; ` +
+          `padding: ${metrics.labelPadV}px ${metrics.labelPadH}px; ` +
+          `border-radius: ${metrics.labelRadius}px;`,
       })
 
       const iconBox = new St.Widget({
         style_class: 'dtp-fan-icon-box dtp-fan-more-icon-box',
         layout_manager: new Clutter.BinLayout(),
-        width: DEFAULT_ICON_BOX_SIZE,
-        height: DEFAULT_ICON_BOX_SIZE,
+        width: metrics.iconBoxSize,
+        height: metrics.iconBoxSize,
       })
       const wrapIconName =
         layout.dirY > 0 ? 'go-top-symbolic' : 'go-bottom-symbolic'
       const icon = new St.Icon({
         icon_name: layout.morePill.isWrap ? wrapIconName : 'view-more-symbolic',
-        icon_size: 20,
+        icon_size: metrics.moreIconSize,
         x_align: Clutter.ActorAlign.CENTER,
         y_align: Clutter.ActorAlign.CENTER,
       })
@@ -1058,6 +1111,20 @@ export const OverflowFanOverlay = GObject.registerClass(
       return btn
     }
 
+    _launchNewWindow(item) {
+      try {
+        if (item?.app?.can_open_new_window?.()) {
+          item.app.open_new_window(-1)
+        } else {
+          item?.app?.activate?.()
+        }
+        if (Main.overview.visible) Main.overview.hide()
+      } catch (e) {
+        logError(e, 'DTP overflowFan:_launchNewWindow')
+      }
+      this.close(false)
+    }
+
     _activateItem(item) {
       try {
         if (item.window) {
@@ -1069,12 +1136,18 @@ export const OverflowFanOverlay = GObject.registerClass(
           )
           if (windows.length > 0) {
             AppIcons.activateFirstWindow(item.app, this._panel.monitor)
-          } else if (typeof item.app?.open_new_window === 'function') {
-            item.app.open_new_window(-1)
           } else {
-            item.app?.activate?.()
+            const allWindows = item.app?.get_windows?.()
+            if (allWindows && allWindows.length > 0) {
+              Main.activateWindow(allWindows[0])
+            } else if (typeof item.app?.activate === 'function') {
+              item.app.activate()
+            } else {
+              item.app?.open_new_window?.(-1)
+            }
           }
         }
+        if (Main.overview.visible) Main.overview.hide()
       } catch (e) {
         logError(e, 'DTP overflowFan:_activateItem')
       }
@@ -1093,10 +1166,15 @@ export const OverflowFanOverlay = GObject.registerClass(
         source._signalsHandler = new Utils.GlobalSignalsHandler()
       }
 
+      if (!row.has_style_class_name('dtp-fan-row-hover')) {
+        row.add_style_class_name('dtp-fan-row-hover')
+      }
+
       const menu = new AppIcons.TaskbarSecondaryMenu(
         source,
         this._panel.geom.position,
       )
+      menu.blockSourceEvents = true
       menu.setApp(item.app)
       Main.uiGroup.add_child(menu.actor)
       this._menuManager.addMenu(menu)
@@ -1173,6 +1251,18 @@ export const OverflowFanOverlay = GObject.registerClass(
           source._signalsHandler.destroy()
           source._signalsHandler = new Utils.GlobalSignalsHandler()
         } catch (_) {}
+      }
+
+      const fanRow = source?._fanRow
+      if (fanRow && _isSafeActor(fanRow) && !fanRow.hover) {
+        fanRow.remove_style_class_name('dtp-fan-row-hover')
+        const baseScale = fanRow._baseScale || 1
+        fanRow.ease({
+          scale_x: baseScale,
+          scale_y: baseScale,
+          duration: 110,
+          mode: Clutter.AnimationMode.EASE_OUT_QUAD,
+        })
       }
 
       if (deferred && !this._destroyed) {
