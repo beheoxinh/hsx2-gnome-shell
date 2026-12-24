@@ -33,7 +33,7 @@ import * as NautilusSync from './nautilusSync.js';
 import {AppsMenuEntry} from './appsMenuEntry.js';
 import {BackgroundController} from './background/controller.js';
 import {isShellClosing} from '../../lib/shellClosing.js';
-import {CUT_MIMETYPES, isSameCut} from './cutClipboard.js';
+import {CUT_MIMETYPES, cutUris, isSameCut} from './cutClipboard.js';
 
 const Clipboard = St.Clipboard.get_default();
 const CLIPBOARD_TYPE = St.ClipboardType.CLIPBOARD;
@@ -455,6 +455,7 @@ export default class DING extends Extension {
             name: 'consumeCut',
             parameter_type: new GLib.VariantType('as'),
         });
+        const cutFiles = Gio.SimpleAction.new_stateful('cutFiles', null, new GLib.Variant('as', []));
         const disableTimer = new Gio.SimpleAction({
             name: 'disableTimer',
         });
@@ -480,10 +481,10 @@ export default class DING extends Extension {
         );
         backgroundStatus.set_enabled(true);
         const actionGroup = new Gio.SimpleActionGroup();
-        for (const action of [doCopy, doCut, consumeCut, disableTimer, refreshGeometry, desktopGeometry, nextBackground, nextBackgroundConnector, backgroundStatus])
+        for (const action of [doCopy, doCut, consumeCut, cutFiles, disableTimer, refreshGeometry, desktopGeometry, nextBackground, nextBackgroundConnector, backgroundStatus])
             actionGroup.add_action(action);
         const groupId = connection.export_action_group('/com/rastersoft/dingextension/control', actionGroup);
-        return {connection, groupId, actionGroup, doCopy, doCut, consumeCut, disableTimer, refreshGeometry, desktopGeometry, nextBackground, nextBackgroundConnector, backgroundStatus};
+        return {connection, groupId, actionGroup, doCopy, doCut, consumeCut, cutFiles, disableTimer, refreshGeometry, desktopGeometry, nextBackground, nextBackgroundConnector, backgroundStatus};
     }
 
     /* Handlers hold `this` of the instance that attached them, so they are
@@ -497,6 +498,7 @@ export default class DING extends Extension {
         d.doCopy = bus.doCopy;
         d.doCut = bus.doCut;
         d.consumeCut = bus.consumeCut;
+        d.cutFiles = bus.cutFiles;
         d.disableTimer = bus.disableTimer;
         d.refreshGeometry = bus.refreshGeometry;
         d.desktopGeometry = bus.desktopGeometry;
@@ -509,6 +511,12 @@ export default class DING extends Extension {
             if (parameters)
                 this._consumeCut(parameters.deepUnpack());
         });
+        d.clipboardOwnerId = global.display.get_selection().connect('owner-changed', (_selection, type) => {
+            if (type === Meta.SelectionType.SELECTION_CLIPBOARD)
+                this._publishCutFiles();
+        });
+        // nobody watched the clipboard until now, e.g. during a lock
+        this._publishCutFiles();
         d.disableTimerId = bus.disableTimer.connect('activate', () => {
             if (this.data.currentProcess && this.data.currentProcess.subprocess) {
                 this.data.currentProcess.cancel_timer();
@@ -558,6 +566,10 @@ export default class DING extends Extension {
             d.consumeCut.disconnect(d.consumeCutId);
             d.consumeCutId = 0;
         }
+        if (d.clipboardOwnerId) {
+            global.display.get_selection().disconnect(d.clipboardOwnerId);
+            d.clipboardOwnerId = 0;
+        }
         if (d.disableTimerId) {
             d.disableTimer.disconnect(d.disableTimerId);
             d.disableTimerId = 0;
@@ -582,6 +594,7 @@ export default class DING extends Extension {
             doCopy: d.doCopy,
             doCut: d.doCut,
             consumeCut: d.consumeCut,
+            cutFiles: d.cutFiles,
             disableTimer: d.disableTimer,
             refreshGeometry: d.refreshGeometry,
             desktopGeometry: d.desktopGeometry,
@@ -596,6 +609,7 @@ export default class DING extends Extension {
         d.doCopy = undefined;
         d.doCut = undefined;
         d.consumeCut = undefined;
+        d.cutFiles = undefined;
         d.disableTimer = undefined;
         d.refreshGeometry = undefined;
         d.desktopGeometry = undefined;
@@ -643,12 +657,15 @@ export default class DING extends Extension {
             content += 'copy\n';
         }
 
-        // A D-Bus caller can activate the action without a parameter.
-        if (!parameters) {
+        // A D-Bus caller can activate the action without a parameter, and the
+        // helper sends an empty list when nothing is selected. Neither may
+        // replace what the user copied before.
+        const files = parameters?.recursiveUnpack() ?? [];
+        if (!files.length) {
             return;
         }
         let first = true;
-        for (let file of parameters.recursiveUnpack()) {
+        for (let file of files) {
             if (!first) {
                 content += '\n';
             }
@@ -678,6 +695,34 @@ export default class DING extends Extension {
                 Clipboard.set_text(CLIPBOARD_TYPE, '');
             else if (!text)
                 this._consumeCut(uris, rest);
+        });
+    }
+
+    /**
+     * Tells the desktop helper which files on the desktop are cut, so that it
+     * draws them that way. The clipboard decides, not the key press: a cut made
+     * in a file manager counts too, and a newer copy or a finished paste ends
+     * it. This runs here because the helper cannot see the clipboard while
+     * another window has the focus.
+     */
+    _publishCutFiles() {
+        // a read can be answered after a newer clipboard change, or never
+        const serial = this.data.cutSerial = (this.data.cutSerial ?? 0) + 1;
+        const publish = uris => this.data.cutFiles?.set_state(new GLib.Variant('as', uris));
+        const [mimetype] = CUT_MIMETYPES;
+        if (!Clipboard.get_mimetypes(CLIPBOARD_TYPE).includes(mimetype)) {
+            publish([]);
+            return;
+        }
+        Clipboard.get_content(CLIPBOARD_TYPE, mimetype, (_clipboard, bytes) => {
+            if (serial !== this.data.cutSerial)
+                return;
+            const text = bytes?.get_size() ? new TextDecoder().decode(bytes.get_data()) : null;
+            const desktop = Gio.File.new_for_path(GLib.get_user_special_dir(GLib.UserDirectory.DIRECTORY_DESKTOP));
+            publish(cutUris(text)
+                .map(uri => Gio.File.new_for_uri(uri))
+                .filter(file => file.has_parent(desktop))
+                .map(file => file.get_uri()));
         });
     }
 

@@ -45,6 +45,7 @@ const SignalManager = imports.signalManager;
 const FileUtils = imports.fileUtils;
 const FileProgressManager = imports.fileProgressManager;
 const LocalFileOps = imports.localFileOps;
+const CutIcon = imports.cutIcon;
 
 const Gettext = imports.gettext.domain('ding');
 
@@ -101,6 +102,8 @@ var DesktopManager = class {
         this._dragList = null;
         this.dragItem = null;
         this.thumbnailLoader = new Thumbnails.ThumbnailLoader(this, codePath);
+        this.cutIcon = new CutIcon.CutIcon(codePath);
+        this._cutFiles = new Set();
         this._codePath = codePath;
         this._asDesktop = asDesktop;
         this._desktopList = desktopList;
@@ -361,6 +364,8 @@ var DesktopManager = class {
         DBusUtils.extensionControl.connect('action-state-changed', (actionGroup, actionName, data) => {
             if (actionName == 'desktopGeometry') {
                 this.updateGridWindows(data.recursiveUnpack());
+            } else if (actionName == 'cutFiles') {
+                this._setCutFiles(data.deepUnpack());
             }
         });
         DBusUtils.extensionControl.connect('action-added', (actionGroup, actionName) => {
@@ -368,10 +373,25 @@ var DesktopManager = class {
             if (actionName == 'desktopGeometry') {
                 let data = DBusUtils.extensionControl.get_action_state('desktopGeometry');
                 this.updateGridWindows(data.recursiveUnpack());
+            } else if (actionName == 'cutFiles') {
+                this._setCutFiles(DBusUtils.extensionControl.get_action_state('cutFiles').deepUnpack());
             }
         });
         // This is required to trigger the 'action-added' signal
         DBusUtils.extensionControl.list_actions();
+    }
+
+    /* The shell extension follows the clipboard and sends the files on the
+     * desktop that are cut, whoever cut them; see _publishCutFiles() there. */
+    _setCutFiles(uris) {
+        this._cutFiles = new Set(uris);
+        this._showCutFiles();
+    }
+
+    _showCutFiles() {
+        // files folded into a stack are only in _allFileList
+        for (const item of [...this._fileList, ...this._allFileList ?? []])
+            item.setCut(this._cutFiles.has(item.uri));
     }
 
     updateGridWindows(newdesktoplist) {
@@ -1511,8 +1531,12 @@ var DesktopManager = class {
         const desktopDir = this._desktopDir.get_uri();
 
         if (Prefs.desktopSettings.get_boolean('use-native-progress')) {
+            // Nautilus answers once it has taken over the move, and its own
+            // paste empties the clipboard at that same point.
+            const files = this._clipboardFiles;
             if (this._isCut)
-                DBusUtils.RemoteFileOperations.MoveURIsRemote(this._clipboardFiles, desktopDir);
+                DBusUtils.RemoteFileOperations.MoveURIsRemote(files, desktopDir,
+                    (_result, error) => error || this._consumeCutClipboard(files));
             else
                 DBusUtils.RemoteFileOperations.CopyURIsRemote(this._clipboardFiles, desktopDir);
             return;
@@ -1525,9 +1549,12 @@ var DesktopManager = class {
 
             /* Overwrite confirm BEFORE any card: scan dest for collisions.
              * Nautilus-parity: Replace blocks the whole op until confirmed;
-             * silent OVERWRITE would destroy data without asking. */
-            const conflicts = this._clipboardFiles.map(uri =>
-                Gio.File.new_for_uri(uri).get_basename()).filter(name => {
+             * silent OVERWRITE would destroy data without asking.
+             * A cut pasted where it already is replaces nothing: the move
+             * skips such files, so there is nothing to confirm. */
+            const conflicts = this._clipboardFiles.map(uri => Gio.File.new_for_uri(uri))
+                .filter(file => !(this._isCut && file.has_parent(this._desktopDir)))
+                .map(file => file.get_basename()).filter(name => {
                 try {
                     return Gio.File.new_for_uri(desktopDir).get_child(name).query_exists(null);
                 } catch (_e) {
@@ -1958,6 +1985,7 @@ var DesktopManager = class {
         }
         this._removeAllFilesFromGrids();
         this._fileList = fileList;
+        this._showCutFiles();
         // Select the files that were selected before the repaint
         if (this._selectedFiles) {
             const selectedSet = new Set(this._selectedFiles);
@@ -2173,7 +2201,11 @@ var DesktopManager = class {
     }
 
     doCut() {
-        DBusUtils.extensionControl.activate_action('doCut', this._getClipboardText());
+        // Home, Trash and drives cannot be moved, nor can a stack marker: it
+        // is no file. The context menu offers Cut for none of them.
+        const files = this._fileList.filter(i => (i.isSelected || i.isKeyboardSelected) &&
+            !i.isSpecial && !i.isStackMarker).map(i => i.uri);
+        DBusUtils.extensionControl.activate_action('doCut', new GLib.Variant('as', files));
     }
 
     doTrash() {

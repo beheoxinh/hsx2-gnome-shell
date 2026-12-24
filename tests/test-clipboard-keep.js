@@ -4,7 +4,7 @@
 import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
 
-import {CUT_MIMETYPES, isSameCut} from '../modules/alienware-desktop-enable-gnome@hsx2coder/cutClipboard.js';
+import {CUT_MIMETYPES, cutUris, isSameCut} from '../modules/alienware-desktop-enable-gnome@hsx2coder/cutClipboard.js';
 
 const TOPBAR = 'modules/alienware-topbar@hsx2coder/subsystems/widgets/clipboard/extension.js';
 const REGISTRY = 'modules/alienware-topbar@hsx2coder/subsystems/widgets/clipboard/registry.js';
@@ -241,6 +241,44 @@ function desktop(content) {
     };
     const self = methods(DESKTOP, ['_consumeCut'], {Clipboard, CLIPBOARD_TYPE: 1, CUT_MIMETYPES, isSameCut, TextDecoder});
     return {self, store};
+}
+
+// The part of the desktop extension that tells the helper which files are cut.
+function cutPublisher() {
+    const readers = [];
+    const t = {
+        content: {},
+        published: [],
+        // answers the oldest read with what the clipboard held when it was asked
+        answer: () => readers.shift()(),
+        waiting: () => readers.length,
+    };
+    const Clipboard = {
+        get_mimetypes: () => Object.keys(t.content),
+        get_content: (_type, mime, cb, text = t.content[mime]) => readers.push(() => {
+            let freed = false;
+            const alive = value => () => {
+                if (freed)
+                    throw new Error('clipboard bytes used after they were freed');
+                return value;
+            };
+            const data = new TextEncoder().encode(text);
+            cb(null, {get_size: alive(data.length), get_data: alive(data)});
+            freed = true;
+        }),
+    };
+    t.self = {
+        ...methods(DESKTOP, ['_publishCutFiles'], {
+            Clipboard, CLIPBOARD_TYPE: 1, CUT_MIMETYPES, cutUris, TextDecoder, Gio,
+            GLib: {Variant: GLib.Variant, UserDirectory: {DIRECTORY_DESKTOP: 0}, get_user_special_dir: () => '/home/u/Desktop'},
+        }),
+        data: {cutFiles: {set_state: state => t.published.push(state.deepUnpack().join())}},
+    };
+    t.change = content => {
+        t.content = content;
+        t.self._publishCutFiles();
+    };
+    return t;
 }
 
 const FILES = 'x-special/gnome-copied-files';
@@ -512,6 +550,101 @@ export function run({assert, assertEqual}) {
             assert(!isSameCut(`cut\n${A}`, [A, B]), 'fewer files');
             assert(!isSameCut('hello', [A]), 'plain text');
             assert(!isSameCut('', [A]) && !isSameCut(null, [A]) && !isSameCut('cut', []), 'empty');
+        }],
+        ['cutUris lists the files of a cut only', () => {
+            assertEqual(cutUris(`cut\n${A}\n${B}\n`).join(), `${A},${B}`, 'cut');
+            assertEqual(cutUris(`x-special/nautilus-clipboard\ncut\n${A}\n`).join(), A, 'old text format');
+            for (const text of [`copy\n${A}`, 'cut', 'hello', '', null])
+                assertEqual(cutUris(text).length, 0, `${text}`);
+        }],
+        ['the helper is told which desktop files are cut', () => {
+            const t = cutPublisher();
+            const D = 'file:///home/u/Desktop';
+            t.change({[FILES]: `cut\n${D}/a.txt\n${D}/b c.txt\n${A}\n${D}/sub/x\ntrash:///y`});
+            t.answer();
+            assertEqual(t.published.join('|'), `${D}/a.txt,${D}/b%20c.txt`, 'only direct children, as the helper spells them');
+            t.change({[FILES]: `copy\n${D}/a.txt`});
+            t.answer();
+            assertEqual(t.published.at(-1), '', 'a copy ends the cut');
+        }],
+        ['text on the clipboard ends the cut without being read', () => {
+            const t = cutPublisher();
+            t.change({[TEXT]: 'cut\nfile:///home/u/Desktop/a.txt'});
+            assertEqual(t.waiting(), 0, 'reads');
+            assertEqual(t.published.join('|'), '', 'published');
+            assertEqual(t.published.length, 1, 'once');
+        }],
+        ['a late answer about an older clipboard is ignored', () => {
+            const t = cutPublisher();
+            const D = 'file:///home/u/Desktop';
+            t.change({[FILES]: `cut\n${D}/old`});
+            t.change({[FILES]: `cut\n${D}/new`});
+            t.answer();
+            assertEqual(t.published.length, 0, 'the old cut');
+            t.answer();
+            assertEqual(t.published.join(), `${D}/new`, 'the new cut');
+            t.change({[FILES]: `cut\n${D}/old`});
+            t.change({});
+            t.answer();
+            assertEqual(t.published.at(-1), '', 'emptied');
+            t.change({[FILES]: `cut\n${D}/old`});
+            t.self.data.cutFiles = undefined; // disabled while the app answers
+            t.answer();
+        }],
+        ['cut or copy with nothing selected keeps the clipboard', () => {
+            const written = [];
+            const self = methods(DESKTOP, ['manageCutCopy'], {
+                CLIPBOARD_TYPE: 1, TextEncoder, GLib,
+                Clipboard: {set_content: (_type, mime, bytes) => written.push(`${mime} ${new TextDecoder().decode(bytes.toArray())}`)},
+            });
+            for (const name of ['doCut', 'doCopy']) {
+                self.manageCutCopy({name}, null);
+                self.manageCutCopy({name}, new GLib.Variant('as', []));
+            }
+            assertEqual(written.length, 0, 'nothing written');
+            self.manageCutCopy({name: 'doCut'}, new GLib.Variant('as', [A, B]));
+            assertEqual(written.join(), `${FILES} cut\n${A}\n${B}`, 'a real cut');
+        }],
+        ['the helper cuts files only and marks them wherever they are listed', () => {
+            const sent = [];
+            const item = (uri, more = {}) => ({uri, isSelected: true, setCut(cut) {
+                this.cut = cut;
+            }, ...more});
+            const drive = item('file:///run/media/u/usb', {isSpecial: true});
+            const stack = item('file:///tmp/text', {isStackMarker: true});
+            const [file, folded, other] = [item(A), item(B, {isSelected: false}), item('file:///home/u/c', {isSelected: false})];
+            const self = {
+                ...methods(HELPER, ['doCut', '_setCutFiles', '_showCutFiles'], {
+                    GLib, DBusUtils: {extensionControl: {activate_action: (name, v) => sent.push(`${name} ${v.deepUnpack()}`)}},
+                }),
+                _fileList: [drive, stack, file, other],
+                _allFileList: [file, folded],
+            };
+            self.doCut();
+            assertEqual(sent.join(), `doCut ${A}`, 'cut');
+            self._setCutFiles([A, B]);
+            assertEqual([drive, stack, file, folded, other].map(i => i.cut).join(), 'false,false,true,true,false', 'marked');
+            self._allFileList = null;
+            self._setCutFiles([]);
+            assertEqual(file.cut, false, 'back to normal');
+        }],
+        ['a cut pasted through Nautilus is used up unless it was refused', async () => {
+            for (const [isCut, error, want] of [[true, null, A], [true, new Error('no'), ''], [false, null, '']]) {
+                const used = [];
+                const answer = (_files, _dir, cb) => cb?.(null, error);
+                const self = {
+                    ...methods(HELPER, ['_doPaste'], {
+                        Prefs: {desktopSettings: {get_boolean: () => true}},
+                        DBusUtils: {RemoteFileOperations: {MoveURIsRemote: answer, CopyURIsRemote: answer}},
+                    }),
+                    _isCut: isCut,
+                    _clipboardFiles: [A],
+                    _desktopDir: Gio.File.new_for_path('/home/u/Desktop'),
+                    _consumeCutClipboard: files => used.push(...files),
+                };
+                await self._doPaste();
+                assertEqual(used.join(), want, `cut=${isCut} error=${error}`);
+            }
         }],
         ['a moved cut is emptied from the clipboard', () => {
             const bin = desktop({[FILES]: `cut\n${A}`, [TEXT]: '/home/u/a.txt'});

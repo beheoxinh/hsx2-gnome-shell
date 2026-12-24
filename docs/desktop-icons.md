@@ -17,6 +17,7 @@ Cung cấp desktop icons với các tính năng: drag & drop, right-click menu, 
 - Drag & drop reorder (khi tắt auto-arrange)
 - Right-click menu: new folder, new document, paste, terminal, properties
 - File operations: rename, delete, copy, move, trash
+- File đang bị cắt (Ctrl+X) hiện hình cây kéo như Nautilus, dù cắt ở desktop hay ở Nautilus (mục 3.5)
 - External drives: mount/unmount icons
 - Trash: show trash icon + count
 - Home: show home directory icon
@@ -181,6 +182,21 @@ Ràng buộc của nautilus-python (đã gặp khi debug):
 - **Async Catalog & Playlist (`background/scanner.js`, `background/playlist.js`)**: Quét thư mục bất đồng bộ theo batch (chống vòng lặp symlink qua `unix::device` + `unix::inode`), theo dõi folder qua `Gio.FileMonitor` đã deduplicate & giới hạn watch, và phân phối ảnh theo shuffle bag không lặp lại / khác nhau giữa các màn hình.
 - **Idle & Lock Safety**: Dùng 1 timer one-shot duy nhất; tự động bỏ qua công việc khi khóa màn hình, `ScreenShield.active`, màn hình tắt DPMS (`PowerSaveMode !== 0`), 0 monitor, tạm dừng, hoặc đang chạy app fullscreen. Khi khóa màn hình (`disable({locked: true})`), trạng thái playlist được park với grace timeout 15 giây để mở khóa không nháy màn và không giải mã lại ảnh.
 - **Context Menu (`app/desktopManager.js`)**: Mục `Next background` đọc trạng thái D-Bus stateful `backgroundStatus` trong bộ nhớ (O(1), không chặn menu) và kích hoạt action `nextBackground(monitorIndex)` trên `com.rastersoft.dingextension`.
+
+### 3.5 File đang bị cắt
+
+```
+clipboard đổi chủ (cắt / copy / dán xong)
+  → extension.js `_publishCutFiles()`: đọc clipboard, giữ các file nằm ngay trong thư mục Desktop
+  → action D-Bus có state `cutFiles` (`as`)
+  → app/desktopManager.js `_setCutFiles()` → `desktopIconItem.setCut()`
+```
+
+- **Clipboard quyết định, không phải phím bấm**: cắt ở Nautilus cũng hiện, copy thứ khác hoặc dán xong thì icon trở lại bình thường. Việc này nằm ở phía shell vì helper (GTK trên Wayland) không thấy clipboard khi cửa sổ khác đang có focus.
+- Action chỉ phát tín hiệu khi danh sách thật sự đổi. State sống qua lock/unlock và lần khởi động lại của helper; `enable()` đọc lại clipboard một lần vì lúc khóa không ai theo dõi nó.
+- `setCut()` chỉ gắn/gỡ một handler `draw` trên ảnh icon (`app/cutIcon.js` vẽ khung đứt nét và cây kéo): không tải lại ảnh, không layout lại.
+- Ctrl+X/Ctrl+C khi không chọn gì giữ nguyên clipboard. Home, Trash, ổ đĩa và stack marker không cắt được.
+- Dán một lệnh cắt vào đúng chỗ cũ không hỏi "Replace?": không có gì bị ghi đè.
 
 ---
 

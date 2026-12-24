@@ -60,6 +60,7 @@ var desktopIconItem = class desktopIconItem extends SignalManager.SignalManager 
         this._dropCoordinates = null;
         this._destroyed = false;
         this._relativeX = 0.5;
+        this._cutHandler = null;
     }
 
     /** *********************
@@ -565,6 +566,26 @@ var desktopIconItem = class desktopIconItem extends SignalManager.SignalManager 
     /** *********************
      * Icon Rendering *
      ***********************/
+
+    /* A cut file shows scissors instead of its icon. Only the drawing is
+     * replaced, and only while the file is cut: the image and its size stay,
+     * so nothing is loaded or laid out again. */
+    setCut(cut) {
+        if (cut === (this._cutHandler !== null))
+            return;
+        if (cut) {
+            this._cutHandler = this.connectSignal(this._icon, 'draw', (icon, cr) => {
+                this._desktopManager.cutIcon.draw(cr, icon.get_allocated_width(), icon.get_allocated_height(),
+                    icon.get_scale_factor(), this._desktopManager.darkText);
+                cr.$dispose();
+                return true;
+            });
+        } else {
+            this.disconnectSignal(this._cutHandler);
+            this._cutHandler = null;
+        }
+        this._icon.queue_draw();
+    }
 
     updateIcon() {
         return this._updateIcon();
