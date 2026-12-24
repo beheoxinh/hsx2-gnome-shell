@@ -33,6 +33,7 @@ import * as NautilusSync from './nautilusSync.js';
 import {AppsMenuEntry} from './appsMenuEntry.js';
 import {BackgroundController} from './background/controller.js';
 import {isShellClosing} from '../../lib/shellClosing.js';
+import {CUT_MIMETYPES, isSameCut} from './cutClipboard.js';
 
 const Clipboard = St.Clipboard.get_default();
 const CLIPBOARD_TYPE = St.ClipboardType.CLIPBOARD;
@@ -450,6 +451,10 @@ export default class DING extends Extension {
             name: 'doCut',
             parameter_type: new GLib.VariantType('as'),
         });
+        const consumeCut = new Gio.SimpleAction({
+            name: 'consumeCut',
+            parameter_type: new GLib.VariantType('as'),
+        });
         const disableTimer = new Gio.SimpleAction({
             name: 'disableTimer',
         });
@@ -475,10 +480,10 @@ export default class DING extends Extension {
         );
         backgroundStatus.set_enabled(true);
         const actionGroup = new Gio.SimpleActionGroup();
-        for (const action of [doCopy, doCut, disableTimer, refreshGeometry, desktopGeometry, nextBackground, nextBackgroundConnector, backgroundStatus])
+        for (const action of [doCopy, doCut, consumeCut, disableTimer, refreshGeometry, desktopGeometry, nextBackground, nextBackgroundConnector, backgroundStatus])
             actionGroup.add_action(action);
         const groupId = connection.export_action_group('/com/rastersoft/dingextension/control', actionGroup);
-        return {connection, groupId, actionGroup, doCopy, doCut, disableTimer, refreshGeometry, desktopGeometry, nextBackground, nextBackgroundConnector, backgroundStatus};
+        return {connection, groupId, actionGroup, doCopy, doCut, consumeCut, disableTimer, refreshGeometry, desktopGeometry, nextBackground, nextBackgroundConnector, backgroundStatus};
     }
 
     /* Handlers hold `this` of the instance that attached them, so they are
@@ -491,6 +496,7 @@ export default class DING extends Extension {
         d.actionGroup = bus.actionGroup;
         d.doCopy = bus.doCopy;
         d.doCut = bus.doCut;
+        d.consumeCut = bus.consumeCut;
         d.disableTimer = bus.disableTimer;
         d.refreshGeometry = bus.refreshGeometry;
         d.desktopGeometry = bus.desktopGeometry;
@@ -499,6 +505,10 @@ export default class DING extends Extension {
         d.backgroundStatus = bus.backgroundStatus;
         d.doCopyId = bus.doCopy.connect('activate', (action, parameters) => this.manageCutCopy(action, parameters));
         d.doCutId = bus.doCut.connect('activate', (action, parameters) => this.manageCutCopy(action, parameters));
+        d.consumeCutId = bus.consumeCut.connect('activate', (_action, parameters) => {
+            if (parameters)
+                this._consumeCut(parameters.deepUnpack());
+        });
         d.disableTimerId = bus.disableTimer.connect('activate', () => {
             if (this.data.currentProcess && this.data.currentProcess.subprocess) {
                 this.data.currentProcess.cancel_timer();
@@ -544,6 +554,10 @@ export default class DING extends Extension {
             d.doCut.disconnect(d.doCutId);
             d.doCutId = 0;
         }
+        if (d.consumeCutId) {
+            d.consumeCut.disconnect(d.consumeCutId);
+            d.consumeCutId = 0;
+        }
         if (d.disableTimerId) {
             d.disableTimer.disconnect(d.disableTimerId);
             d.disableTimerId = 0;
@@ -567,6 +581,7 @@ export default class DING extends Extension {
             actionGroup: d.actionGroup,
             doCopy: d.doCopy,
             doCut: d.doCut,
+            consumeCut: d.consumeCut,
             disableTimer: d.disableTimer,
             refreshGeometry: d.refreshGeometry,
             desktopGeometry: d.desktopGeometry,
@@ -580,6 +595,7 @@ export default class DING extends Extension {
         d.actionGroup = undefined;
         d.doCopy = undefined;
         d.doCut = undefined;
+        d.consumeCut = undefined;
         d.disableTimer = undefined;
         d.refreshGeometry = undefined;
         d.desktopGeometry = undefined;
@@ -641,6 +657,28 @@ export default class DING extends Extension {
         }
         let obj = new TextEncoder();
         Clipboard.set_content(CLIPBOARD_TYPE, 'x-special/gnome-copied-files', new GLib.Bytes(obj.encode(content)));
+    }
+
+    /**
+     * Empties the clipboard once the desktop helper has moved a cut, so the
+     * same cut cannot be pasted twice. A move can take minutes: anything the
+     * user copied meanwhile is kept. The check is here because the helper
+     * cannot see the clipboard while another window has the focus.
+     *
+     * @param {string[]} uris the files that were moved
+     * @param {string[]} mimetypes formats left to look at
+     */
+    _consumeCut(uris, mimetypes = CUT_MIMETYPES) {
+        const [mimetype, ...rest] = mimetypes;
+        if (!mimetype)
+            return;
+        Clipboard.get_content(CLIPBOARD_TYPE, mimetype, (_clipboard, bytes) => {
+            const text = bytes?.get_size() ? new TextDecoder().decode(bytes.get_data()) : null;
+            if (isSameCut(text, uris))
+                Clipboard.set_text(CLIPBOARD_TYPE, '');
+            else if (!text)
+                this._consumeCut(uris, rest);
+        });
     }
 
     /**

@@ -501,8 +501,11 @@ const ClipboardIndicator = GObject.registerClass({
 
         history.forEach(entry => this._addEntry(entry));
 
+        // Mark only, never write: this can run right after a copy was read
+        // (first copy since login/unlock), and writing the old entry here
+        // replaced what the user had just copied.
         if (lastIdx >= 0 && this.clipItemsRadioGroup[lastIdx]) {
-            this._selectMenuItem(this.clipItemsRadioGroup[lastIdx]);
+            this._selectMenuItem(this.clipItemsRadioGroup[lastIdx], false);
         }
 
         this._showElements();
@@ -1122,6 +1125,9 @@ const ClipboardIndicator = GObject.registerClass({
 
     async _onSelectionChange (selection, selectionType, selectionSource) {
         if (selectionType === Meta.SelectionType.SELECTION_CLIPBOARD) {
+            // A copy made while a prev/next entry choice is still waiting to
+            // be applied is newer than that choice: keep the copy.
+            this._clearDelayedSelectionTimeout();
             this._refreshIndicator();
         }
     }
@@ -1710,8 +1716,9 @@ const ClipboardIndicator = GObject.registerClass({
         this._selectMenuItem(entry, false);
 
         this._delayedSelectionTimeoutId = setTimeout(() => {
-            this._selectMenuItem(entry);  //select the item
+            // Before the write: it emits owner-changed, which clears this id.
             this._delayedSelectionTimeoutId = null;
+            this._selectMenuItem(entry);  //select the item
         }, DELAYED_SELECTION_TIMEOUT);
     }
 

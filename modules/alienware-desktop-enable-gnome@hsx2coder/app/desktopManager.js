@@ -833,17 +833,18 @@ var DesktopManager = class {
         this._pasteMenuItem.set_sensitive(valid);
     }
 
-    _consumeCutClipboard() {
+    _consumeCutClipboard(files) {
         /* A cut is one-shot: its sources have just been moved, so a second paste
          * must not retry them. _prepareMenu() re-reads the system clipboard, so
          * clearing only the cached fields would be undone on the next menu open.
-         * Replacing the selection with empty text makes _parseClipboardText()
-         * reject it, which disables Paste until something is copied again. */
-        this._isCut = false;
-        this._clipboardFiles = null;
-        this._pasteMenuItem.set_sensitive(false);
-        const clipboard = Gtk.Clipboard.get(Gdk.Atom.intern('CLIPBOARD', false));
-        clipboard.set_text('', -1);
+         * The shell extension empties the clipboard, and only if it still holds
+         * this cut: the user may have copied something else during the move. */
+        if (this._isCut && this._clipboardFiles?.join('\n') === files.join('\n')) {
+            this._isCut = false;
+            this._clipboardFiles = null;
+            this._pasteMenuItem.set_sensitive(false);
+        }
+        DBusUtils.extensionControl.activate_action('consumeCut', new GLib.Variant('as', files));
     }
 
     _syncUndoRedo() {
@@ -1546,17 +1547,19 @@ var DesktopManager = class {
 
             let success;
             const wasCut = this._isCut;
+            // Opening the menu during the move re-reads the clipboard fields.
+            const files = this._clipboardFiles;
             if (wasCut) {
                 success = await LocalFileOps.moveItemsWithProgress(
-                    this._clipboardFiles, desktopDir, progressItem);
+                    files, desktopDir, progressItem);
             } else {
                 success = await LocalFileOps.copyItemsWithProgress(
-                    this._clipboardFiles, desktopDir, progressItem);
+                    files, desktopDir, progressItem);
             }
 
             if (success) {
                 if (wasCut)
-                    this._consumeCutClipboard();
+                    this._consumeCutClipboard(files);
                 progressItem.setCompleted();
                 GLib.timeout_add(GLib.PRIORITY_DEFAULT, 500, () => {
                     this._updateDesktop().catch(e =>
