@@ -33,6 +33,31 @@ export function switchRow(settings, key, title, subtitle) {
 }
 
 /**
+ * A drop-down for a key that holds one id.
+ *
+ * @param {Gio.Settings} settings
+ * @param {string} key
+ * @param {{id: string, label: string}[]} choices
+ */
+export function choiceDropDown(settings, key, choices) {
+    const dropDown = new Gtk.DropDown({
+        model: Gtk.StringList.new(choices.map(c => c.label)), valign: Gtk.Align.CENTER,
+    });
+    follow(settings, [key], dropDown, () => {
+        const index = choices.findIndex(c => c.id === settings.get_string(key));
+        // a drop-down always shows something: an unknown id leaves it as it was
+        if (index >= 0)
+            dropDown.selected = index;
+    });
+    dropDown.connect('notify::selected', () => {
+        const choice = choices[dropDown.selected];
+        if (choice && choice.id !== settings.get_string(key))
+            settings.set_string(key, choice.id);
+    });
+    return dropDown;
+}
+
+/**
  * One toggle per choice, all in sight, for a key that holds one id.
  *
  * @param {Gio.Settings} settings

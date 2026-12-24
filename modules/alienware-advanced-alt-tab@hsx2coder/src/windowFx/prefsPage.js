@@ -1,18 +1,20 @@
 /**
  * The "Windows FX" preferences page: a main switch, then one row per window
- * action with its own switch. A row opens effectDialog.js, where the effect
- * is chosen while it plays.
+ * action with its effect and its own switch. "Customize" opens
+ * effectDialog.js: the effect playing, and everything that can be set about it.
  */
 
 import Adw from 'gi://Adw';
 import Gio from 'gi://Gio';
 import Gtk from 'gi://Gtk';
 
-import {COMPONENTS, chosenEffect} from './catalog.js';
+import {COMPONENTS, EFFECTS, chosenEffect} from './catalog.js';
 import {openEffectDialog} from './effectDialog.js';
-import {follow, switchRow} from './prefsRows.js';
+import {choiceDropDown, follow, switchRow} from './prefsRows.js';
 
 const {DEFAULT, GET} = Gio.SettingsBindFlags;
+/** fits the longest effect name, so that the column stays put */
+const CHOICE_WIDTH = 210;
 
 /** [component, title, icon], in page order; `move` has no choice of effects */
 const ACTIONS = [
@@ -26,14 +28,25 @@ const ACTIONS = [
 
 function actionRow(settings, [name, english, icon], _) {
     const title = _(english);
-    const {key, effectKey, timeKey, label} = COMPONENTS[name] ?? {key: 'fx-move'};
+    const {key, effectKey, timeKey, label, effects} = COMPONENTS[name] ?? {key: 'fx-move'};
     const row = new Adw.ActionRow({title});
     row.add_prefix(new Gtk.Image({icon_name: icon}));
 
-    const open = new Gtk.Button({label: _('Preview'), valign: Gtk.Align.CENTER});
+    if (effects) {
+        const choice = choiceDropDown(settings, effectKey,
+            effects.map(id => ({id, label: _(EFFECTS[id][label])})));
+        choice.update_property([Gtk.AccessibleProperty.LABEL], [`${title}: ${_('Effect')}`]);
+        choice.width_request = CHOICE_WIDTH;
+        follow(settings, ['fx-enabled', key], choice, () => {
+            choice.sensitive = settings.get_boolean('fx-enabled') && settings.get_boolean(key);
+        });
+        row.add_suffix(choice);
+    }
+
+    const open = new Gtk.Button({label: _('Customize'), valign: Gtk.Align.CENTER});
     open.connect('clicked', () => openEffectDialog(row.get_root(), settings, name, title, _));
     row.add_suffix(open);
-    // looking works with everything off, so only the switch follows fx-enabled
+    // this one also works with everything off: look first, then switch it on
     row.activatable_widget = open;
 
     const toggle = new Gtk.Switch({valign: Gtk.Align.CENTER});
@@ -50,7 +63,7 @@ function actionRow(settings, [name, english, icon], _) {
             row.subtitle = `${_('Wobbly windows')} · ${settings.get_int('fx-move-strength')}/10`;
         } else {
             const pick = chosenEffect(settings, name);
-            row.subtitle = pick ? `${_(pick.effect[label])} · ${pick.time} ms` : _('GNOME animation');
+            row.subtitle = pick ? `${pick.time} ms` : _('GNOME animation');
         }
     });
     return row;
@@ -76,7 +89,7 @@ export function buildWindowFxPage(settings, _) {
         switchRow(settings, 'fx-enabled', _('Windows FX'),
             _('Effects for opening, closing, minimizing, maximizing and moving windows')),
     ]);
-    group(_('Effects'), _('Open an action to choose its effect and watch it. Switch it off to keep the GNOME animation.'),
+    group(_('Effects'), _('Customize shows the effect playing, with its duration and other options. Switch an action off to keep the GNOME animation.'),
         ACTIONS.map(action => actionRow(settings, action, _)));
 
     const dialogs = switchRow(settings, 'fx-dialogs', _('Dialogs'),

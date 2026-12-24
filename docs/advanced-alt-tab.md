@@ -164,7 +164,7 @@ Code ở `src/windowFx/`, không dùng chung gì với switcher: `extension.js` 
 
 ### 8.1 Cấu hình
 
-Trang **Windows FX** chỉ có công tắc và mô tả hiệu ứng đang dùng của từng hành động. Nút **Preview** (hoặc bấm vào hàng) mở cửa sổ riêng của hành động đó: hiệu ứng chạy lặp ở trên, lựa chọn ở dưới, chọn là lưu và phát lại ngay (mục 8.5).
+Trang **Windows FX** có một hàng cho mỗi hành động: ô chọn hiệu ứng, nút **Customize** và công tắc. Customize (hoặc bấm vào hàng) mở cửa sổ riêng của hành động đó: hiệu ứng chạy lặp ở trên, bên dưới là hiệu ứng, thời lượng và các tùy chọn riêng; chọn là lưu và phát lại ngay (mục 8.5). Moving chỉ có một hiệu ứng nên không có ô chọn.
 
 | Thành phần | Bật/tắt | Hiệu ứng (mặc định) | Thời lượng, ms (0 = tự động) |
 |---|---|---|---|
