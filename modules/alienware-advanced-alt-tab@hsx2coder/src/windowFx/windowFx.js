@@ -1,9 +1,11 @@
 /**
  * Windows FX: effects for opening, closing, minimizing, restoring,
- * maximizing and moving windows. With the main switch off (the default) only
- * the settings handlers and the D-Bus object for the preview exist.
+ * maximizing and moving windows, and a glow around the focused one. With the
+ * main switch off (the default) only the settings handlers and the D-Bus
+ * object for the preview exist.
  */
 
+import {FocusGlow} from './focusGlow.js';
 import {EffectPreview} from './preview.js';
 import {WindowAnimations} from './windowAnimations.js';
 import {WobblyWindows} from './wobblyWindows.js';
@@ -14,6 +16,7 @@ export class WindowFx {
         this._settings = settings;
         this._animations = null;
         this._wobbly = null;
+        this._glow = null;
         this._preview = new EffectPreview(settings);
     }
 
@@ -21,6 +24,7 @@ export class WindowFx {
         this._settings.connectObject(
             'changed::fx-enabled', () => this._sync(),
             'changed::fx-move', () => this._sync(),
+            'changed::fx-focus', () => this._sync(),
             this);
         this._sync();
         // also while the effects are off: look first, then switch them on
@@ -30,30 +34,46 @@ export class WindowFx {
     stop() {
         this._settings.disconnectObject(this);
         this._preview.stop();
-        this._apply(false, false);
+        this._apply(false, false, false);
     }
 
     _sync() {
         const on = this._settings.get_boolean('fx-enabled');
-        this._apply(on, on && this._settings.get_boolean('fx-move'));
+        this._apply(on, on && this._settings.get_boolean('fx-move'), on && this._settings.get_boolean('fx-focus'));
     }
 
-    _apply(animations, wobbly) {
+    _apply(animations, wobbly, glow) {
         if (animations && !this._animations) {
-            // a window about to animate must not wobble at the same time
-            this._animations = new WindowAnimations(this._settings,
-                actor => this._wobbly?.drop(actor));
+            this._animations = new WindowAnimations(this._settings, {
+                before: (actor, {shader, lamp}) => {
+                    // a window about to animate must not wobble at the same time
+                    this._wobbly?.drop(actor);
+                    if (shader || lamp)
+                        this._glow?.hold(actor);
+                },
+                after: actor => this._glow?.release(actor),
+            });
             this._animations.start();
         } else if (!animations && this._animations) {
             this._animations.stop();
             this._animations = null;
         }
         if (wobbly && !this._wobbly) {
-            this._wobbly = new WobblyWindows(this._settings);
+            this._wobbly = new WobblyWindows(this._settings, {
+                before: actor => this._glow?.hold(actor),
+                after: actor => this._glow?.release(actor),
+            });
             this._wobbly.start();
         } else if (!wobbly && this._wobbly) {
             this._wobbly.stop();
             this._wobbly = null;
+        }
+        if (glow && !this._glow) {
+            this._glow = new FocusGlow(this._settings);
+            this._glow.start();
+        } else if (!glow && this._glow) {
+            this._glow.stop();
+            this._glow = null;
         }
     }
 }

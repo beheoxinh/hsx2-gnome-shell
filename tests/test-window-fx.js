@@ -1,4 +1,4 @@
-// Windows FX: catalog <-> schema consistency, lamp geometry, wobble model.
+// Windows FX: catalog <-> schema consistency, lamp geometry, wobble model, focus glow.
 import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
 
@@ -9,6 +9,7 @@ const {LAYERS, PROGRAMS, SHADER_PROGRAM, createParticles} = await load('glsl');
 const {createLamp, lampSide} = await load('lamp');
 const {WobbleModel} = await load('wobble');
 const {PREVIEW_IFACE, PREVIEW_XML} = await load('previewApi');
+const {cornerPicture, cornerRadius, cornerSide, edgeDepth, edgePicture, parseColor, reachOf, readLook} = await load('glow');
 
 const schema = Gio.SettingsSchemaSource
     .new_from_directory(`${DIR}/schemas`, Gio.SettingsSchemaSource.get_default(), false)
@@ -162,6 +163,71 @@ export function run({assert, assertEqual}) {
             m.windowMoved(5000, -5000);
             m.advance(30);
             assert(m.mesh(10, new Float64Array(242)).every(v => Math.abs(v) <= 260));
+        }],
+        ['focus glow: the settings give a look, a bad color falls back to the accent', () => {
+            const accent = [0.1, 0.2, 0.3];
+            assertEqual(readLook(fakeSettings({}), accent).color, accent);
+            assertEqual(readLook(fakeSettings({'fx-focus-color': '#12'}), accent).color, accent);
+            assertEqual(readLook(fakeSettings({'fx-focus-color': '#ff0033'}), accent).color.join(), '1,0,0.2');
+            assertEqual(parseColor('accent'), null);
+        }],
+        ['focus glow: nothing over the window, solid line, gone at the outer end', () => {
+            for (const scale of [0.5, 1, 4 / 3, 2]) {
+                const look = {color: [1, 0.5, 0], size: 20, line: 2, strength: 0.7};
+                const {length, data} = edgePicture(look, scale);
+                assert(near(length, edgeDepth(look, scale) * scale, 1e-6), `whole pixels at ${scale}`);
+                const at = d => data.slice(4 * Math.floor((reachOf(look) - d) * scale)).slice(0, 4);
+                assert(at(reachOf(look) - 0.01)[3] <= 2, `outer end at ${scale}`);
+                // a line of 2 px has no whole pixel of its own at scale 0.5
+                assert(at(1)[3] >= (scale < 1 ? 200 : 250), `line at ${scale}: ${at(1)[3]}`);
+                assert(at(6)[3] > at(12)[3] && at(12)[3] > 0, `falls off at ${scale}`);
+                for (let i = 0; i < data.length; i += 4)
+                    assert(Math.max(...data.slice(i, i + 3)) <= data[i + 3], 'premultiplied');
+                const corner = cornerPicture(look, 15, scale);
+                const last = corner.data.at(-1);
+                assertEqual(last, 0, 'inside the window');
+            }
+        }],
+        ['focus glow: a corner ends in exactly the edge next to it', () => {
+            const look = {color: [0.2, 0.6, 1], size: 28, line: 2, strength: 0.65};
+            for (const scale of [0.5, 1, 4 / 3, 2]) {
+                for (const radius of [0, 5, 14.5, 15]) {
+                    const edge = edgePicture(look, scale);
+                    const {width, height, data} = cornerPicture(look, radius, scale);
+                    assert(near(width, cornerSide(look, radius, scale) * scale, 1e-6) && width === height);
+                    for (let i = 0; i < Math.min(edge.length, height); i++) {
+                        const below = 4 * (i * width + width - 1);
+                        for (let c = 0; c < 4; c++) {
+                            assert(Math.abs(data[below + c] - edge.data[4 * i + c]) <= 1,
+                                `scale ${scale} radius ${radius} pixel ${i}: ${data[below + c]} / ${edge.data[4 * i + c]}`);
+                        }
+                    }
+                }
+            }
+        }],
+        ['focus glow: reads the radius of a corner, also translucent and with a shadow', () => {
+            const picture = (radius, scale, opacity, shadow) => {
+                const n = Math.round(32 * scale);
+                const data = new Uint8Array(4 * n * n);
+                for (let y = 0; y < n; y++) {
+                    for (let x = 0; x < n; x++) {
+                        const [dx, dy] = [x, y].map(v => Math.max(radius - (v + 0.5) / scale, 0));
+                        const cover = Math.max(0, Math.min(1, (radius - Math.hypot(dx, dy)) * scale + 0.5));
+                        data[4 * (y * n + x) + 3] = 255 * (cover * opacity + (1 - cover) * shadow);
+                    }
+                }
+                return [data, 4 * n, n, scale];
+            };
+            for (const scale of [1, 4 / 3, 2]) {
+                for (const [opacity, shadow] of [[1, 0], [0.8, 0.3]]) {
+                    for (const radius of [5, 8, 12, 15, 24]) {
+                        const got = cornerRadius(...picture(radius, scale, opacity, shadow));
+                        assert(near(got, radius, 1), `${radius} at ${scale}, ${opacity}: ${got}`);
+                    }
+                }
+            }
+            assertEqual(cornerRadius(...picture(0, 1, 1, 0)), 0);
+            assertEqual(cornerRadius(new Uint8Array(4 * 32 * 32), 128, 32, 1), null);
         }],
     ];
 }

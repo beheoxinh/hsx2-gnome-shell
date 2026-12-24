@@ -1,7 +1,8 @@
 /**
  * The "Windows FX" preferences page: a main switch, then one row per window
- * action with its effect and its own switch. "Customize" opens
- * effectDialog.js: the effect playing, and everything that can be set about it.
+ * action with its effect and its own switch, and one for the focus glow.
+ * "Customize" opens effectDialog.js: the effect playing, and everything that
+ * can be set about it.
  */
 
 import Adw from 'gi://Adw';
@@ -10,13 +11,14 @@ import Gtk from 'gi://Gtk';
 
 import {COMPONENTS, EFFECTS, chosenEffect} from './catalog.js';
 import {openEffectDialog} from './effectDialog.js';
+import {parseColor} from './glow.js';
 import {choiceDropDown, follow, switchRow} from './prefsRows.js';
 
 const {DEFAULT, GET} = Gio.SettingsBindFlags;
 /** fits the longest effect name, so that the column stays put */
 const CHOICE_WIDTH = 210;
 
-/** [component, title, icon], in page order; `move` has no choice of effects */
+/** [component, title, icon], in page order */
 const ACTIONS = [
     ['open', 'Opening', 'window-new-symbolic'],
     ['close', 'Closing', 'window-close-symbolic'],
@@ -25,10 +27,26 @@ const ACTIONS = [
     ['maximize', 'Maximizing', 'window-maximize-symbolic'],
     ['move', 'Moving', 'view-app-grid-symbolic'],
 ];
+const FOCUS = ['focus', 'Focused Window', 'focus-windows-symbolic'];
+
+/** components with one effect: their switch, and what the row tells about them */
+const SINGLE = {
+    move: {
+        key: 'fx-move', keys: ['fx-move-strength'], off: 'GNOME animation',
+        describe: (settings, _) => `${_('Wobbly windows')} · ${settings.get_int('fx-move-strength')}/10`,
+    },
+    focus: {
+        key: 'fx-focus', keys: ['fx-focus-color', 'fx-focus-size'], off: 'No glow',
+        describe: (settings, _) => {
+            const color = settings.get_string('fx-focus-color');
+            return `${parseColor(color) ? color : _('Accent color')} · ${settings.get_int('fx-focus-size')} px`;
+        },
+    },
+};
 
 function actionRow(settings, [name, english, icon], _) {
     const title = _(english);
-    const {key, effectKey, timeKey, label, effects} = COMPONENTS[name] ?? {key: 'fx-move'};
+    const {key, effectKey, timeKey, label, effects} = COMPONENTS[name] ?? SINGLE[name];
     const row = new Adw.ActionRow({title});
     row.add_prefix(new Gtk.Image({icon_name: icon}));
 
@@ -55,12 +73,12 @@ function actionRow(settings, [name, english, icon], _) {
     settings.bind('fx-enabled', toggle, 'sensitive', GET);
     row.add_suffix(toggle);
 
-    const keys = name === 'move' ? [key, 'fx-move-strength'] : [key, effectKey, timeKey];
-    follow(settings, keys, row, () => {
+    const single = SINGLE[name];
+    follow(settings, [key, ...single?.keys ?? [effectKey, timeKey]], row, () => {
         if (!settings.get_boolean(key)) {
-            row.subtitle = _('GNOME animation');
-        } else if (name === 'move') {
-            row.subtitle = `${_('Wobbly windows')} · ${settings.get_int('fx-move-strength')}/10`;
+            row.subtitle = _(single?.off ?? 'GNOME animation');
+        } else if (single) {
+            row.subtitle = single.describe(settings, _);
         } else {
             const pick = chosenEffect(settings, name);
             row.subtitle = pick ? `${pick.time} ms` : _('GNOME animation');
@@ -87,7 +105,7 @@ export function buildWindowFxPage(settings, _) {
 
     group('', null, [
         switchRow(settings, 'fx-enabled', _('Windows FX'),
-            _('Effects for opening, closing, minimizing, maximizing and moving windows')),
+            _('Effects for opening, closing, minimizing, maximizing and moving windows, and a glow around the focused one')),
     ]);
     group(_('Effects'), _('Customize shows the effect playing, with its duration and other options. Switch an action off to keep the GNOME animation.'),
         ACTIONS.map(action => actionRow(settings, action, _)));
@@ -96,5 +114,8 @@ export function buildWindowFxPage(settings, _) {
         _('Use the opening and closing effects for dialogs too'));
     settings.bind('fx-enabled', dialogs, 'sensitive', GET);
     group('', null, [dialogs]);
+
+    group(_('Focus'), _('A glow shows which window has the focus. Maximized and fullscreen windows have none.'),
+        [actionRow(settings, FOCUS, _)]);
     return page;
 }

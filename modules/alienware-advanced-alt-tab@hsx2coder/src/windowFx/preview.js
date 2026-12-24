@@ -13,6 +13,7 @@ import GLib from 'gi://GLib';
 import St from 'gi://St';
 
 import {chosenEffect} from './catalog.js';
+import {GlowFrame, GlowTextures} from './glowFrame.js';
 import {WobblyEffect} from './meshes.js';
 import {enter, leave, resize} from './player.js';
 import {PREVIEW_PATH, PREVIEW_XML} from './previewApi.js';
@@ -25,6 +26,7 @@ const ICON_SIZE = 32;
 const WALLPAPER = 'background-gradient-direction: vertical; background-gradient-start: #1b3a6b; background-gradient-end: #0c1a33; border-radius: 12px;';
 const PANEL = 'background-color: rgba(0, 0, 0, 0.55); border-radius: 0 0 24px 24px;';
 const ICONS = ['#f6d32d', '#ff7800', '#33d17a'];
+const WINDOW_RADIUS = 14;
 const WINDOW = 'background-color: #fafafa; border-radius: 14px; border: 1px solid rgba(0, 0, 0, 0.25);';
 const HERO = 'background-gradient-direction: horizontal; background-gradient-start: #3584e4; background-gradient-end: #9141ac; color: #ffffff; font-size: 30px; font-weight: bold;';
 const TEXT = 'color: #3d3846; font-size: 20px; padding: 18px 28px;';
@@ -56,13 +58,15 @@ function sampleWindow(rect) {
 class Stage {
     /**
      * @param {Gio.Settings} settings - Windows FX settings
-     * @param {Clutter.Actor} parent - window actor to draw on
+     * @param {Meta.WindowActor} parent - window actor to draw on
      * @param {number[]} area - x, y, width, height inside it
      * @param {string} component - whose effect to play, key of CYCLES
      */
     constructor(settings, parent, [x, y, width, height], component) {
         this._settings = settings;
         this._component = component;
+        /** screen pixels per px of the desktop */
+        this._scale = SCALE * global.display.get_monitor_scale(parent.metaWindow.get_monitor());
         this._timeoutId = 0;
         // grows with every halt: what waits for an older number never goes on
         this._run = 0;
@@ -79,6 +83,8 @@ class Stage {
             width: Math.round(w * 0.62), height: Math.round(h * 0.66),
         };
         this._addPanel(w, h);
+        this._windows = new Clutter.Actor();
+        this._desktop.add_child(this._windows);
 
         // plays only while it can be seen: not when the settings window is
         // minimized or on another workspace
@@ -129,7 +135,7 @@ class Stage {
         if (this._timeoutId)
             GLib.source_remove(this._timeoutId);
         this._timeoutId = 0;
-        this._removeWindow();
+        this._removeWindows();
     }
 
     /**
@@ -146,20 +152,19 @@ class Stage {
         });
     }
 
-    _removeWindow() {
-        for (const actor of [this._clone, this._window]) {
-            actor?.remove_all_transitions();
-            actor?.destroy();
+    _removeWindows() {
+        for (const actor of this._windows.get_children()) {
+            actor.remove_all_transitions();
+            actor.destroy();
         }
-        this._clone = null;
         this._window = null;
     }
 
     /** a fresh one each time: nothing can be left over from the last effect */
     _newWindow() {
-        this._removeWindow();
+        this._removeWindows();
         this._window = sampleWindow(this._normal);
-        this._desktop.add_child(this._window);
+        this._windows.add_child(this._window);
     }
 
     wait(ms) {
@@ -211,8 +216,8 @@ class Stage {
         if (!pick)
             return;
         const window = this._window;
-        this._clone = sampleWindow(from);
-        this._desktop.add_child(this._clone);
+        const clone = sampleWindow(from);
+        this._windows.add_child(clone);
         // what GNOME does before it starts its own animation
         place(window, to);
         window.set_pivot_point(0, 0);
@@ -220,9 +225,8 @@ class Stage {
             scale_x: from.width / to.width, scale_y: from.height / to.height,
             translation_x: from.x - to.x, translation_y: from.y - to.y,
         });
-        await this._until(done => resize(window, this._clone, to, pick, done));
-        this._clone.destroy();
-        this._clone = null;
+        await this._until(done => resize(window, clone, to, pick, done));
+        clone.destroy();
     }
 
     async drag() {
@@ -252,6 +256,37 @@ class Stage {
             wobble.release();
         });
     }
+
+    /** two windows that take turns */
+    async focus() {
+        const [w, h] = [this._monitor.width, this._monitor.height];
+        const size = {width: Math.round(w * 0.5), height: Math.round(h * 0.54)};
+        const textures = new GlowTextures(this._settings);
+        const pairs = [[0.3, 0.27, this._window], [0.13, 0.11, null]].map(([x, y, window]) => {
+            const rect = {x: Math.round(w * x), y: Math.round(h * y), ...size};
+            if (window)
+                place(window, rect);
+            else
+                this._windows.add_child(window = sampleWindow(rect));
+            const glow = new GlowFrame();
+            place(glow, rect);
+            glow.dress(textures, [WINDOW_RADIUS, WINDOW_RADIUS], this._scale);
+            this._windows.add_child(glow);
+            return [window, glow];
+        });
+        // lit from the start: this runs anew with every change of a setting
+        pairs[1][1].opacity = 255;
+        for (const [on, off] of [[0, 1], [1, 0]]) {
+            // eslint-disable-next-line no-await-in-loop
+            await this.wait(1300);
+            const [window, glow] = pairs[on];
+            this._windows.set_child_above_sibling(window, null);
+            this._windows.set_child_above_sibling(glow, null);
+            glow.fadeIn();
+            pairs[off][1].fadeOut();
+        }
+        await this.wait(300);
+    }
 }
 
 /** component -> one round of its preview */
@@ -262,6 +297,7 @@ const CYCLES = {
     restore: stage => stage.appear('restore'),
     maximize: stage => stage.maximize(),
     move: stage => stage.drag(),
+    focus: stage => stage.focus(),
 };
 
 export class EffectPreview {

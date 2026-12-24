@@ -15,14 +15,14 @@ import Gtk from 'gi://Gtk';
 
 import {COMPONENTS, EFFECTS, chosenEffect} from './catalog.js';
 import {PREVIEW_BUS_NAME, PREVIEW_IFACE, PREVIEW_PATH} from './previewApi.js';
-import {choiceGrid, follow, numberRow} from './prefsRows.js';
+import {choiceGrid, colorRows, follow, numberRow} from './prefsRows.js';
 
 const PREVIEW_WIDTH = 592;
 const PREVIEW_HEIGHT = 333;
 const MARGIN = 24;
 /** window heights; the choices scroll where the monitor has less */
 const HEIGHT = 835;
-const SHORT = {maximize: 590, move: 500};
+const SHORT = {maximize: 590, move: 500, focus: 730};
 /**
  * The shell knows a new window a moment after GTK shows it, and after the
  * screen is unlocked it loads its extensions a moment after the windows.
@@ -34,7 +34,7 @@ const RETRIES = 20;
  * Room for the preview, filled by the shell while the window is shown.
  *
  * @param {Gtk.Window} window - its title must be unique among our windows
- * @param {string} component - key of COMPONENTS, or 'move'
+ * @param {string} component - key of COMPONENTS, 'move' or 'focus'
  * @param {Function} _ - gettext
  */
 function previewArea(window, component, _) {
@@ -77,7 +77,7 @@ function previewArea(window, component, _) {
                 else if (left > 0)
                     later(left - 1);
                 else if (reachable)
-                    message.label = _('No preview: the shell did not find this window.');
+                    message.label = _('No preview: the shell did not find this window, or does not have this effect yet. After an update, log out and log in again.');
                 else
                     message.label = _('No preview: the running shell does not have it yet. Log out and log in again, then open this window once more.');
             });
@@ -140,10 +140,23 @@ function moveWidgets(settings, _) {
     return [group];
 }
 
+function focusWidgets(settings, _) {
+    const color = new Adw.PreferencesGroup();
+    colorRows(settings, 'fx-focus-color', _).forEach(row => color.add(row));
+    const shape = new Adw.PreferencesGroup();
+    shape.add(numberRow(settings, 'fx-focus-size', _('Light'), _('How far it reaches, in pixels'), [0, 60, 2]));
+    shape.add(numberRow(settings, 'fx-focus-strength', _('Brightness'), _('Of the light, in percent'), [10, 100, 5]));
+    shape.add(numberRow(settings, 'fx-focus-line', _('Line'), _('Width along the window edge, in pixels, 0 is none'), [0, 6, 1]));
+    return [color, shape];
+}
+
+/** what can be set, for the components that have no choice of effects */
+const WIDGETS = {move: moveWidgets, focus: focusWidgets};
+
 /**
  * @param {Gtk.Window|null} parent - the settings window
  * @param {Gio.Settings} settings - org.gnome.shell.extensions.windows-fx
- * @param {string} name - key of COMPONENTS, or 'move'
+ * @param {string} name - key of COMPONENTS, 'move' or 'focus'
  * @param {string} title - what the page calls it
  * @param {Function} _ - gettext
  * @returns {Adw.Window} already shown
@@ -161,7 +174,7 @@ export function openEffectDialog(parent, settings, name, title, _) {
         orientation: Gtk.Orientation.VERTICAL, spacing: MARGIN, margin_top: 12,
         margin_bottom: MARGIN, margin_start: MARGIN, margin_end: MARGIN,
     });
-    const widgets = name === 'move' ? moveWidgets(settings, _) : effectWidgets(settings, name, _);
+    const widgets = WIDGETS[name]?.(settings, _) ?? effectWidgets(settings, name, _);
     widgets.forEach(w => box.append(w));
 
     const view = new Adw.ToolbarView({

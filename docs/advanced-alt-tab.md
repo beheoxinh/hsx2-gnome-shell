@@ -164,7 +164,7 @@ Code ở `src/windowFx/`, không dùng chung gì với switcher: `extension.js` 
 
 ### 8.1 Cấu hình
 
-Trang **Windows FX** có một hàng cho mỗi hành động: ô chọn hiệu ứng, nút **Customize** và công tắc. Customize (hoặc bấm vào hàng) mở cửa sổ riêng của hành động đó: hiệu ứng chạy lặp ở trên, bên dưới là hiệu ứng, thời lượng và các tùy chọn riêng; chọn là lưu và phát lại ngay (mục 8.5). Moving chỉ có một hiệu ứng nên không có ô chọn.
+Trang **Windows FX** có một hàng cho mỗi hành động: ô chọn hiệu ứng, nút **Customize** và công tắc. Customize (hoặc bấm vào hàng) mở cửa sổ riêng của hành động đó: hiệu ứng chạy lặp ở trên, bên dưới là hiệu ứng, thời lượng và các tùy chọn riêng; chọn là lưu và phát lại ngay (mục 8.5). Moving và Focused Window chỉ có một hiệu ứng nên không có ô chọn.
 
 | Thành phần | Bật/tắt | Hiệu ứng (mặc định) | Thời lượng, ms (0 = tự động) |
 |---|---|---|---|
@@ -174,6 +174,7 @@ Trang **Windows FX** có một hàng cho mỗi hành động: ô chọn hiệu �
 | Khôi phục | `fx-restore` | `fx-restore-effect` (lamp) | `fx-restore-time` |
 | Phóng to / trả về | `fx-maximize` | `fx-maximize-effect` (smooth) | `fx-maximize-time` |
 | Di chuyển (wobbly) | `fx-move` | `fx-move-strength` 1..10 (5) | — |
+| Viền sáng cửa sổ đang focus | `fx-focus` | mục 8.6 | — |
 
 Thêm: `fx-dialogs` (áp cho cả hộp thoại, mặc định tắt), `fx-particle-size` (2..24 px), `fx-dust-direction` (left/right).
 
@@ -241,6 +242,43 @@ GTK không chạy được các hiệu ứng này (lưới và shader của Clut
 - Xem được cả khi `fx-enabled` hoặc hành động đang tắt.
 - Chỉ chạy khi cửa sổ đang hiện: thu nhỏ hoặc sang workspace khác thì dừng hẳn. Đóng cửa sổ, hoặc bên gọi chết, thì actor bị hủy theo.
 - Khóa màn hình gỡ preview; cửa sổ hỏi lại khi được focus.
-- Ô trống tự ghi lý do khi không có preview: shell đang chạy bản cũ (cần đăng xuất), hoặc animation của hệ thống đang tắt.
+- Ô trống tự ghi lý do khi không có preview: shell đang chạy bản cũ (cần đăng xuất), hoặc animation của hệ thống đang tắt. Shell cũ nhưng đã có preview cho hành động khác thì trả về `false`, giống như khi không tìm thấy cửa sổ, nên câu báo nêu cả hai khả năng.
 - Desktop thu nhỏ vẽ ở tỉ lệ 0.5, nên cỡ hạt so với cửa sổ gần như thật. Tính theo px logic của Wayland; chế độ layout vật lý (scale nguyên, tắt `scale-monitor-framebuffer`) chưa thử.
 - Chi phí khi mở (cùng điều kiện mục 8.3): CPU median 0.34–0.92 ms mỗi khung; khoảng cách khung quá 1.5 lần ngân sách: zoom 1/185, dust 12/392, vortex 2/338, burn 1/338, lamp 1/216, wobbly 0/803.
+
+### 8.6 Viền sáng cửa sổ đang focus
+
+Một đường viền và một quầng sáng tỏa ra ngoài cửa sổ đang focus. Cửa sổ maximize, fullscreen hoặc phủ kín màn hình không có viền.
+
+| Key | Giá trị (mặc định) | Ý nghĩa |
+|---|---|---|
+| `fx-focus` | bool (true) | bật/tắt; chỉ có tác dụng khi `fx-enabled` bật |
+| `fx-focus-color` | `accent` hoặc `#rrggbb` (`accent`) | giá trị không hợp lệ được coi là `accent` |
+| `fx-focus-size` | 0..60 px (28) | quầng sáng tỏa xa bao nhiêu |
+| `fx-focus-strength` | 10..100 % (65) | độ sáng của quầng |
+| `fx-focus-line` | 0..6 px (2) | bề dày đường viền, 0 là không có |
+
+| File | Việc |
+|---|---|
+| `glow.js` | tính ảnh góc và ảnh cạnh, suy ra bán kính góc từ ảnh; toán thuần, có unit test |
+| `glowFrame.js` | actor viền: 4 góc + 4 cạnh dùng chung vài texture nhỏ; cửa sổ thật và preview dùng chung |
+| `windowCorners.js` | đọc hai góc trái (trên, dưới) của cửa sổ thật |
+| `focusGlow.js` | theo dõi focus, đặt viền ngay trên cửa sổ đó |
+
+- **Viền là anh em của window actor trong `global.window_group`, không phải con.** Nếu là con: Mutter không tính nó vào vùng vẽ lại của cửa sổ X11 (để lại vệt), và nó lọt vào hình khi chia sẻ cửa sổ, vào clone của Alt+Tab và overview.
+- Vị trí, kích thước, scale, opacity đi theo cửa sổ bằng `BindConstraint` và `bind_property`, trong cùng khung hình; JS chỉ chạy một lần `allocate` khi cửa sổ di chuyển hoặc đổi kích thước. Hiệu ứng shader, lamp và wobbly làm biến dạng cửa sổ nên viền tắt trước (`hold`) và sáng lại khi xong (`release`).
+- Mutter xếp lại thứ tự cửa sổ thì viền có thể lệch chỗ, nên mỗi lần `restacked` nó tự về ngay trên cửa sổ của mình.
+- Mỗi app bo góc một kiểu, nên bán kính được đo từ alpha của ảnh góc 32×32 px, 300 ms sau khi cửa sổ sáng lên hoặc đổi kích thước (đang có animation thì chờ tiếp), mỗi kích thước một lần. Chưa đo được thì dùng 12 px.
+- Cửa sổ nằm trọn trong một màn hình thì quầng sáng bị cắt ở mép màn hình đó, không hắt sang màn hình bên cạnh.
+
+Chi phí đo được (shell headless, 2560×1600@240, scale 1.33, cửa sổ 900×620 logic, CPU của luồng chính, median mỗi khung):
+
+| Tình huống | Không viền (ms) | Có viền (ms) |
+|---|---|---|
+| đứng yên | — | 0 khung trong 2 giây |
+| vẽ lại toàn màn hình liên tục | 0.64–0.67 | 0.70–0.71 |
+| di chuyển cửa sổ | 0.60–0.61 | 0.67–0.69 |
+
+Đo góc tốn 2–4 ms trên luồng chính. Mỗi lần đổi focus có thêm khoảng 0.2 giây vẽ lại cho phần sáng dần.
+
+Giới hạn: cửa sổ bo góc quá khoảng 30 px, hoặc nhỏ hơn 64 px, dùng bán kính đã biết hoặc 12 px. Góc phải được coi là giống góc trái.

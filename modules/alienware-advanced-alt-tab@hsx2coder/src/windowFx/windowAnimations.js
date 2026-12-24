@@ -29,11 +29,12 @@ const NEEDED = [
 export class WindowAnimations {
     /**
      * @param {Gio.Settings} settings - Windows FX settings
-     * @param {Function} beforeEffect - called with each actor about to animate
+     * @param {{before: Function, after: Function}} hooks - before(actor, effect)
+     *   and after(actor) run around every effect
      */
-    constructor(settings, beforeEffect) {
+    constructor(settings, hooks) {
         this._settings = settings;
-        this._beforeEffect = beforeEffect;
+        this._hooks = hooks;
         // actor -> name of the *Done() method that ends its effect
         this._running = new Map();
         this._sizeChange = new WeakMap();
@@ -82,6 +83,7 @@ export class WindowAnimations {
         actor.remove_all_transitions();
         actor.set(REST);
         Main.wm[done](global.window_manager, actor);
+        this._hooks.after(actor);
     }
 
     /**
@@ -90,7 +92,7 @@ export class WindowAnimations {
      *
      * @returns {boolean} false when GNOME is not animating this actor
      */
-    _takeOver(actor, set, done) {
+    _takeOver(actor, set, done, {effect}) {
         if (!set.delete(actor))
             return false;
         try {
@@ -99,7 +101,7 @@ export class WindowAnimations {
             set.add(actor);
         }
         this._running.set(actor, done);
-        this._beforeEffect(actor);
+        this._hooks.before(actor, effect);
         return true;
     }
 
@@ -124,7 +126,7 @@ export class WindowAnimations {
             // the desktop icon windows fade in on their own
             if (!this._started || !wm._mapping.has(actor) || actor.metaWindow.customJS_ding)
                 return;
-            if (this._takeOver(actor, wm._mapping, '_mapWindowDone'))
+            if (this._takeOver(actor, wm._mapping, '_mapWindowDone', pick))
                 enter(actor, pick, this._env(actor));
         } catch (e) {
             logError(e, '[windows-fx] open');
@@ -135,21 +137,21 @@ export class WindowAnimations {
     _destroy(actor) {
         const pick = pickEffect(this._settings, 'close');
         if (pick && this._wanted(actor) &&
-            this._takeOver(actor, Main.wm._destroying, '_destroyWindowDone'))
+            this._takeOver(actor, Main.wm._destroying, '_destroyWindowDone', pick))
             leave(actor, pick, this._env(actor));
     }
 
     _minimize(actor) {
         const pick = pickEffect(this._settings, 'minimize');
         if (pick && !actor.metaWindow.is_monitor_sized() &&
-            this._takeOver(actor, Main.wm._minimizing, '_minimizeWindowDone'))
+            this._takeOver(actor, Main.wm._minimizing, '_minimizeWindowDone', pick))
             leave(actor, pick, this._env(actor));
     }
 
     _unminimize(actor) {
         const pick = pickEffect(this._settings, 'restore');
         if (!pick || actor.metaWindow.is_monitor_sized() ||
-            !this._takeOver(actor, Main.wm._unminimizing, '_unminimizeWindowDone'))
+            !this._takeOver(actor, Main.wm._unminimizing, '_unminimizeWindowDone', pick))
             return;
         // GNOME has moved the actor onto the icon to start from there
         const rect = actor.metaWindow.get_buffer_rect();
@@ -189,7 +191,7 @@ export class WindowAnimations {
         const pick = pickEffect(this._settings, 'maximize');
         const clone = actor.__animationInfo?.clone;
         if (!pick || !clone ||
-            !this._takeOver(actor, Main.wm._resizing, '_sizeChangeWindowDone'))
+            !this._takeOver(actor, Main.wm._resizing, '_sizeChangeWindowDone', pick))
             return;
         clone.remove_all_transitions();
 

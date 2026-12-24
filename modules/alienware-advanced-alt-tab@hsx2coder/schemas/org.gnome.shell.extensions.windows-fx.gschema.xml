@@ -97,6 +97,31 @@
       <summary>Wobble strength</summary>
       <description>1 is stiff, 10 is jelly.</description>
     </key>
+    <key name="fx-focus" type="b">
+      <default>true</default>
+      <summary>Glow around the focused window</summary>
+      <description>A line and a soft light around the window that has the focus, unless it is maximized or fullscreen.</description>
+    </key>
+    <key name="fx-focus-color" type="s">
+      <default>'accent'</default>
+      <summary>Color of the focus glow</summary>
+      <description>'accent' for the system accent color, or #rrggbb.</description>
+    </key>
+    <key name="fx-focus-size" type="i">
+      <default>28</default>
+      <range min="0" max="60"/>
+      <summary>How far the light of the focus glow reaches, px</summary>
+    </key>
+    <key name="fx-focus-strength" type="i">
+      <default>65</default>
+      <range min="10" max="100"/>
+      <summary>Brightness of the light, percent</summary>
+    </key>
+    <key name="fx-focus-line" type="i">
+      <default>2</default>
+      <range min="0" max="6"/>
+      <summary>Width of the line along the edge, px</summary>
+    </key>
     <key name="fx-dialogs" type="b">
       <default>false</default>
       <summary>Also animate dialogs</summary>

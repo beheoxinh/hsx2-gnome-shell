@@ -1,8 +1,11 @@
 /** Rows bound to a setting, for the Windows FX page and its effect window. */
 
 import Adw from 'gi://Adw';
+import Gdk from 'gi://Gdk';
 import Gio from 'gi://Gio';
 import Gtk from 'gi://Gtk';
+
+import {parseColor} from './glow.js';
 
 const BIND = Gio.SettingsBindFlags.DEFAULT;
 
@@ -24,6 +27,42 @@ export function numberRow(settings, key, title, subtitle, [lower, upper, step]) 
     });
     settings.bind(key, row, 'value', BIND);
     return row;
+}
+
+/**
+ * A color for a key that holds 'accent' (the system accent color) or #rrggbb.
+ *
+ * @returns {Gtk.Widget[]} a switch for the accent color, and the color itself
+ */
+export function colorRows(settings, key, _) {
+    const accent = new Adw.SwitchRow({
+        title: _('System Accent Color'), subtitle: _('Follows Settings › Appearance'),
+    });
+    const button = new Gtk.ColorDialogButton({
+        dialog: new Gtk.ColorDialog({with_alpha: false, modal: true}), valign: Gtk.Align.CENTER,
+    });
+    const color = new Adw.ActionRow({title: _('Color'), activatable_widget: button});
+    color.add_suffix(button);
+    const hex = ({red, green, blue}) =>
+        `#${[red, green, blue].map(v => Math.round(v * 255).toString(16).padStart(2, '0')).join('')}`;
+
+    follow(settings, [key], accent, () => {
+        const custom = parseColor(settings.get_string(key));
+        accent.active = !custom;
+        color.sensitive = custom !== null;
+        const rgba = custom
+            ? new Gdk.RGBA({red: custom[0], green: custom[1], blue: custom[2], alpha: 1})
+            : Adw.StyleManager.get_default().accent_color_rgba;
+        if (!rgba.equal(button.rgba))
+            button.rgba = rgba;
+    });
+    const store = value => value !== settings.get_string(key) && settings.set_string(key, value);
+    accent.connect('notify::active', () => {
+        if (accent.active !== !parseColor(settings.get_string(key)))
+            store(accent.active ? 'accent' : hex(button.rgba));
+    });
+    button.connect('notify::rgba', () => !accent.active && store(hex(button.rgba)));
+    return [accent, color];
 }
 
 export function switchRow(settings, key, title, subtitle) {

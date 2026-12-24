@@ -16,8 +16,14 @@ const EFFECT_NAME = 'hsx-fx-wobbly';
 const MOVE_OPS = [Meta.GrabOp.MOVING, Meta.GrabOp.MOVING_UNCONSTRAINED, Meta.GrabOp.KEYBOARD_MOVING];
 
 export class WobblyWindows {
-    constructor(settings) {
+    /**
+     * @param {Gio.Settings} settings - Windows FX settings
+     * @param {{before: Function, after: Function}} hooks - called with the actor
+     *   when it starts to bend and when it is straight again
+     */
+    constructor(settings, hooks) {
         this._settings = settings;
+        this._hooks = hooks;
         // window actor -> {effect, x, y, width, height, grab}
         this._tracked = new Map();
     }
@@ -49,8 +55,10 @@ export class WobblyWindows {
             return;
         this._tracked.delete(actor);
         actor.disconnectObject(this);
-        if (entry.effect)
+        if (entry.effect) {
             actor.remove_effect(entry.effect);
+            this._hooks.after(actor);
+        }
     }
 
     _begin(window, op) {
@@ -68,7 +76,10 @@ export class WobblyWindows {
             this._tracked.set(actor, entry);
             actor.connectObject(
                 'notify::allocation', () => this._moved(actor, entry),
-                'destroy', () => this._tracked.delete(actor),
+                'destroy', () => {
+                    this._tracked.delete(actor);
+                    this._hooks.after(actor);
+                },
                 this);
         }
         [entry.x, entry.y, entry.width, entry.height] = [actor.x, actor.y, actor.width, actor.height];
@@ -111,6 +122,7 @@ export class WobblyWindows {
                 this._settings.get_int('fx-move-strength'), width, height, () => this.drop(actor));
             actor.add_effect_with_name(EFFECT_NAME, entry.effect);
             entry.effect.grab(...entry.grab);
+            this._hooks.before(actor);
         }
         entry.effect.windowMoved(dx, dy);
     }
