@@ -35,7 +35,7 @@ export const MODULES = [
     {
         key: 'advancedAltTab',
         enableKey: 'enable-advanced-alt-tab',
-        title: 'Window Switcher Control',
+        title: 'Window Application Manager',
         iconName: 'view-dual-symbolic',
         uuid: 'alienware-advanced-alt-tab@hsx2coder',
         entry: 'extension.js',

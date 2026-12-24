@@ -30,6 +30,7 @@ import * as Util from './src/util.js';
 import * as SwitcherList from './src/switcherList.js';
 import * as SwitcherItems from './src/switcherItems.js';
 import * as WindowMenu from './src/windowMenu.js';
+import {WindowFx} from './src/windowFx/windowFx.js';
 
 import * as Config from 'resource:///org/gnome/shell/misc/config.js';
 import { Extension, gettext as _ } from 'resource:///org/gnome/shell/extensions/extension.js';
@@ -50,6 +51,7 @@ export default class AATWS extends Extension {
         this._monitorsChangedDelayId = 0;
         this._pressureBarriers = null;
         this._dashHidden = false;
+        this._windowFx = null;
     }
 
     enable() {
@@ -92,6 +94,14 @@ export default class AATWS extends Extension {
         this._jpHandler.start();
             } catch (e) {
             logError(e, 'ALTTAB');
+        }
+
+        // on its own: the switcher and the window effects share nothing
+        try {
+            this._windowFx = new WindowFx(this.getSettings('org.gnome.shell.extensions.windows-fx'));
+            this._windowFx.start();
+        } catch (e) {
+            logError(e, '[windows-fx]');
         }
     }
 
@@ -150,6 +160,11 @@ export default class AATWS extends Extension {
         step(() => {
             this._jpHandler?.stop();
             this._jpHandler = null;
+        });
+
+        step(() => {
+            this._windowFx?.stop();
+            this._windowFx = null;
         });
     }
 

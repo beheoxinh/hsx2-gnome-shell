@@ -1,0 +1,117 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<schemalist>
+  <schema id="org.gnome.shell.extensions.windows-fx" path="/org/gnome/shell/extensions/windows-fx/">
+    <key name="fx-enabled" type="b">
+      <default>false</default>
+      <summary>Windows FX</summary>
+      <description>Main switch of all window effects.</description>
+    </key>
+    <key name="fx-open" type="b">
+      <default>true</default>
+      <summary>Effect for opening windows</summary>
+      <description>Off leaves this action to GNOME.</description>
+    </key>
+    <key name="fx-open-effect" type="s">
+      <default>'zoom'</default>
+      <summary>Which effect opening windows uses</summary>
+      <description>An id from src/windowFx/catalog.js. An unknown id leaves the action to GNOME.</description>
+    </key>
+    <key name="fx-open-time" type="i">
+      <default>0</default>
+      <range min="0" max="3000"/>
+      <summary>Duration for opening windows, ms</summary>
+      <description>0 uses the duration that suits the effect.</description>
+    </key>
+    <key name="fx-close" type="b">
+      <default>true</default>
+      <summary>Effect for closing windows</summary>
+      <description>Off leaves this action to GNOME.</description>
+    </key>
+    <key name="fx-close-effect" type="s">
+      <default>'zoom'</default>
+      <summary>Which effect closing windows uses</summary>
+      <description>An id from src/windowFx/catalog.js. An unknown id leaves the action to GNOME.</description>
+    </key>
+    <key name="fx-close-time" type="i">
+      <default>0</default>
+      <range min="0" max="3000"/>
+      <summary>Duration for closing windows, ms</summary>
+      <description>0 uses the duration that suits the effect.</description>
+    </key>
+    <key name="fx-minimize" type="b">
+      <default>true</default>
+      <summary>Effect for minimizing windows</summary>
+      <description>Off leaves this action to GNOME.</description>
+    </key>
+    <key name="fx-minimize-effect" type="s">
+      <default>'lamp'</default>
+      <summary>Which effect minimizing windows uses</summary>
+      <description>An id from src/windowFx/catalog.js. An unknown id leaves the action to GNOME.</description>
+    </key>
+    <key name="fx-minimize-time" type="i">
+      <default>0</default>
+      <range min="0" max="3000"/>
+      <summary>Duration for minimizing windows, ms</summary>
+      <description>0 uses the duration that suits the effect.</description>
+    </key>
+    <key name="fx-restore" type="b">
+      <default>true</default>
+      <summary>Effect for restoring windows</summary>
+      <description>Off leaves this action to GNOME.</description>
+    </key>
+    <key name="fx-restore-effect" type="s">
+      <default>'lamp'</default>
+      <summary>Which effect restoring windows uses</summary>
+      <description>An id from src/windowFx/catalog.js. An unknown id leaves the action to GNOME.</description>
+    </key>
+    <key name="fx-restore-time" type="i">
+      <default>0</default>
+      <range min="0" max="3000"/>
+      <summary>Duration for restoring windows, ms</summary>
+      <description>0 uses the duration that suits the effect.</description>
+    </key>
+    <key name="fx-maximize" type="b">
+      <default>true</default>
+      <summary>Effect for maximizing and unmaximizing windows</summary>
+      <description>Off leaves this action to GNOME.</description>
+    </key>
+    <key name="fx-maximize-effect" type="s">
+      <default>'smooth'</default>
+      <summary>Which effect maximizing and unmaximizing windows uses</summary>
+      <description>An id from src/windowFx/catalog.js. An unknown id leaves the action to GNOME.</description>
+    </key>
+    <key name="fx-maximize-time" type="i">
+      <default>0</default>
+      <range min="0" max="3000"/>
+      <summary>Duration for maximizing and unmaximizing windows, ms</summary>
+      <description>0 uses the duration that suits the effect.</description>
+    </key>
+    <key name="fx-move" type="b">
+      <default>true</default>
+      <summary>Wobbly windows</summary>
+      <description>Windows wobble while they are dragged.</description>
+    </key>
+    <key name="fx-move-strength" type="i">
+      <default>5</default>
+      <range min="1" max="10"/>
+      <summary>Wobble strength</summary>
+      <description>1 is stiff, 10 is jelly.</description>
+    </key>
+    <key name="fx-dialogs" type="b">
+      <default>false</default>
+      <summary>Also animate dialogs</summary>
+      <description>Use the open and close effects for dialogs too.</description>
+    </key>
+    <key name="fx-particle-size" type="i">
+      <default>6</default>
+      <range min="2" max="24"/>
+      <summary>Particle size, px</summary>
+      <description>Grain of the dissolve, burn, dust, smoke, scatter, vortex and melt effects.</description>
+    </key>
+    <key name="fx-dust-direction" type="s">
+      <default>'right'</default>
+      <summary>Direction dust is blown to</summary>
+      <description>left or right.</description>
+    </key>
+  </schema>
+</schemalist>

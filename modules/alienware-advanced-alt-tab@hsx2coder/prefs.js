@@ -13,6 +13,7 @@ import Gtk from 'gi://Gtk';
 
 import * as Settings from './src/settings.js';
 import * as OptionsFactory from './src/optionsFactory.js';
+import {buildWindowFxPage} from './src/windowFx/prefsPage.js';
 
 import { ExtensionPreferences } from 'resource:///org/gnome/Shell/Extensions/js/extensions/prefs.js';
 import {SplitPreferencesView} from '../../lib/ui/splitPrefsView.js';
@@ -111,17 +112,22 @@ export default class AATWS extends ExtensionPreferences {
         // Build the pages once. Filling the window first and then letting
         // the split view replace its content left a second, orphaned set of
         // widgets whose GSettings bindings kept writing after close.
+        const fill = target => {
+            OptionsFactory.AdwPrefs.getFilledWindow(target, this._getPageList());
+            target.add(buildWindowFxPage(
+                this.getSettings('org.gnome.shell.extensions.windows-fx'), _));
+        };
         let built = false;
         try {
             SplitPreferencesView.renderFromPages(dummyWin => {
-                OptionsFactory.AdwPrefs.getFilledWindow(dummyWin, this._getPageList());
+                fill(dummyWin);
                 built = true;
-            }, window, _('Window Switcher Control'));
+            }, window, _('Window Application Manager'));
         } catch (e) {
             logError(e, '[AATWS] Failed to apply SplitPreferencesView, using default pages');
         }
         if (!built)
-            OptionsFactory.AdwPrefs.getFilledWindow(window, this._getPageList());
+            fill(window);
 
         const opt = Me.opt;
         window.connect('close-request', () => {

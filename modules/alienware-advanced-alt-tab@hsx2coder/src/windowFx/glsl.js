@@ -1,0 +1,262 @@
+/**
+ * GLSL of the shader effects (text only, no imports).
+ *
+ * Units are logical px with the origin at the top left of the texture, which
+ * is the window plus `pad` px on every side. progress 0 must give back the
+ * window unchanged and 1 must give nothing.
+ *
+ * Colours stay premultiplied from the texture to the screen. The blend string
+ * in shell-glsl-effect.c reads like straight alpha, but that is not what GNOME
+ * 50 draws (measured: vec4(0.5, 0, 0, 0.5) on blue gives 128, 0, 127), and
+ * dividing by alpha puts a bright line around the window.
+ */
+
+const COMMON = `
+uniform sampler2D fx_window_texture;
+uniform float fx_progress;
+uniform vec2 fx_size;
+uniform vec4 fx_rect;
+uniform float fx_grain;
+uniform float fx_seed;
+
+float fx_hash(vec2 p) {
+  vec3 q = fract(vec3(p.xyx) * 0.1031);
+  q += dot(q, q.yzx + 33.33);
+  return fract((q.x + q.y) * q.z);
+}
+
+float fx_noise(vec2 p) {
+  vec2 i = floor(p);
+  vec2 f = fract(p);
+  f = f * f * (3.0 - 2.0 * f);
+  return mix(mix(fx_hash(i), fx_hash(i + vec2(1.0, 0.0)), f.x),
+             mix(fx_hash(i + vec2(0.0, 1.0)), fx_hash(i + vec2(1.0, 1.0)), f.x), f.y);
+}
+
+vec4 fx_sample(vec2 p) {
+  return texture2D(fx_window_texture, p / fx_size);
+}
+`;
+
+const BEGIN = `
+vec2 p = cogl_tex_coord_in[0].xy * fx_size;
+vec4 color = vec4(0.0);
+`;
+
+const EMIT = `
+cogl_color_out = color * cogl_color_in.a;
+`;
+
+// a pixel goes when `t` passes its noise value; clumps first, then grains
+const DISSOLVE = `
+float n = mix(fx_noise((p + fx_seed) / 70.0), fx_hash(floor(p / fx_grain) + fx_seed), 0.5);
+float t = fx_progress * 1.1;
+color = fx_sample(p) * smoothstep(t - 0.1, t, n);
+`;
+
+const BURN = `
+float n = 0.65 * fx_noise((p + fx_seed) / 110.0) + 0.25 * fx_noise((p + fx_seed) / 28.0)
+        + 0.10 * fx_hash(floor(p / fx_grain) + fx_seed);
+float t = fx_progress * 1.2;
+float d = n - t + 0.2;
+color = fx_sample(p);
+float keep = smoothstep(0.0, 0.03, d);
+// at progress 0 the smallest d is 0.2: outside both the glow and the char
+float glow = 1.0 - smoothstep(0.0, 0.10, d);
+float burnt = 1.0 - smoothstep(0.05, 0.19, d);
+vec3 ember = mix(vec3(1.0, 0.25, 0.02), vec3(1.0, 0.85, 0.35), glow);
+color.rgb *= 1.0 - 0.75 * burnt;
+color.rgb += ember * glow * glow * color.a;
+color *= keep;
+`;
+
+/**
+ * Particles. The window is cut in grains and each grain belongs to one of
+ * LAYERS layers. A layer has one start delay and one velocity, so for a pixel
+ * p the grain now covering it can be solved for exactly instead of drawing
+ * every particle:
+ *
+ *   blow:  q = p - v * age^2,  age = c - dot(g, q)   (g: start time gradient)
+ *          => k age^2 - age + A = 0,  k = dot(g, v),  A = c - dot(g, p)
+ *          v points where the start comes from, so k <= 0: always one root
+ *   burst: q = centre + rotate(p - centre) / grow
+ *
+ * What is the same for a whole layer comes in fx_layer, computed once in JS
+ * by createParticles(). The texture is read only for the layer that owns the
+ * grain, and pixels not reached yet leave before the loop.
+ */
+export const LAYERS = 8;
+
+const PARTICLES_DECLARATIONS = `
+uniform vec4 fx_layer[${LAYERS}];
+`;
+
+const BLOW_DECLARATIONS = `${PARTICLES_DECLARATIONS}
+uniform vec2 fx_front;
+uniform float fx_front_start;
+uniform float fx_clock_end;
+`;
+
+// the grain of layer i at q, `age` 0..1 into its flight
+const GRAIN = `
+    vec2 r = q - fx_rect.xy;
+    if (r.x < -2.0 || r.y < -2.0 || r.x > fx_rect.z + 2.0 || r.y > fx_rect.w + 2.0)
+      continue;
+    vec2 g = q / fx_grain;
+    if (int(fx_hash(floor(g) + fx_seed) * ${LAYERS}.0) != i)
+      continue;
+    // a full square at rest, a shrinking dot in flight
+    float radius = mix(0.95, 0.12, sqrt(age));
+    float alpha = (1.0 - smoothstep(radius - 0.12, radius, length(fract(g) - 0.5)))
+                * (1.0 - smoothstep(0.45, 1.0, age));
+    color += (1.0 - color.a) * alpha * fx_sample(q);
+    if (color.a > 0.98)
+      break;
+`;
+
+// nothing may end in a straight cut at the border of the texture
+const SOFT_BORDER = `
+  vec2 border = smoothstep(vec2(0.0), vec2(24.0), min(p, fx_size - p));
+  vec2 inside = step(fx_rect.xy, p) * step(p, fx_rect.xy + fx_rect.zw);
+  color *= max(border.x * border.y, inside.x * inside.y);
+`;
+
+// fx_layer: velocity, start, k
+const BLOW = `
+float reached = fx_progress * fx_clock_end - fx_front_start - dot(fx_front, p);
+if (reached <= 0.0) {
+  color = fx_sample(p);
+} else {
+  for (int i = 0; i < ${LAYERS}; i++) {
+    vec4 l = fx_layer[i];
+    float a = max(reached - l.z, 0.0);
+    float age = 2.0 * a / (1.0 + sqrt(1.0 - 4.0 * l.w * a));
+    if (age >= 1.0)
+      continue;
+    vec2 q = p - l.xy * age * age;
+${GRAIN}
+  }
+${SOFT_BORDER}
+}
+`;
+
+// fx_layer: cos / grow, sin / grow, age
+const BURST = `
+if (fx_progress <= 0.0) {
+  color = fx_sample(p);
+} else {
+  vec2 centre = fx_rect.xy + 0.5 * fx_rect.zw;
+  vec2 d = p - centre;
+  for (int i = 0; i < ${LAYERS}; i++) {
+    vec4 l = fx_layer[i];
+    float age = l.z;
+    if (age >= 1.0)
+      continue;
+    vec2 q = centre + vec2(l.x * d.x + l.y * d.y, l.x * d.y - l.y * d.x);
+${GRAIN}
+  }
+${SOFT_BORDER}
+}
+`;
+
+const MOSAIC = `
+float size = max(1.0, 56.0 * fx_progress * fx_progress);
+vec2 q = size > 1.5 ? (floor((p - fx_rect.xy) / size) + 0.5) * size + fx_rect.xy : p;
+float gone = fx_hash(floor((p - fx_rect.xy) / size) + fx_seed);
+float t = smoothstep(0.35, 1.0, fx_progress) * 1.2;
+color = fx_sample(q) * smoothstep(t - 0.2, t, gone);
+`;
+
+const MELT = `
+float column = floor(p.x / max(2.0, fx_grain));
+float late = 0.55 * fx_noise(vec2(column * 0.11, fx_seed)) + 0.15 * fx_hash(vec2(column, fx_seed));
+float flow = max(0.0, fx_progress * 1.7 - late);
+float y = p.y - flow * flow * fx_rect.w * 1.02;
+color = y < fx_rect.y - 2.0 ? vec4(0.0) : fx_sample(vec2(p.x, y));
+color *= 1.0 - smoothstep(0.75, 1.0, fx_progress);
+`;
+
+const program = (body, declarations = '', pad = 0) =>
+    ({declarations: COMMON + declarations, code: BEGIN + body + EMIT, pad});
+
+/** `pad` is the room around the window, px */
+export const PROGRAMS = {
+    dissolve: program(DISSOLVE),
+    burn: program(BURN),
+    mosaic: program(MOSAIC),
+    melt: program(MELT),
+    blow: program(BLOW, BLOW_DECLARATIONS, 120),
+    burst: program(BURST, PARTICLES_DECLARATIONS, 120),
+};
+
+/** effect id in catalog.js `shader` -> program name */
+export const SHADER_PROGRAM = {
+    dissolve: 'dissolve', burn: 'burn', mosaic: 'mosaic', melt: 'melt',
+    dust: 'blow', smoke: 'blow', scatter: 'burst', vortex: 'burst',
+};
+
+/** share of the clock over which the layers start */
+const DELAY = 0.35;
+/** share of the clock the start needs to cross the window */
+const SPAN = 1.1;
+
+const BURSTS = {
+    scatter: {spread: 0.7, swirl: 0},
+    vortex: {spread: -1, swirl: 3},
+};
+
+/**
+ * The layers of a particle effect.
+ *
+ * @param {string} shader - dust, smoke, scatter or vortex
+ * @param {number[]} rect - window in the texture: x, y, width, height
+ * @param {'left'|'right'} direction - where dust is blown to
+ * @param {Function} random - 0..1, Math.random outside the tests
+ * @returns {{uniforms: object, layersAt: Function|null}|null} `layersAt`
+ *   gives fx_layer for a progress when it changes with it; null for the
+ *   effects without particles
+ */
+export function createParticles(shader, rect, direction, random = Math.random) {
+    const [x, y, width, height] = rect;
+    const layers = Array.from({length: LAYERS}, () =>
+        ({start: DELAY * random(), speed: random(), side: random() - 0.5, turn: random()}));
+
+    if (shader in BURSTS) {
+        const {spread, swirl} = BURSTS[shader];
+        const layersAt = progress => layers.flatMap(({start, speed, side, turn}) => {
+            const age = Math.max(progress * (1 + DELAY) - start, 0);
+            const grow = Math.max(1 + spread * (0.5 + 0.5 * speed) * age * age, 0.02);
+            const angle = swirl * (0.6 + 0.4 * turn) * age * age + side * 0.5 * age;
+            return [Math.cos(angle) / grow, Math.sin(angle) / grow, age, 0];
+        });
+        return {uniforms: {}, layersAt};
+    }
+
+    // the start enters at the edge the wind blows towards
+    let wind, front, frontStart;
+    if (shader === 'smoke') {
+        wind = [0, -150];
+        front = [0, SPAN / height];
+        frontStart = -front[1] * y;
+    } else if (shader === 'dust') {
+        const left = direction === 'left';
+        wind = [left ? -150 : 150, -45];
+        front = [(left ? 1 : -1) * SPAN / width, 0];
+        frontStart = -front[0] * (left ? x : x + width);
+    } else {
+        return null;
+    }
+    const flat = layers.flatMap(({start, speed, side}) => {
+        const along = 0.4 + 0.6 * speed;
+        const vx = wind[0] * along - wind[1] * side * 0.7;
+        const vy = wind[1] * along + wind[0] * side * 0.7;
+        return [vx, vy, start, Math.min(front[0] * vx + front[1] * vy, 0)];
+    });
+    return {
+        uniforms: {
+            fx_front: front, fx_front_start: frontStart, fx_clock_end: 1 + DELAY + SPAN,
+            fx_layer: flat,
+        },
+        layersAt: null,
+    };
+}
