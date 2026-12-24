@@ -7,6 +7,7 @@
 
 import {FocusGlow} from './focusGlow.js';
 import {EffectPreview} from './preview.js';
+import {dropTextures} from './textures.js';
 import {WindowAnimations} from './windowAnimations.js';
 import {WindowMoves} from './windowMoves.js';
 
@@ -35,6 +36,7 @@ export class WindowFx {
         this._settings.disconnectObject(this);
         this._preview.stop();
         this._apply(false, false, false);
+        dropTextures();
     }
 
     _sync() {

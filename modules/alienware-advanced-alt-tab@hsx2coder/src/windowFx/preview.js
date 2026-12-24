@@ -93,6 +93,13 @@ class Stage {
         this.root.connect('notify::mapped', () => this._sync());
         this.root.connect('destroy', () => this._halt());
         settings.connectObject('changed', () => this._sync(), this.root);
+        // nor when it is left open behind other windows
+        this._watched = parent.metaWindow;
+        this._resting = false;
+        this._watched.connectObject('notify::appears-focused', () => {
+            if (this._resting && this._watched.appears_focused)
+                this._sync();
+        }, this.root);
         parent.add_child(this.root);
     }
 
@@ -115,20 +122,27 @@ class Stage {
         this._icon = {x, y: y + iconY, width: ICON_SIZE, height: ICON_SIZE};
     }
 
-    /** play from the start, over and over */
+    /** play from the start, over and over while the settings window has the focus */
     _sync() {
         this._halt();
+        this._resting = false;
         if (this.root.mapped)
             this._loop().catch(e => logError(e, '[windows-fx] preview'));
     }
 
     async _loop() {
         const run = this._run;
-        while (run === this._run) {
+        // at least one round: the change may come from another window, a color
+        // chooser for one
+        do {
             this._newWindow();
             // eslint-disable-next-line no-await-in-loop
             await CYCLES[this._component](this);
-        }
+        } while (run === this._run && this._watched.appears_focused);
+        if (run !== this._run)
+            return;
+        this._newWindow();
+        this._resting = true;
     }
 
     /** end the running loop, wherever it is */

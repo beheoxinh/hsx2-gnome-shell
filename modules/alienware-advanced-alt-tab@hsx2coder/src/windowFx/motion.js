@@ -24,6 +24,9 @@ export class Motion {
         if (this._layer.get_parent() !== parent) {
             this._layer.get_parent()?.remove_child(this._layer);
             parent.add_child(this._layer);
+            // a drag starts in the middle of a layout, which is over before it
+            // comes to a new actor: Clutter would warn about each one in it
+            this._layer.allocate_preferred_size(0, 0);
         }
         if (this._layer.get_next_sibling() !== this.actor)
             parent.set_child_below_sibling(this._layer, this.actor);

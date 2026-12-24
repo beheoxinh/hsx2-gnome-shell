@@ -1,4 +1,5 @@
-// Windows FX: catalog <-> schema consistency, lamp geometry, planes in space, move models, focus glow.
+// Windows FX: catalog <-> schema consistency, lamp geometry, planes in space, move models, focus glow,
+// textures used again.
 import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
 
@@ -11,6 +12,7 @@ const {WobbleModel} = await load('wobble');
 const {planeRows} = await load('plane');
 const {Sparks, Speed, Spring, liftScale, pendulumAngle, rubberStretch, tiltAngles} = await load('moveModels');
 const {PREVIEW_IFACE, PREVIEW_XML} = await load('previewApi');
+const {TexturePool} = await load('texturePool');
 const {cornerPicture, cornerRadius, cornerSide, edgeDepth, edgePicture, parseColor, reachOf, readLook} = await load('glow');
 
 const schema = Gio.SettingsSchemaSource
@@ -337,6 +339,32 @@ export function run({assert, assertEqual}) {
             }
             assertEqual(cornerRadius(...picture(0, 1, 1, 0)), 0);
             assertEqual(cornerRadius(new Uint8Array(4 * 32 * 32), 128, 32, 1), null);
+        }],
+        ['textures: the same one again for the same size, never one that is in use', () => {
+            const pool = new TexturePool((width, height) => ({width, height}), {most: 2, seconds: 60});
+            const a = pool.take(800, 600);
+            const b = pool.take(800, 600);
+            assert(a.texture !== b.texture, 'two windows at once');
+            pool.give(a);
+            assert(pool.take(801, 600).texture !== a.texture, 'another size');
+            assert(pool.take(800, 600).texture === a.texture, 'not used again');
+            assert(![a.texture, b.texture].includes(pool.take(800, 600).texture), 'still in use');
+            pool.clear();
+        }],
+        ['textures: only a few wait, and not for long', async () => {
+            let made = 0;
+            const pool = new TexturePool(() => ({id: ++made}), {most: 2, seconds: 1});
+            [1, 2, 3].map(size => pool.take(size, size)).forEach(t => pool.give(t));
+            assertEqual(pool.take(3, 3).texture.id, 3);
+            assertEqual(pool.take(1, 1).texture.id, 4, 'the oldest has to go');
+            await new Promise(resolve => GLib.timeout_add(GLib.PRIORITY_LOW, 2100, () => {
+                resolve();
+                return GLib.SOURCE_REMOVE;
+            }));
+            assertEqual(pool.take(2, 2).texture.id, 5, 'kept too long');
+            pool.give(pool.take(9, 9));
+            pool.clear();
+            assertEqual(pool.take(9, 9).texture.id, 7, 'clear() keeps nothing');
         }],
     ];
 }

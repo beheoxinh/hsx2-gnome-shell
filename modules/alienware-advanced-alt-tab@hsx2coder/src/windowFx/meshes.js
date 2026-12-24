@@ -11,6 +11,7 @@ import Clutter from 'gi://Clutter';
 import GObject from 'gi://GObject';
 
 import {createLamp} from './lamp.js';
+import {borrowTexture, returnTexture} from './textures.js';
 import {WobbleModel} from './wobble.js';
 
 // rows follow the bend, columns only the straight cut across it
@@ -68,6 +69,16 @@ export const MagicLampEffect = GObject.registerClass({
         // the texture may be larger than the actor (monitor scale)
         vertex.x = point[0] * width / this._width;
         vertex.y = point[1] * height / this._height;
+    }
+
+    vfunc_create_texture(context, width, height) {
+        return borrowTexture(this, context, width, height);
+    }
+
+    vfunc_set_actor(actor) {
+        super.vfunc_set_actor(actor);
+        if (!actor)
+            returnTexture(this);
     }
 
     vfunc_modify_paint_volume(volume) {
@@ -174,6 +185,12 @@ export const WobblyEffect = GObject.registerClass({
         if (!actor)
             this._halt();
         super.vfunc_set_actor(actor);
+        if (!actor)
+            returnTexture(this);
+    }
+
+    vfunc_create_texture(context, width, height) {
+        return borrowTexture(this, context, width, height);
     }
 
     vfunc_deform_vertex(width, height, vertex) {

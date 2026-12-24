@@ -11,6 +11,7 @@ import Shell from 'gi://Shell';
 
 import {PROGRAMS, extraUniforms, programOf} from './glsl.js';
 import {planeUniforms} from './plane.js';
+import {borrowTexture, returnTexture} from './textures.js';
 
 // clutter_actor_box_enlarge_for_effects() adds 3 px to an offscreen texture,
 // at least one of them on the left and top
@@ -54,6 +55,16 @@ const ShaderEffect = GObject.registerClass({
             return;
         this._progress = value;
         this.show({fx_progress: [value], ...this._uniformsAt?.(value)});
+    }
+
+    vfunc_create_texture(context, width, height) {
+        return borrowTexture(this, context, width, height);
+    }
+
+    vfunc_set_actor(actor) {
+        super.vfunc_set_actor(actor);
+        if (!actor)
+            returnTexture(this);
     }
 
     /**

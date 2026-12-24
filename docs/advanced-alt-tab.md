@@ -211,34 +211,35 @@ wm signal (map / destroy / minimize / unminimize / size-changed)
 - Kéo cửa sổ: `windowMoves.js` theo dõi `grab-op-begin` / `grab-op-end` và vị trí cửa sổ, `moveEffects.js` chạy hiệu ứng, `moveModels.js` là phần toán (lò xo, tốc độ, tia lửa; có unit test). Timeline tự dừng khi không còn gì chuyển động, kể cả lúc còn giữ chuột. Cửa sổ bị maximize, tile, đóng, hoặc mở overview giữa chừng thì hiệu ứng bị gỡ ngay.
 - Màu trong shader là **premultiplied** từ đầu tới cuối. Chia cho alpha sẽ ra viền sáng quanh cửa sổ.
 - Shader và lamp dùng lại texture đã cache của cửa sổ, chỉ vẽ lại lớp hiệu ứng. Wobbly phải dựng lại texture mỗi khung vì cửa sổ đang di chuyển.
+- Hiệu ứng offscreen mới phải có `vfunc_create_texture()` gọi `borrowTexture()` và `vfunc_set_actor(null)` gọi `returnTexture()` (sau `super`), như các lớp trong `shaders.js` và `meshes.js`.
+- Một lần kéo bắt đầu giữa lúc stage đang layout. Actor tạo ở đó phải được `allocate` ngay (`Motion.restack()`), nếu không Clutter ghi cảnh báo "needs an allocation" cho từng actor.
 
 ### 8.3 Chi phí đo được
 
-Shell headless, 2560×1600@240, scale 1.33, cửa sổ 1750×1050 logic, GPU Intel, máy đang có tải khác. Ngân sách một khung là 4.17 ms. Cột CPU+GPU ép GPU chạy xong trong khung nên cao hơn thực tế.
+Shell headless, 2560×1600@240, scale 1.33, cửa sổ 1500×900 logic, GPU Intel. CPU là thời gian luồng chính thật sự chạy (`schedstat`), GPU là thời gian engine render bận (`drm-engine-render`), nên chương trình khác đang chạy không làm sai số. Ngân sách một khung ở 240 Hz là 4.17 ms cho mỗi bên.
 
-| Hiệu ứng | CPU, median / p95 (ms) | CPU+GPU, median / p95 (ms) | Khung trễ |
+| Nhóm | CPU mỗi khung (ms) | GPU mỗi khung (ms) | GNOME gốc, CPU / GPU |
 |---|---|---|---|
-| GNOME gốc | 0.43 / 0.69 | 0.79 / 1.95 | 0 / 194 |
-| zoom | 0.42 / 0.67 | 2.13 / 4.00 | 0 / 169 |
-| lamp | 0.91 / 1.23 | 2.34 / 4.26 | 0 / 170 |
-| burn | 0.36 / 0.68 | 2.58 / 3.19 | 0 / 171 |
-| dust | 0.42 / 0.71 | 2.51 / 3.66 | 4 / 162 |
-| scatter | 0.41 / 0.64 | 2.97 / 4.06 | 0 / 169 |
-| vortex | 0.36 / 0.52 | 2.53 / 3.71 | 0 / 170 |
-| kéo cửa sổ, không hiệu ứng | 0.62 / 0.96 | 1.90 / 2.77 | 0 / 165 |
-| wobbly | 1.12 / 1.61 | 4.46 / 7.41 | 1 / 164 |
+| Mở / đóng / thu nhỏ | 0.53–0.97 | 0.71–2.09 | 0.83 / 0.33 (thu nhỏ) |
+| Phóng to / trả về | 0.87–1.64 | 1.14–2.71 | 1.41 / 1.81 |
+| Kéo cửa sổ | 1.21–1.86 | 0.29–0.95 | 1.11 / 0.57 (không hiệu ứng) |
+| App vẽ lại cả cửa sổ liên tục, có viền sáng | 1.67 | 0.63 | 1.55 / 0.61 |
+| Máy đứng yên, có hoặc không có viền sáng | 0 khung | 0 khung | 0 khung |
 
-Đo lại cùng điều kiện khi thêm hiệu ứng, lúc máy rất bận (load average khoảng 60), nên p95 và số khung trễ dao động mạnh giữa các lần; chỉ ghi median CPU+GPU:
-
-| Nhóm | Median CPU+GPU (ms) |
-|---|---|
-| Mở / đóng, làm mốc | zoom 1.49, burn 2.55, scatter 3.00 |
-| Mở / đóng, mới | portal 2.09, dissolve 2.12, tube 2.23, hexagons 2.25, blinds 2.28, flip 2.38, swing 2.58, matrix 2.25–3.19, scan 2.64, roll 2.64, tip 2.64, ripple 2.67, glitch 2.71, shatter 3.12 |
-| Hạt 64 px | melt 1.99, dissolve 2.36, burn 2.50, smoke 2.53, dust 2.68, vortex 2.78, scatter 3.01 (như hạt nhỏ) |
-| Phóng to (cửa sổ phủ cả màn hình) | smooth 4.38 làm mốc; shock 3.32, jelly 3.56, shine 3.68, dissolve 4.37, glitch 4.43, flip 4.56 |
-| Kéo cửa sổ | không hiệu ứng 2.13–2.38 làm mốc; pendulum 2.15–2.42, lift 2.35, rubber 2.42, sparks 2.63, tilt 2.98–3.16, trail 3.51, wobbly 3.34–3.96 |
+Nặng nhất: burn (1.63 / 2.71) và glitch (1.64 / 2.56) khi phóng to; tilt (1.86 CPU) khi kéo. Hiệu ứng 350 ms vẽ được 77–86 khung, tức gần đủ 84 khung của 240 Hz.
 
 Phóng to là lúc nặng nhất: Clutter vẽ lại cửa sổ vào texture của shader ở mỗi khung khi kích thước còn đổi. Vì vậy phần đổi kích thước chỉ chiếm nửa đầu thời lượng, nửa sau shader dùng lại texture đó.
+
+**Khung đầu tiên.** Hiệu ứng shader và lưới vẽ cửa sổ vào một texture lớn bằng cửa sổ (khoảng 40 MB với cửa sổ trên). Xin texture đó thường tốn 4–14 ms ở khung đầu, và Clutter giữ nó tới lần dọn rác của GJS. `textures.js` vì vậy chuyển texture cho hiệu ứng kế tiếp có cùng kích thước:
+
+| | Trước | Sau |
+|---|---|---|
+| Khung đầu, cửa sổ lớn, hiệu ứng lặp lại trong 10 giây | thường 4–14 ms | 0.1–1.5 ms |
+| Bộ nhớ GPU thêm sau 8 hiệu ứng liên tiếp | 373 MB | 91 MB |
+
+Tối đa 3 texture chờ, trong 10 giây; tắt tính năng thì bỏ ngay. Lần chạy đầu của mỗi shader trong một phiên, và hiệu ứng đầu sau hơn 10 giây nghỉ, vẫn có một khung đầu dài, tới khoảng 30 ms với cửa sổ lớn.
+
+**Chạy lâu.** Mở và đóng 619 cửa sổ, cộng 54 lần thu nhỏ, phóng to và kéo trong khoảng một phút, lần lượt mọi hiệu ứng: RSS 311.9 → 312.3 MB (dao động 312–321), GNOME gốc với 667 cửa sổ 307.6 → 309.5 MB. Số đối tượng JS không tăng, không còn actor hay handler nào sót lại. Bộ nhớ GPU về mức cũ trong khoảng 20 giây sau hiệu ứng cuối.
 
 ### 8.4 Giới hạn đã biết
 
@@ -260,11 +261,11 @@ GTK không chạy được các hiệu ứng này (lưới và shader của Clut
 
 - D-Bus: `org.gnome.Shell`, path `/io/github/hsx2coder/WindowsFx`, interface `io.github.hsx2coder.WindowsFx` (`previewApi.js`). Pid lấy từ bus, không nhận từ tham số: một tiến trình chỉ vẽ được lên cửa sổ của chính nó.
 - Xem được cả khi `fx-enabled` hoặc hành động đang tắt.
-- Chỉ chạy khi cửa sổ đang hiện: thu nhỏ hoặc sang workspace khác thì dừng hẳn. Đóng cửa sổ, hoặc bên gọi chết, thì actor bị hủy theo.
+- Chỉ chạy khi cửa sổ đang hiện: thu nhỏ hoặc sang workspace khác thì dừng hẳn. Cửa sổ mất focus thì chạy nốt vòng đang dở rồi nghỉ, có focus lại thì chạy tiếp. Đóng cửa sổ, hoặc bên gọi chết, thì actor bị hủy theo.
 - Khóa màn hình gỡ preview; cửa sổ hỏi lại khi được focus.
 - Ô trống tự ghi lý do khi không có preview: shell đang chạy bản cũ (cần đăng xuất), hoặc animation của hệ thống đang tắt. Shell cũ nhưng đã có preview cho hành động khác thì trả về `false`, giống như khi không tìm thấy cửa sổ, nên câu báo nêu cả hai khả năng.
 - Desktop thu nhỏ vẽ ở tỉ lệ 0.5, nên cỡ hạt so với cửa sổ gần như thật. Tính theo px logic của Wayland; chế độ layout vật lý (scale nguyên, tắt `scale-monitor-framebuffer`) chưa thử.
-- Chi phí khi mở (cùng điều kiện mục 8.3): CPU median 0.34–0.92 ms mỗi khung; khoảng cách khung quá 1.5 lần ngân sách: zoom 1/185, dust 12/392, vortex 2/338, burn 1/338, lamp 1/216, wobbly 0/803.
+- Chi phí khi đang chạy, mỗi giây: luồng chính 54 ms (mở), 78 ms (phóng to), 243 ms (kéo), 68 ms (viền sáng); GPU 12–120 ms. Khi nghỉ: 0 khung.
 
 ### 8.6 Viền sáng cửa sổ đang focus
 

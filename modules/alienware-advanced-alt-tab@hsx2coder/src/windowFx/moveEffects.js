@@ -173,7 +173,8 @@ class Trail extends Motion {
     constructor(actor, env) {
         super(actor, env);
         this._lag = 0.014 + 0.007 * env.strength;
-        this._clones = TRAIL.map(() => new Clutter.Clone({source: actor}));
+        // not seen before the first step has put them in place
+        this._clones = TRAIL.map(() => new Clutter.Clone({source: actor, opacity: 0}));
         const {x, y} = actor;
         this._places = TRAIL.map(() => [x, y]);
         // the farthest at the bottom
