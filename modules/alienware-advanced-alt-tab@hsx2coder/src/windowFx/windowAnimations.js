@@ -96,6 +96,9 @@ export class WindowAnimations {
         if (!set.delete(actor))
             return false;
         try {
+            // ends an effect of ours that is still running, a maximize for
+            // one: its clone would cut the new effect short when it is done
+            this._finish(actor);
             actor.remove_all_transitions();
         } finally {
             set.add(actor);
@@ -195,6 +198,6 @@ export class WindowAnimations {
             return;
         clone.remove_all_transitions();
 
-        resize(actor, clone, actor.metaWindow.get_frame_rect(), pick, () => this._finish(actor));
+        resize(actor, clone, actor.metaWindow.get_frame_rect(), pick, this._env(actor));
     }
 }

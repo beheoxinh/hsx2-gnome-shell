@@ -109,7 +109,7 @@ export function choiceGrid(settings, key, choices, columns) {
     const buttons = new Map();
     let group = null;
     choices.forEach(({id, label}, i) => {
-        const button = new Gtk.ToggleButton({label, group, hexpand: true});
+        const button = new Gtk.ToggleButton({label, group, hexpand: true, can_shrink: true});
         group ??= button;
         button.connect('toggled', () => {
             if (button.active && settings.get_string(key) !== id)

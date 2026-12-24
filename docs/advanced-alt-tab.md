@@ -164,7 +164,7 @@ Code ở `src/windowFx/`, không dùng chung gì với switcher: `extension.js` 
 
 ### 8.1 Cấu hình
 
-Trang **Windows FX** có một hàng cho mỗi hành động: ô chọn hiệu ứng, nút **Customize** và công tắc. Customize (hoặc bấm vào hàng) mở cửa sổ riêng của hành động đó: hiệu ứng chạy lặp ở trên, bên dưới là hiệu ứng, thời lượng và các tùy chọn riêng; chọn là lưu và phát lại ngay (mục 8.5). Moving và Focused Window chỉ có một hiệu ứng nên không có ô chọn.
+Trang **Windows FX** có một hàng cho mỗi hành động: ô chọn hiệu ứng, nút **Customize** và công tắc. Customize (hoặc bấm vào hàng) mở cửa sổ riêng của hành động đó: hiệu ứng chạy lặp ở trên, bên dưới là hiệu ứng, thời lượng và các tùy chọn riêng; chọn là lưu và phát lại ngay (mục 8.5). Moving không có thời lượng (người dùng kéo bao lâu tùy ý) mà có độ mạnh. Focused Window không có ô chọn hiệu ứng.
 
 | Thành phần | Bật/tắt | Hiệu ứng (mặc định) | Thời lượng, ms (0 = tự động) |
 |---|---|---|---|
@@ -173,19 +173,24 @@ Trang **Windows FX** có một hàng cho mỗi hành động: ô chọn hiệu �
 | Thu nhỏ | `fx-minimize` | `fx-minimize-effect` (lamp) | `fx-minimize-time` |
 | Khôi phục | `fx-restore` | `fx-restore-effect` (lamp) | `fx-restore-time` |
 | Phóng to / trả về | `fx-maximize` | `fx-maximize-effect` (smooth) | `fx-maximize-time` |
-| Di chuyển (wobbly) | `fx-move` | `fx-move-strength` 1..10 (5) | — |
+| Di chuyển | `fx-move` | `fx-move-effect` (wobbly) | — (`fx-move-strength` 1..10, mặc định 5) |
 | Viền sáng cửa sổ đang focus | `fx-focus` | mục 8.6 | — |
 
-Thêm: `fx-dialogs` (áp cho cả hộp thoại, mặc định tắt), `fx-particle-size` (2..24 px), `fx-dust-direction` (left/right).
+Thêm: `fx-dialogs` (áp cho cả hộp thoại, mặc định tắt), và các tùy chọn dùng chung, chỉ hiện ở hiệu ứng nào đọc tới: `fx-particle-size` (2..64 px), `fx-particle-shape` (circle/square), `fx-dust-direction` (left/right), màu ánh sáng `fx-focus-color` (chung với viền sáng, mục 8.6).
 
 Thành phần nào tắt thì GNOME chạy hiệu ứng gốc của nó.
 
 | Nhóm | Id |
 |---|---|
 | Transform | `fade` `zoom` `pop` `slide` `drop` `fold` |
-| Phân rã / tích tụ (shader) | `dissolve` `burn` `dust` `smoke` `scatter` `vortex` `mosaic` `melt` |
-| Lưới | `lamp` (chỉ thu nhỏ / khôi phục), wobbly |
-| Đổi kích thước | `smooth` `spring` `crossfade` |
+| Phân rã / tích tụ (shader) | `dissolve` `burn` `dust` `smoke` `scatter` `vortex` `shatter` `mosaic` `hexagons` `melt` |
+| Ánh sáng (shader) | `portal` `scan` `matrix` `glitch` `tube` |
+| Hình khối (shader) | `flip` `swing` `tip` `blinds` `roll` `ripple` |
+| Lưới | `lamp` (chỉ thu nhỏ / khôi phục) |
+| Phóng to / trả về | `smooth` `spring` `crossfade` `stretch` `jelly` `flip` `shock` `shine` `dissolve` `mosaic` `hexagons` `burn` `glitch` |
+| Di chuyển | `wobbly` `pendulum` `tilt` `lift` `rubber` `trail` `sparks` |
+
+Tròn/vuông có tác dụng ở `dissolve` `dust` `smoke` `scatter` `vortex` và `sparks`.
 
 Mỗi hiệu ứng chạy hai chiều: đóng là phân rã, mở là tích tụ lại.
 
@@ -200,7 +205,10 @@ wm signal (map / destroy / minimize / unminimize / size-changed)
 
 - **Không patch prototype.** Nếu GNOME đổi tên các hàm trong `NEEDED` thì phần mở/đóng/thu nhỏ/phóng to tự tắt và ghi một dòng cảnh báo.
 - `windowAnimations.js` chỉ lo phần cửa sổ và `Main.wm`. Phần chạy hiệu ứng nằm ở `player.js`, dùng chung cho cửa sổ thật và preview.
-- Thêm hiệu ứng: một mục trong `catalog.js`; nếu là shader thì thêm GLSL trong `glsl.js`. Prefs, preview và test tự nhận. `uses` cho biết hiệu ứng đọc cỡ hạt / hướng bụi, để cửa sổ chọn hiệu ứng hiện đúng hàng.
+- Thêm hiệu ứng: một mục trong `catalog.js`; nếu là shader thì thêm GLSL trong `glsl.js` (thân của nhóm ánh sáng ở `glslLight.js`, nhóm hình khối ở `glslShape.js`). Prefs, preview và test tự nhận. `uses` cho biết hiệu ứng đọc tùy chọn dùng chung nào, để cửa sổ cấu hình hiện đúng hàng.
+- Mọi uniform truyền vào `setup()` / `show()` là một **danh sách** số. Số trần bị GJS đổi thành kiểu khác, uniform đó giữ giá trị cũ và hiệu ứng vẽ sai mà không báo lỗi.
+- Phóng to / trả về: hình cũ (clone của GNOME) nằm trên và rời đi bằng `shader` hoặc mờ dần, hình mới có thể chạy `newShader`. Hiệu ứng khác bắt đầu giữa chừng thì `_takeOver()` kết thúc hiệu ứng cũ trước.
+- Kéo cửa sổ: `windowMoves.js` theo dõi `grab-op-begin` / `grab-op-end` và vị trí cửa sổ, `moveEffects.js` chạy hiệu ứng, `moveModels.js` là phần toán (lò xo, tốc độ, tia lửa; có unit test). Timeline tự dừng khi không còn gì chuyển động, kể cả lúc còn giữ chuột. Cửa sổ bị maximize, tile, đóng, hoặc mở overview giữa chừng thì hiệu ứng bị gỡ ngay.
 - Màu trong shader là **premultiplied** từ đầu tới cuối. Chia cho alpha sẽ ra viền sáng quanh cửa sổ.
 - Shader và lamp dùng lại texture đã cache của cửa sổ, chỉ vẽ lại lớp hiệu ứng. Wobbly phải dựng lại texture mỗi khung vì cửa sổ đang di chuyển.
 
@@ -219,6 +227,18 @@ Shell headless, 2560×1600@240, scale 1.33, cửa sổ 1750×1050 logic, GPU Int
 | vortex | 0.36 / 0.52 | 2.53 / 3.71 | 0 / 170 |
 | kéo cửa sổ, không hiệu ứng | 0.62 / 0.96 | 1.90 / 2.77 | 0 / 165 |
 | wobbly | 1.12 / 1.61 | 4.46 / 7.41 | 1 / 164 |
+
+Đo lại cùng điều kiện khi thêm hiệu ứng, lúc máy rất bận (load average khoảng 60), nên p95 và số khung trễ dao động mạnh giữa các lần; chỉ ghi median CPU+GPU:
+
+| Nhóm | Median CPU+GPU (ms) |
+|---|---|
+| Mở / đóng, làm mốc | zoom 1.49, burn 2.55, scatter 3.00 |
+| Mở / đóng, mới | portal 2.09, dissolve 2.12, tube 2.23, hexagons 2.25, blinds 2.28, flip 2.38, swing 2.58, matrix 2.25–3.19, scan 2.64, roll 2.64, tip 2.64, ripple 2.67, glitch 2.71, shatter 3.12 |
+| Hạt 64 px | melt 1.99, dissolve 2.36, burn 2.50, smoke 2.53, dust 2.68, vortex 2.78, scatter 3.01 (như hạt nhỏ) |
+| Phóng to (cửa sổ phủ cả màn hình) | smooth 4.38 làm mốc; shock 3.32, jelly 3.56, shine 3.68, dissolve 4.37, glitch 4.43, flip 4.56 |
+| Kéo cửa sổ | không hiệu ứng 2.13–2.38 làm mốc; pendulum 2.15–2.42, lift 2.35, rubber 2.42, sparks 2.63, tilt 2.98–3.16, trail 3.51, wobbly 3.34–3.96 |
+
+Phóng to là lúc nặng nhất: Clutter vẽ lại cửa sổ vào texture của shader ở mỗi khung khi kích thước còn đổi. Vì vậy phần đổi kích thước chỉ chiếm nửa đầu thời lượng, nửa sau shader dùng lại texture đó.
 
 ### 8.4 Giới hạn đã biết
 
@@ -253,7 +273,7 @@ Một đường viền và một quầng sáng tỏa ra ngoài cửa sổ đang 
 | Key | Giá trị (mặc định) | Ý nghĩa |
 |---|---|---|
 | `fx-focus` | bool (true) | bật/tắt; chỉ có tác dụng khi `fx-enabled` bật |
-| `fx-focus-color` | `accent` hoặc `#rrggbb` (`accent`) | giá trị không hợp lệ được coi là `accent` |
+| `fx-focus-color` | `accent` hoặc `#rrggbb` (`accent`) | giá trị không hợp lệ được coi là `accent`; cũng là màu của các hiệu ứng ánh sáng |
 | `fx-focus-size` | 0..60 px (28) | quầng sáng tỏa xa bao nhiêu |
 | `fx-focus-strength` | 10..100 % (65) | độ sáng của quầng |
 | `fx-focus-line` | 0..6 px (2) | bề dày đường viền, 0 là không có |
@@ -266,7 +286,7 @@ Một đường viền và một quầng sáng tỏa ra ngoài cửa sổ đang 
 | `focusGlow.js` | theo dõi focus, đặt viền ngay trên cửa sổ đó |
 
 - **Viền là anh em của window actor trong `global.window_group`, không phải con.** Nếu là con: Mutter không tính nó vào vùng vẽ lại của cửa sổ X11 (để lại vệt), và nó lọt vào hình khi chia sẻ cửa sổ, vào clone của Alt+Tab và overview.
-- Vị trí, kích thước, scale, opacity đi theo cửa sổ bằng `BindConstraint` và `bind_property`, trong cùng khung hình; JS chỉ chạy một lần `allocate` khi cửa sổ di chuyển hoặc đổi kích thước. Hiệu ứng shader, lamp và wobbly làm biến dạng cửa sổ nên viền tắt trước (`hold`) và sáng lại khi xong (`release`).
+- Vị trí, kích thước, scale, opacity đi theo cửa sổ bằng `BindConstraint` và `bind_property`, trong cùng khung hình; JS chỉ chạy một lần `allocate` khi cửa sổ di chuyển hoặc đổi kích thước. Hiệu ứng shader, lamp, wobbly và nghiêng 3D làm biến dạng cửa sổ nên viền tắt trước (`hold`) và sáng lại khi xong (`release`); các hiệu ứng di chuyển còn lại thì viền đi theo.
 - Mutter xếp lại thứ tự cửa sổ thì viền có thể lệch chỗ, nên mỗi lần `restacked` nó tự về ngay trên cửa sổ của mình.
 - Mỗi app bo góc một kiểu, nên bán kính được đo từ alpha của ảnh góc 32×32 px, 300 ms sau khi cửa sổ sáng lên hoặc đổi kích thước (đang có animation thì chờ tiếp), mỗi kích thước một lần. Chưa đo được thì dùng 12 px.
 - Cửa sổ nằm trọn trong một màn hình thì quầng sáng bị cắt ở mép màn hình đó, không hắt sang màn hình bên cạnh.

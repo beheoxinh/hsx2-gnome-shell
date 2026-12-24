@@ -88,14 +88,19 @@
     </key>
     <key name="fx-move" type="b">
       <default>true</default>
-      <summary>Wobbly windows</summary>
-      <description>Windows wobble while they are dragged.</description>
+      <summary>Effect for moving windows</summary>
+      <description>Plays while a window is dragged.</description>
+    </key>
+    <key name="fx-move-effect" type="s">
+      <default>'wobbly'</default>
+      <summary>Which effect moving windows uses</summary>
+      <description>An id from src/windowFx/catalog.js. An unknown id leaves the action to GNOME.</description>
     </key>
     <key name="fx-move-strength" type="i">
       <default>5</default>
       <range min="1" max="10"/>
-      <summary>Wobble strength</summary>
-      <description>1 is stiff, 10 is jelly.</description>
+      <summary>Strength of the move effect</summary>
+      <description>1 is barely there, 10 is wild.</description>
     </key>
     <key name="fx-focus" type="b">
       <default>true</default>
@@ -104,7 +109,7 @@
     </key>
     <key name="fx-focus-color" type="s">
       <default>'accent'</default>
-      <summary>Color of the focus glow</summary>
+      <summary>Color of the focus glow and of the effects made of light</summary>
       <description>'accent' for the system accent color, or #rrggbb.</description>
     </key>
     <key name="fx-focus-size" type="i">
@@ -129,9 +134,14 @@
     </key>
     <key name="fx-particle-size" type="i">
       <default>6</default>
-      <range min="2" max="24"/>
+      <range min="2" max="64"/>
       <summary>Particle size, px</summary>
-      <description>Grain of the dissolve, burn, dust, smoke, scatter, vortex and melt effects.</description>
+      <description>Grain of the effects that take the window apart, and size of the sparks of a dragged window.</description>
+    </key>
+    <key name="fx-particle-shape" type="s">
+      <default>'circle'</default>
+      <summary>Particle shape</summary>
+      <description>circle or square. Any other value is read as circle.</description>
     </key>
     <key name="fx-dust-direction" type="s">
       <default>'right'</default>

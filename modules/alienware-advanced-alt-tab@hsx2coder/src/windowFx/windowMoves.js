@@ -1,5 +1,6 @@
 /**
- * Wobbly windows: attaches a WobblyEffect to the window being dragged.
+ * Move effects on real windows: starts the chosen one from moveEffects.js on
+ * the window that is being dragged.
  *
  * The effect is created on the first real move, so a click on a title bar
  * costs one signal handler and no offscreen rendering.
@@ -10,16 +11,16 @@ import St from 'gi://St';
 
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 
-import {WobblyEffect} from './meshes.js';
+import {pickEffect} from './catalog.js';
+import {startMove} from './moveEffects.js';
 
-const EFFECT_NAME = 'hsx-fx-wobbly';
 const MOVE_OPS = [Meta.GrabOp.MOVING, Meta.GrabOp.MOVING_UNCONSTRAINED, Meta.GrabOp.KEYBOARD_MOVING];
 
-export class WobblyWindows {
+export class WindowMoves {
     /**
      * @param {Gio.Settings} settings - Windows FX settings
      * @param {{before: Function, after: Function}} hooks - called with the actor
-     *   when it starts to bend and when it is straight again
+     *   when it starts to bend, and when any effect is over
      */
     constructor(settings, hooks) {
         this._settings = settings;
@@ -32,13 +33,21 @@ export class WobblyWindows {
         global.display.connectObject(
             'grab-op-begin', (_d, window, op) => this._begin(window, op),
             'grab-op-end', (_d, window) => this._end(window),
+            'restacked', () => this._tracked.forEach(({effect}) => effect?.restack?.()),
             this);
+        // GNOME is about to scale the window, and so may the effect
+        global.window_manager.connectObject('size-change', (_wm, actor) => {
+            const effect = this._tracked.get(actor)?.effect;
+            if (effect && !effect.windowResized)
+                this.drop(actor);
+        }, this);
         // the overview draws clones of the windows: show them at rest
         Main.overview.connectObject('showing', () => this.dropAll(), this);
     }
 
     stop() {
         global.display.disconnectObject(this);
+        global.window_manager.disconnectObject(this);
         Main.overview.disconnectObject(this);
         this.dropAll();
     }
@@ -56,7 +65,7 @@ export class WobblyWindows {
         this._tracked.delete(actor);
         actor.disconnectObject(this);
         if (entry.effect) {
-            actor.remove_effect(entry.effect);
+            entry.effect.remove();
             this._hooks.after(actor);
         }
     }
@@ -85,7 +94,7 @@ export class WobblyWindows {
         [entry.x, entry.y, entry.width, entry.height] = [actor.x, actor.y, actor.width, actor.height];
         const [px, py] = global.get_pointer();
         entry.grab = [(px - entry.x) / entry.width, (py - entry.y) / entry.height];
-        entry.effect?.grab(...entry.grab);
+        entry.effect?.grab(entry.grab);
     }
 
     _end(window) {
@@ -110,20 +119,39 @@ export class WobblyWindows {
         [entry.x, entry.y, entry.width, entry.height] = [box.x1, box.y1, width, height];
         if (resized) {
             // a tile, maximize or restore: a jump, not a drag
-            entry.effect?.windowResized(width, height);
+            if (entry.effect?.windowResized)
+                entry.effect.windowResized(width, height);
+            else if (entry.effect)
+                this.drop(actor);
             return;
         }
         if (!dx && !dy)
             return;
         if (!entry.effect) {
-            if (!entry.grab)
+            const pick = pickEffect(this._settings, 'move');
+            // GNOME may still be animating it, out of the maximized state for one
+            if (!entry.grab || !pick || actor.get_transition('scale-x'))
                 return;
-            entry.effect = new WobblyEffect(
-                this._settings.get_int('fx-move-strength'), width, height, () => this.drop(actor));
-            actor.add_effect_with_name(EFFECT_NAME, entry.effect);
-            entry.effect.grab(...entry.grab);
-            this._hooks.before(actor);
+            entry.effect = startMove(pick.id, actor, {
+                settings: this._settings,
+                strength: this._settings.get_int('fx-move-strength'),
+                grab: entry.grab,
+                margins: shadowMargins(actor.metaWindow),
+                onSettled: () => this.drop(actor),
+            });
+            if (pick.effect.bends)
+                this._hooks.before(actor);
         }
         entry.effect.windowMoved(dx, dy);
     }
+}
+
+/** what the window actor is larger than the visible window: left, top, right, bottom */
+function shadowMargins(window) {
+    const frame = window.get_frame_rect();
+    const buffer = window.get_buffer_rect();
+    return [
+        frame.x - buffer.x, frame.y - buffer.y,
+        buffer.x + buffer.width - frame.x - frame.width, buffer.y + buffer.height - frame.y - frame.height,
+    ];
 }

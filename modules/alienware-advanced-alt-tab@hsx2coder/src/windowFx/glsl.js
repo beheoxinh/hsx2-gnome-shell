@@ -1,5 +1,7 @@
 /**
- * GLSL of the shader effects (text only, no imports).
+ * GLSL of the shader effects: what they share, the ones that take the window
+ * apart, and the table of all programs. The others are in glslLight.js and
+ * glslShape.js. Text and numbers only, no shell imports.
  *
  * Units are logical px with the origin at the top left of the texture, which
  * is the window plus `pad` px on every side. progress 0 must give back the
@@ -11,12 +13,20 @@
  * dividing by alpha puts a bright line around the window.
  */
 
+import {GLITCH, MATRIX, PORTAL, SCAN, SHINE, TUBE} from './glslLight.js';
+import {
+    BLINDS, HEXAGONS, JELLY, PLANE, PLANE_DECLARATIONS, RIPPLE, ROLL, SHOCK,
+} from './glslShape.js';
+import {createTurn} from './plane.js';
+
 const COMMON = `
 uniform sampler2D fx_window_texture;
 uniform float fx_progress;
 uniform vec2 fx_size;
 uniform vec4 fx_rect;
 uniform float fx_grain;
+uniform float fx_square;
+uniform vec3 fx_color;
 uniform float fx_seed;
 
 float fx_hash(vec2 p) {
@@ -36,6 +46,11 @@ float fx_noise(vec2 p) {
 vec4 fx_sample(vec2 p) {
   return texture2D(fx_window_texture, p / fx_size);
 }
+
+// how far v is from the middle of a grain: 0.5 on its edge
+float fx_reach(vec2 v) {
+  return mix(length(v), max(abs(v.x), abs(v.y)), fx_square);
+}
 `;
 
 const BEGIN = `
@@ -47,11 +62,13 @@ const EMIT = `
 cogl_color_out = color * cogl_color_in.a;
 `;
 
-// a pixel goes when `t` passes its noise value; clumps first, then grains
+// a grain shrinks away when `t` passes its noise value; whole clumps go first
 const DISSOLVE = `
-float n = mix(fx_noise((p + fx_seed) / 70.0), fx_hash(floor(p / fx_grain) + fx_seed), 0.5);
-float t = fx_progress * 1.1;
-color = fx_sample(p) * smoothstep(t - 0.1, t, n);
+vec2 g = p / fx_grain;
+float n = mix(fx_noise(((floor(g) + 0.5) * fx_grain + fx_seed) / 70.0), fx_hash(floor(g) + fx_seed), 0.5);
+float t = fx_progress * 1.45;
+float radius = 0.85 * smoothstep(t - 0.45, t, n);
+color = fx_sample(p) * (1.0 - smoothstep(radius - 0.12, radius, fx_reach(fract(g) - 0.5)));
 `;
 
 const BURN = `
@@ -105,11 +122,34 @@ const GRAIN = `
     vec2 g = q / fx_grain;
     if (int(fx_hash(floor(g) + fx_seed) * ${LAYERS}.0) != i)
       continue;
-    // a full square at rest, a shrinking dot in flight
+    // all of its square at rest, a shrinking dot or square in flight
     float radius = mix(0.95, 0.12, sqrt(age));
-    float alpha = (1.0 - smoothstep(radius - 0.12, radius, length(fract(g) - 0.5)))
+    float alpha = (1.0 - smoothstep(radius - 0.12, radius, fx_reach(fract(g) - 0.5)))
                 * (1.0 - smoothstep(0.45, 1.0, age));
     color += (1.0 - color.a) * alpha * fx_sample(q);
+    if (color.a > 0.98)
+      break;
+`;
+
+// as GRAIN, but triangles with a bright edge, like broken glass
+const SHARD = `
+    vec2 r = q - fx_rect.xy;
+    if (r.x < -2.0 || r.y < -2.0 || r.x > fx_rect.z + 2.0 || r.y > fx_rect.w + 2.0)
+      continue;
+    vec2 g = r / (50.0 + 2.0 * fx_grain);
+    g = vec2(g.x - 0.5 * g.y, 1.1547 * g.y);
+    vec2 f = fract(g);
+    float upper = step(1.0, f.x + f.y);
+    if (int(fx_hash(floor(g) + upper * vec2(17.3, 5.1) + fx_seed) * ${LAYERS}.0) != i)
+      continue;
+    f = mix(f, 1.0 - f, upper);
+    // 0 on the edges, 1/3 in the middle
+    float inside = min(min(f.x, f.y), 1.0 - f.x - f.y);
+    float cut = mix(-0.02, 0.16, age);
+    float alpha = smoothstep(cut, cut + 0.02, inside) * (1.0 - smoothstep(0.5, 1.0, age));
+    vec4 piece = fx_sample(q);
+    piece.rgb += 0.45 * piece.a * (1.0 - smoothstep(cut + 0.02, cut + 0.05, inside)) * min(age * 5.0, 1.0);
+    color += (1.0 - color.a) * alpha * piece;
     if (color.a > 0.98)
       break;
 `;
@@ -140,20 +180,20 @@ ${SOFT_BORDER}
 }
 `;
 
-// fx_layer: cos / grow, sin / grow, age
-const BURST = `
+// fx_layer: cos / grow, sin / grow, age, fall in px
+const burst = piece => `
 if (fx_progress <= 0.0) {
   color = fx_sample(p);
 } else {
   vec2 centre = fx_rect.xy + 0.5 * fx_rect.zw;
-  vec2 d = p - centre;
   for (int i = 0; i < ${LAYERS}; i++) {
     vec4 l = fx_layer[i];
     float age = l.z;
     if (age >= 1.0)
       continue;
+    vec2 d = p - centre - vec2(0.0, l.w);
     vec2 q = centre + vec2(l.x * d.x + l.y * d.y, l.x * d.y - l.y * d.x);
-${GRAIN}
+${piece}
   }
 ${SOFT_BORDER}
 }
@@ -186,14 +226,29 @@ export const PROGRAMS = {
     mosaic: program(MOSAIC),
     melt: program(MELT),
     blow: program(BLOW, BLOW_DECLARATIONS, 120),
-    burst: program(BURST, PARTICLES_DECLARATIONS, 120),
+    burst: program(burst(GRAIN), PARTICLES_DECLARATIONS, 120),
+    shatter: program(burst(SHARD), PARTICLES_DECLARATIONS, 120),
+    portal: program(PORTAL),
+    scan: program(SCAN),
+    tube: program(TUBE),
+    matrix: program(MATRIX),
+    glitch: program(GLITCH, '', 80),
+    shine: program(SHINE),
+    ripple: program(RIPPLE, '', 30),
+    shock: program(SHOCK),
+    jelly: program(JELLY, '', 40),
+    hexagons: program(HEXAGONS),
+    blinds: program(BLINDS),
+    roll: program(ROLL),
+    plane: program(PLANE, PLANE_DECLARATIONS, 120),
 };
 
-/** effect id in catalog.js `shader` -> program name */
-export const SHADER_PROGRAM = {
-    dissolve: 'dissolve', burn: 'burn', mosaic: 'mosaic', melt: 'melt',
+/** `shader` of catalog.js -> program, where the two differ */
+const SHARED = {
     dust: 'blow', smoke: 'blow', scatter: 'burst', vortex: 'burst',
+    flip: 'plane', flipBack: 'plane', swing: 'plane', tip: 'plane',
 };
+export const programOf = shader => SHARED[shader] ?? shader;
 
 /** share of the clock over which the layers start */
 const DELAY = 0.35;
@@ -201,20 +256,21 @@ const DELAY = 0.35;
 const SPAN = 1.1;
 
 const BURSTS = {
-    scatter: {spread: 0.7, swirl: 0},
-    vortex: {spread: -1, swirl: 3},
+    scatter: {spread: 0.7, swirl: 0, fall: 0},
+    vortex: {spread: -1, swirl: 3, fall: 0},
+    shatter: {spread: 0.35, swirl: 0, fall: 260},
 };
 
 /**
  * The layers of a particle effect.
  *
- * @param {string} shader - dust, smoke, scatter or vortex
+ * @param {string} shader - dust, smoke, scatter, vortex or shatter
  * @param {number[]} rect - window in the texture: x, y, width, height
  * @param {'left'|'right'} direction - where dust is blown to
  * @param {Function} random - 0..1, Math.random outside the tests
- * @returns {{uniforms: object, layersAt: Function|null}|null} `layersAt`
- *   gives fx_layer for a progress when it changes with it; null for the
- *   effects without particles
+ * @returns {{uniforms: object, uniformsAt: Function|null}|null} `uniformsAt`
+ *   gives the uniforms that change with the progress; null for the effects
+ *   without particles
  */
 export function createParticles(shader, rect, direction, random = Math.random) {
     const [x, y, width, height] = rect;
@@ -222,14 +278,14 @@ export function createParticles(shader, rect, direction, random = Math.random) {
         ({start: DELAY * random(), speed: random(), side: random() - 0.5, turn: random()}));
 
     if (shader in BURSTS) {
-        const {spread, swirl} = BURSTS[shader];
+        const {spread, swirl, fall} = BURSTS[shader];
         const layersAt = progress => layers.flatMap(({start, speed, side, turn}) => {
             const age = Math.max(progress * (1 + DELAY) - start, 0);
             const grow = Math.max(1 + spread * (0.5 + 0.5 * speed) * age * age, 0.02);
             const angle = swirl * (0.6 + 0.4 * turn) * age * age + side * 0.5 * age;
-            return [Math.cos(angle) / grow, Math.sin(angle) / grow, age, 0];
+            return [Math.cos(angle) / grow, Math.sin(angle) / grow, age, fall * age * age];
         });
-        return {uniforms: {}, layersAt};
+        return {uniforms: {}, uniformsAt: progress => ({fx_layer: layersAt(progress)})};
     }
 
     // the start enters at the edge the wind blows towards
@@ -254,9 +310,14 @@ export function createParticles(shader, rect, direction, random = Math.random) {
     });
     return {
         uniforms: {
-            fx_front: front, fx_front_start: frontStart, fx_clock_end: 1 + DELAY + SPAN,
+            fx_front: front, fx_front_start: [frontStart], fx_clock_end: [1 + DELAY + SPAN],
             fx_layer: flat,
         },
-        layersAt: null,
+        uniformsAt: null,
     };
+}
+
+/** What only some shaders need, as from createParticles(). */
+export function extraUniforms(shader, rect, direction) {
+    return createParticles(shader, rect, direction) ?? createTurn(shader, rect) ?? {uniforms: {}, uniformsAt: null};
 }

@@ -28,6 +28,14 @@ function accentColor() {
     return [accent.red, accent.green, accent.blue].map(v => v / 255);
 }
 
+/**
+ * The color of everything that shines: the glow and the effects made of light.
+ *
+ * @param {Gio.Settings} settings - Windows FX settings
+ * @returns {number[]} red, green, blue, 0..1
+ */
+export const lightColor = settings => readLook(settings, accentColor()).color;
+
 /** The textures of one look, made when first needed and shared by all frames. */
 export class GlowTextures {
     /** @param {Gio.Settings} settings - Windows FX settings */

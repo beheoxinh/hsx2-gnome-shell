@@ -20,9 +20,11 @@ import {choiceGrid, colorRows, follow, numberRow} from './prefsRows.js';
 const PREVIEW_WIDTH = 592;
 const PREVIEW_HEIGHT = 333;
 const MARGIN = 24;
-/** window heights; the choices scroll where the monitor has less */
-const HEIGHT = 835;
-const SHORT = {maximize: 590, move: 500, focus: 730};
+const WIDTH = 760;
+const COLUMNS = 4;
+/** window heights: room for every option; they scroll where the monitor has less */
+const HEIGHT = 970;
+const SHORT = {maximize: 910, move: 900, focus: 730};
 /**
  * The shell knows a new window a moment after GTK shows it, and after the
  * screen is unlocked it loads its extensions a moment after the windows.
@@ -34,7 +36,7 @@ const RETRIES = 20;
  * Room for the preview, filled by the shell while the window is shown.
  *
  * @param {Gtk.Window} window - its title must be unique among our windows
- * @param {string} component - key of COMPONENTS, 'move' or 'focus'
+ * @param {string} component - key of COMPONENTS, or 'focus'
  * @param {Function} _ - gettext
  */
 function previewArea(window, component, _) {
@@ -104,40 +106,47 @@ function previewArea(window, component, _) {
     return area;
 }
 
-/** the effects, then the duration and the options the chosen effect has */
+/** the effects, then the duration or strength and the options the chosen effect has */
 function effectWidgets(settings, name, _) {
     const {effectKey, timeKey, label, effects} = COMPONENTS[name];
 
     const choices = choiceGrid(settings, effectKey,
-        effects.map(id => ({id, label: _(EFFECTS[id][label])})), 3);
+        effects.map(id => ({id, label: _(EFFECTS[id][label])})), COLUMNS);
 
-    const duration = numberRow(settings, timeKey, _('Duration'), '', [0, 3000, 50]);
+    const amount = timeKey
+        ? numberRow(settings, timeKey, _('Duration'), '', [0, 3000, 50])
+        : numberRow(settings, 'fx-move-strength', _('Strength'), _('1 is barely there, 10 is wild'), [1, 10, 1]);
     const grain = numberRow(settings, 'fx-particle-size', _('Particle Size'),
-        _('In pixels, shared by all effects with particles'), [2, 24, 1]);
-    const direction = new Adw.ActionRow({
-        title: _('Dust Direction'), subtitle: _('Shared by all actions that use dust'),
-    });
-    const sides = choiceGrid(settings, 'fx-dust-direction', [
-        {id: 'left', label: _('Left')}, {id: 'right', label: _('Right')},
-    ], 2);
-    sides.valign = Gtk.Align.CENTER;
-    direction.add_suffix(sides);
+        _('In pixels, shared by all effects with particles'), [2, 64, 2]);
+    const shape = pairRow(settings, 'fx-particle-shape', _('Particle Shape'), _('Shared, like the size'),
+        [{id: 'circle', label: _('Round')}, {id: 'square', label: _('Square')}]);
+    const direction = pairRow(settings, 'fx-dust-direction', _('Dust Direction'), _('Shared by all actions that use dust'),
+        [{id: 'left', label: _('Left')}, {id: 'right', label: _('Right')}]);
 
     const details = new Adw.PreferencesGroup();
-    [duration, grain, direction].forEach(row => details.add(row));
+    [amount, grain, shape, direction].forEach(row => details.add(row));
+    const light = new Adw.PreferencesGroup({
+        title: _('Light'), description: _('Shared by all effects made of light and the glow of the focused window'),
+    });
+    colorRows(settings, 'fx-focus-color', _).forEach(row => light.add(row));
+    const options = {grain, shape, direction, color: light};
     follow(settings, [effectKey], details, () => {
         const effect = chosenEffect(settings, name)?.effect;
-        grain.visible = effect?.uses?.includes('grain') ?? false;
-        direction.visible = effect?.uses?.includes('direction') ?? false;
-        duration.subtitle = _('In milliseconds, 0 is automatic (%d)').replace('%d', effect?.time ?? 0);
+        for (const [option, widget] of Object.entries(options))
+            widget.visible = effect?.uses?.includes(option) ?? false;
+        if (timeKey)
+            amount.subtitle = _('In milliseconds, 0 is automatic (%d)').replace('%d', effect?.time ?? 0);
     });
-    return [choices, details];
+    return [choices, details, light];
 }
 
-function moveWidgets(settings, _) {
-    const group = new Adw.PreferencesGroup();
-    group.add(numberRow(settings, 'fx-move-strength', _('Wobble'), _('1 is stiff, 10 is jelly'), [1, 10, 1]));
-    return [group];
+/** a row with its few choices side by side */
+function pairRow(settings, key, title, subtitle, choices) {
+    const row = new Adw.ActionRow({title, subtitle});
+    const buttons = choiceGrid(settings, key, choices, choices.length);
+    buttons.valign = Gtk.Align.CENTER;
+    row.add_suffix(buttons);
+    return row;
 }
 
 function focusWidgets(settings, _) {
@@ -151,12 +160,12 @@ function focusWidgets(settings, _) {
 }
 
 /** what can be set, for the components that have no choice of effects */
-const WIDGETS = {move: moveWidgets, focus: focusWidgets};
+const WIDGETS = {focus: focusWidgets};
 
 /**
  * @param {Gtk.Window|null} parent - the settings window
  * @param {Gio.Settings} settings - org.gnome.shell.extensions.windows-fx
- * @param {string} name - key of COMPONENTS, 'move' or 'focus'
+ * @param {string} name - key of COMPONENTS, or 'focus'
  * @param {string} title - what the page calls it
  * @param {Function} _ - gettext
  * @returns {Adw.Window} already shown
@@ -167,7 +176,7 @@ export function openEffectDialog(parent, settings, name, title, _) {
     const window = new Adw.Window({
         title: `${title} – ${_('Windows FX')}`,
         transient_for: parent, modal: parent !== null, destroy_with_parent: true,
-        resizable: false, default_width: PREVIEW_WIDTH + 2 * MARGIN,
+        resizable: false, default_width: WIDTH,
         default_height: Math.min(SHORT[name] ?? HEIGHT, room),
     });
     const box = new Gtk.Box({

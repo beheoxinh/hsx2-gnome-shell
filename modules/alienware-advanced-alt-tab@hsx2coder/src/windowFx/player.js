@@ -11,6 +11,7 @@
 import Clutter from 'gi://Clutter';
 
 import {REST, actorProps} from './catalog.js';
+import {lightColor} from './glowFrame.js';
 import {lampSide} from './lamp.js';
 import {MagicLampEffect} from './meshes.js';
 import {createShader} from './shaders.js';
@@ -34,7 +35,7 @@ export function enter(actor, {effect, time}, env) {
     actor.set_pivot_point(0.5, 0.5);
     if (!effect.state) {
         actor.set({...REST, opacity: 255});
-        progress(actor, effect, 1, 0, time, env);
+        progress(actor, parts(actor, effect, env), [1, 0], {duration: time}, env.onDone);
         return;
     }
     actor.set({...actorProps(effect.state, actor.height), opacity: 0});
@@ -46,7 +47,7 @@ export function leave(actor, {effect, time}, env) {
     actor.set_pivot_point(0.5, 0.5);
     actor.set({...REST, opacity: 255});
     if (!effect.state) {
-        progress(actor, effect, 0, 1, time, env);
+        progress(actor, parts(actor, effect, env), [0, 1], {duration: time}, env.onDone);
         return;
     }
     const state = effect.leaveState ?? effect.state;
@@ -62,25 +63,47 @@ export function leave(actor, {effect, time}, env) {
  * @param {{x: number, y: number, width: number, height: number}} target - the
  *   new rectangle, in the coordinates of the clone's parent
  * @param {{effect: object, time: number}} pick - from pickEffect()
- * @param {Function} onDone - see above
+ * @param {{settings: Gio.Settings, onDone: Function}} env - as for enter()
  */
-export function resize(actor, clone, target, {effect, time: duration}, onDone) {
-    // the old size fades out above the new one; its end ends the effect
-    clone.ease({opacity: 0, duration, mode: FADE, onStopped: onDone});
+export function resize(actor, clone, target, {effect, time: duration}, {settings, onDone}) {
+    const {shader, newShader, turns} = effect;
+    // the last thing to stop ends the effect: the new look, where it plays
+    // something, and else the old one
+    const onOldGone = newShader ? () => {
+        clone.hide();
+        actor.opacity = 255;
+    } : onDone;
+    // an actor without opacity costs nothing
+    if (turns)
+        actor.opacity = 0;
+    if (shader) {
+        progress(clone, shaderParts(clone, shader, settings), [0, 1],
+            {duration: turns ? duration / 2 : duration}, onOldGone);
+    } else {
+        // quickly, where it would hide what the new one plays
+        clone.ease({opacity: 0, duration: newShader ? duration / 3 : duration, mode: FADE, onStopped: onOldGone});
+    }
+    if (newShader) {
+        const timing = turns ? {duration: duration / 2, delay: duration / 2} : {duration};
+        progress(actor, shaderParts(actor, newShader, settings), [1, 0], timing, () => {
+            actor.opacity = 255;
+            onDone();
+        });
+    }
     if (!effect.resizeMode) {
         actor.set({scale_x: 1, scale_y: 1, translation_x: 0, translation_y: 0});
         return;
     }
     const mode = Clutter.AnimationMode[effect.resizeMode];
-    clone.ease({
-        x: target.x,
-        y: target.y,
-        scale_x: target.width / clone.width,
-        scale_y: target.height / clone.height,
-        duration,
-        mode,
-    });
-    actor.ease({scale_x: 1, scale_y: 1, translation_x: 0, translation_y: 0, duration, mode});
+    // While the size changes Clutter draws the window into the texture of its
+    // shader for every frame, so a shader gets half of the time without that.
+    const share = effect.perAxis ? 0.6 : (shader || newShader) && !turns ? 0.5 : 1;
+    const across = {duration: share * duration, mode};
+    const down = effect.perAxis ? {...across, delay: (1 - share) * duration} : across;
+    clone.ease({x: target.x, scale_x: target.width / clone.width, ...across});
+    clone.ease({y: target.y, scale_y: target.height / clone.height, ...down});
+    actor.ease({scale_x: 1, translation_x: 0, ...across});
+    actor.ease({scale_y: 1, translation_y: 0, ...down});
 }
 
 /**
@@ -94,38 +117,51 @@ function ease(actor, props, opacity, duration, mode, onDone) {
     actor.ease({opacity, duration, mode: FADE, onStopped: onDone});
 }
 
-/** a mesh or shader effect */
-function progress(actor, effect, from, to, duration, {settings, lampTarget, onDone}) {
-    const parts = effect.lamp ? [lamp(actor, lampTarget())] : shader(actor, effect.shader, settings);
-    const main = parts.at(-1);
+/**
+ * Run the `progress` of a mesh or shader effect from one value to another.
+ *
+ * @param {Clutter.Actor} actor
+ * @param {Clutter.Effect[]} effects - from parts()
+ * @param {number[]} span - progress at the start and at the end
+ * @param {{duration: number, delay: number}} timing - ms
+ * @param {Function} onDone - as at the top
+ */
+function progress(actor, effects, [from, to], timing, onDone) {
+    const main = effects.at(-1);
     main.progress = from;
-    for (const part of parts.slice(0, -1))
-        actor.add_effect(part);
+    for (const effect of effects.slice(0, -1))
+        actor.add_effect(effect);
     actor.add_effect_with_name(EFFECT_NAME, main);
     actor.ease_property(`@effects.${EFFECT_NAME}.progress`, to, {
-        duration,
+        ...timing,
         mode: LINEAR,
         onStopped: () => {
             // no frame is drawn between this and onDone
-            for (const part of parts) {
-                if (part.get_actor())
-                    actor.remove_effect(part);
+            for (const effect of effects) {
+                if (effect.get_actor())
+                    actor.remove_effect(effect);
             }
             onDone();
         },
     });
 }
 
-function shader(actor, name, settings) {
+/** the Clutter effects of a catalog entry, the one with the progress last */
+function parts(actor, {lamp, shader}, {settings, lampTarget}) {
+    if (!lamp)
+        return shaderParts(actor, shader, settings);
+    const [icon, monitor] = lampTarget();
+    const win = {x: actor.x, y: actor.y, width: actor.width, height: actor.height};
+    return [new MagicLampEffect(win, icon, lampSide(icon, monitor))];
+}
+
+function shaderParts(actor, name, settings) {
     const {effect, room} = createShader(name, actor.width, actor.height, {
         grain: settings.get_int('fx-particle-size'),
+        square: settings.get_string('fx-particle-shape') === 'square',
+        color: lightColor(settings),
         direction: settings.get_string('fx-dust-direction'),
         seed: Math.floor(Math.random() * 1000),
     });
     return room ? [room, effect] : [effect];
-}
-
-function lamp(actor, [icon, monitor]) {
-    const win = {x: actor.x, y: actor.y, width: actor.width, height: actor.height};
-    return new MagicLampEffect(win, icon, lampSide(icon, monitor));
 }

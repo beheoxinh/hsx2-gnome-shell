@@ -8,14 +8,14 @@
 import {FocusGlow} from './focusGlow.js';
 import {EffectPreview} from './preview.js';
 import {WindowAnimations} from './windowAnimations.js';
-import {WobblyWindows} from './wobblyWindows.js';
+import {WindowMoves} from './windowMoves.js';
 
 export class WindowFx {
     /** @param {Gio.Settings} settings - org.gnome.shell.extensions.windows-fx */
     constructor(settings) {
         this._settings = settings;
         this._animations = null;
-        this._wobbly = null;
+        this._moves = null;
         this._glow = null;
         this._preview = new EffectPreview(settings);
     }
@@ -42,13 +42,13 @@ export class WindowFx {
         this._apply(on, on && this._settings.get_boolean('fx-move'), on && this._settings.get_boolean('fx-focus'));
     }
 
-    _apply(animations, wobbly, glow) {
+    _apply(animations, moves, glow) {
         if (animations && !this._animations) {
             this._animations = new WindowAnimations(this._settings, {
-                before: (actor, {shader, lamp}) => {
-                    // a window about to animate must not wobble at the same time
-                    this._wobbly?.drop(actor);
-                    if (shader || lamp)
+                before: (actor, {shader, newShader, lamp}) => {
+                    // one effect at a time
+                    this._moves?.drop(actor);
+                    if (shader || newShader || lamp)
                         this._glow?.hold(actor);
                 },
                 after: actor => this._glow?.release(actor),
@@ -58,15 +58,15 @@ export class WindowFx {
             this._animations.stop();
             this._animations = null;
         }
-        if (wobbly && !this._wobbly) {
-            this._wobbly = new WobblyWindows(this._settings, {
+        if (moves && !this._moves) {
+            this._moves = new WindowMoves(this._settings, {
                 before: actor => this._glow?.hold(actor),
                 after: actor => this._glow?.release(actor),
             });
-            this._wobbly.start();
-        } else if (!wobbly && this._wobbly) {
-            this._wobbly.stop();
-            this._wobbly = null;
+            this._moves.start();
+        } else if (!moves && this._moves) {
+            this._moves.stop();
+            this._moves = null;
         }
         if (glow && !this._glow) {
             this._glow = new FocusGlow(this._settings);

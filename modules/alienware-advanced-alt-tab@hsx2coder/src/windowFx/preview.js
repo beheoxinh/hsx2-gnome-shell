@@ -14,7 +14,7 @@ import St from 'gi://St';
 
 import {chosenEffect} from './catalog.js';
 import {GlowFrame, GlowTextures} from './glowFrame.js';
-import {WobblyEffect} from './meshes.js';
+import {startMove} from './moveEffects.js';
 import {enter, leave, resize} from './player.js';
 import {PREVIEW_PATH, PREVIEW_XML} from './previewApi.js';
 
@@ -68,6 +68,8 @@ class Stage {
         /** screen pixels per px of the desktop */
         this._scale = SCALE * global.display.get_monitor_scale(parent.metaWindow.get_monitor());
         this._timeoutId = 0;
+        // the effect of a dragged window
+        this._move = null;
         // grows with every halt: what waits for an older number never goes on
         this._run = 0;
 
@@ -153,6 +155,8 @@ class Stage {
     }
 
     _removeWindows() {
+        this._move?.remove();
+        this._move = null;
         for (const actor of this._windows.get_children()) {
             actor.remove_all_transitions();
             actor.destroy();
@@ -225,23 +229,32 @@ class Stage {
             scale_x: from.width / to.width, scale_y: from.height / to.height,
             translation_x: from.x - to.x, translation_y: from.y - to.y,
         });
-        await this._until(done => resize(window, clone, to, pick, done));
+        await this._until(onDone => resize(window, clone, to, pick, {settings: this._settings, onDone}));
         clone.destroy();
     }
 
     async drag() {
         const window = this._window;
-        const {x, y, width, height} = this._normal;
-        let onSettled = () => {};
-        const wobble = new WobblyEffect(
-            this._settings.get_int('fx-move-strength'), width, height, () => onSettled());
+        const {x, y} = this._normal;
         await this.wait(400);
-        window.add_effect(wobble);
-        wobble.grab(0.5, 0.04);
+        const pick = chosenEffect(this._settings, 'move');
+        if (!pick) {
+            await this.wait(1000);
+            return;
+        }
+        let onSettled = () => {};
+        const move = startMove(pick.id, window, {
+            settings: this._settings,
+            strength: this._settings.get_int('fx-move-strength'),
+            grab: [0.5, 0.04],
+            margins: [0, 0, 0, 0],
+            onSettled: () => onSettled(),
+        });
+        this._move = move;
         let last = [x, y];
         window.connect('notify::allocation', () => {
             const box = window.get_allocation_box();
-            wobble.windowMoved(box.x1 - last[0], box.y1 - last[1]);
+            move.windowMoved(box.x1 - last[0], box.y1 - last[1]);
             last = [box.x1, box.y1];
         });
         for (const [dx, dy] of [[-0.16, 0.08], [0.17, -0.07], [0, 0]]) {
@@ -253,7 +266,7 @@ class Stage {
         }
         await this._until(done => {
             onSettled = done;
-            wobble.release();
+            move.release();
         });
     }
 

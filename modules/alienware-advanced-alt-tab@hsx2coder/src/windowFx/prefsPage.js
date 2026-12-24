@@ -29,12 +29,8 @@ const ACTIONS = [
 ];
 const FOCUS = ['focus', 'Focused Window', 'focus-windows-symbolic'];
 
-/** components with one effect: their switch, and what the row tells about them */
+/** components without a choice of effects: their switch, and what the row tells about them */
 const SINGLE = {
-    move: {
-        key: 'fx-move', keys: ['fx-move-strength'], off: 'GNOME animation',
-        describe: (settings, _) => `${_('Wobbly windows')} · ${settings.get_int('fx-move-strength')}/10`,
-    },
     focus: {
         key: 'fx-focus', keys: ['fx-focus-color', 'fx-focus-size'], off: 'No glow',
         describe: (settings, _) => {
@@ -74,14 +70,15 @@ function actionRow(settings, [name, english, icon], _) {
     row.add_suffix(toggle);
 
     const single = SINGLE[name];
-    follow(settings, [key, ...single?.keys ?? [effectKey, timeKey]], row, () => {
+    follow(settings, [key, ...single?.keys ?? [effectKey, timeKey ?? 'fx-move-strength']], row, () => {
         if (!settings.get_boolean(key)) {
             row.subtitle = _(single?.off ?? 'GNOME animation');
         } else if (single) {
             row.subtitle = single.describe(settings, _);
         } else {
             const pick = chosenEffect(settings, name);
-            row.subtitle = pick ? `${pick.time} ms` : _('GNOME animation');
+            const amount = timeKey ? `${pick?.time} ms` : `${_('Strength')} ${settings.get_int('fx-move-strength')}/10`;
+            row.subtitle = pick ? amount : _('GNOME animation');
         }
     });
     return row;
