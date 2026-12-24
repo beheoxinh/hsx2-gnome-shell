@@ -12,19 +12,12 @@
  * speed" and the system's "Animations" switch apply to all of them.
  */
 
-import Clutter from 'gi://Clutter';
 import Meta from 'gi://Meta';
 
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 
-import {REST, actorProps, pickEffect} from './catalog.js';
-import {lampSide} from './lamp.js';
-import {MagicLampEffect} from './meshes.js';
-import {createShader} from './shaders.js';
-
-const EFFECT_NAME = 'hsx-fx';
-const LINEAR = Clutter.AnimationMode.LINEAR;
-const FADE = Clutter.AnimationMode.EASE_OUT_QUAD;
+import {REST, pickEffect} from './catalog.js';
+import {enter, leave, resize} from './player.js';
 
 /** private parts of WindowManager this file relies on */
 const NEEDED = [
@@ -132,7 +125,7 @@ export class WindowAnimations {
             if (!this._started || !wm._mapping.has(actor) || actor.metaWindow.customJS_ding)
                 return;
             if (this._takeOver(actor, wm._mapping, '_mapWindowDone'))
-                this._enter(actor, pick);
+                enter(actor, pick, this._env(actor));
         } catch (e) {
             logError(e, '[windows-fx] open');
             this._finish(actor);
@@ -143,14 +136,14 @@ export class WindowAnimations {
         const pick = pickEffect(this._settings, 'close');
         if (pick && this._wanted(actor) &&
             this._takeOver(actor, Main.wm._destroying, '_destroyWindowDone'))
-            this._leave(actor, pick);
+            leave(actor, pick, this._env(actor));
     }
 
     _minimize(actor) {
         const pick = pickEffect(this._settings, 'minimize');
         if (pick && !actor.metaWindow.is_monitor_sized() &&
             this._takeOver(actor, Main.wm._minimizing, '_minimizeWindowDone'))
-            this._leave(actor, pick);
+            leave(actor, pick, this._env(actor));
     }
 
     _unminimize(actor) {
@@ -161,79 +154,16 @@ export class WindowAnimations {
         // GNOME has moved the actor onto the icon to start from there
         const rect = actor.metaWindow.get_buffer_rect();
         actor.set_position(rect.x, rect.y);
-        this._enter(actor, pick);
+        enter(actor, pick, this._env(actor));
     }
 
-    /** from nothing to the plain window */
-    _enter(actor, {effect, time}) {
-        actor.set_pivot_point(0.5, 0.5);
-        if (!effect.state) {
-            actor.set({...REST, opacity: 255});
-            this._progress(actor, effect, 1, 0, time);
-            return;
-        }
-        actor.set({...actorProps(effect.state, actor.height), opacity: 0});
-        this._ease(actor, REST, 255, time, effect.enterMode);
-    }
-
-    /** from the plain window to nothing */
-    _leave(actor, {effect, time}) {
-        actor.set_pivot_point(0.5, 0.5);
-        actor.set({...REST, opacity: 255});
-        if (!effect.state) {
-            this._progress(actor, effect, 0, 1, time);
-            return;
-        }
-        const state = effect.leaveState ?? effect.state;
-        this._ease(actor, actorProps(state, actor.height), 0, time, effect.leaveMode);
-    }
-
-    /**
-     * Opacity runs on its own curve: a BACK curve overshoots, and Clutter
-     * stores opacity in 8 bits, where 255 + 10 % is nearly transparent.
-     */
-    _ease(actor, props, opacity, duration, mode = 'EASE_OUT_QUAD') {
-        actor.ease({...props, duration, mode: Clutter.AnimationMode[mode]});
-        // the end is tied to the opacity: it always changes, while a property
-        // that keeps its value may get no transition and stop at once
-        actor.ease({opacity, duration, mode: FADE, onStopped: () => this._finish(actor)});
-    }
-
-    /** a mesh or shader effect */
-    _progress(actor, effect, from, to, duration) {
-        const parts = effect.lamp ? [this._createLamp(actor)] : this._createShader(actor, effect.shader);
-        const main = parts.at(-1);
-        main.progress = from;
-        for (const part of parts.slice(0, -1))
-            actor.add_effect(part);
-        actor.add_effect_with_name(EFFECT_NAME, main);
-        actor.ease_property(`@effects.${EFFECT_NAME}.progress`, to, {
-            duration,
-            mode: LINEAR,
-            onStopped: () => {
-                // no frame is drawn between these two
-                for (const part of parts) {
-                    if (part.get_actor())
-                        actor.remove_effect(part);
-                }
-                this._finish(actor);
-            },
-        });
-    }
-
-    _createShader(actor, shader) {
-        const {effect, room} = createShader(shader, actor.width, actor.height, {
-            grain: this._settings.get_int('fx-particle-size'),
-            direction: this._settings.get_string('fx-dust-direction'),
-            seed: Math.floor(Math.random() * 1000),
-        });
-        return room ? [room, effect] : [effect];
-    }
-
-    _createLamp(actor) {
-        const [icon, monitor] = this._iconRect(actor.metaWindow);
-        const win = {x: actor.x, y: actor.y, width: actor.width, height: actor.height};
-        return new MagicLampEffect(win, icon, lampSide(icon, monitor));
+    /** what player.js needs to know about a window */
+    _env(actor) {
+        return {
+            settings: this._settings,
+            lampTarget: () => this._iconRect(actor.metaWindow),
+            onDone: () => this._finish(actor),
+        };
     }
 
     /** where the window goes, and the monitor that is on */
@@ -263,23 +193,6 @@ export class WindowAnimations {
             return;
         clone.remove_all_transitions();
 
-        const {effect, time: duration} = pick;
-        // the old size fades out above the new one; its end ends the effect
-        clone.ease({opacity: 0, duration, mode: FADE, onStopped: () => this._finish(actor)});
-        if (!effect.resizeMode) {
-            actor.set({scale_x: 1, scale_y: 1, translation_x: 0, translation_y: 0});
-            return;
-        }
-        const mode = Clutter.AnimationMode[effect.resizeMode];
-        const target = actor.metaWindow.get_frame_rect();
-        clone.ease({
-            x: target.x,
-            y: target.y,
-            scale_x: target.width / clone.width,
-            scale_y: target.height / clone.height,
-            duration,
-            mode,
-        });
-        actor.ease({scale_x: 1, scale_y: 1, translation_x: 0, translation_y: 0, duration, mode});
+        resize(actor, clone, actor.metaWindow.get_frame_rect(), pick, () => this._finish(actor));
     }
 }

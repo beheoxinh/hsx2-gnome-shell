@@ -164,6 +164,8 @@ Code ở `src/windowFx/`, không dùng chung gì với switcher: `extension.js` 
 
 ### 8.1 Cấu hình
 
+Trang **Windows FX** chỉ có công tắc và mô tả hiệu ứng đang dùng của từng hành động. Nút **Preview** (hoặc bấm vào hàng) mở cửa sổ riêng của hành động đó: hiệu ứng chạy lặp ở trên, lựa chọn ở dưới, chọn là lưu và phát lại ngay (mục 8.5).
+
 | Thành phần | Bật/tắt | Hiệu ứng (mặc định) | Thời lượng, ms (0 = tự động) |
 |---|---|---|---|
 | Mở | `fx-open` | `fx-open-effect` (zoom) | `fx-open-time` |
@@ -196,7 +198,8 @@ wm signal (map / destroy / minimize / unminimize / size-changed)
 ```
 
 - **Không patch prototype.** Nếu GNOME đổi tên các hàm trong `NEEDED` thì phần mở/đóng/thu nhỏ/phóng to tự tắt và ghi một dòng cảnh báo.
-- Thêm hiệu ứng: một mục trong `catalog.js`; nếu là shader thì thêm GLSL trong `glsl.js`. Prefs và test tự nhận.
+- `windowAnimations.js` chỉ lo phần cửa sổ và `Main.wm`. Phần chạy hiệu ứng nằm ở `player.js`, dùng chung cho cửa sổ thật và preview.
+- Thêm hiệu ứng: một mục trong `catalog.js`; nếu là shader thì thêm GLSL trong `glsl.js`. Prefs, preview và test tự nhận. `uses` cho biết hiệu ứng đọc cỡ hạt / hướng bụi, để cửa sổ chọn hiệu ứng hiện đúng hàng.
 - Màu trong shader là **premultiplied** từ đầu tới cuối. Chia cho alpha sẽ ra viền sáng quanh cửa sổ.
 - Shader và lamp dùng lại texture đã cache của cửa sổ, chỉ vẽ lại lớp hiệu ứng. Wobbly phải dựng lại texture mỗi khung vì cửa sổ đang di chuyển.
 
@@ -221,3 +224,23 @@ Shell headless, 2560×1600@240, scale 1.33, cửa sổ 1750×1050 logic, GPU Int
 - Ảnh chụp **một vùng** màn hình đúng lúc lamp hoặc wobbly đang chạy sẽ thiếu cửa sổ đó. `Shell.Screenshot` bỏ qua mọi actor có `Clutter.DeformEffect`; màn hình thật vẫn vẽ đúng.
 - Cửa sổ fullscreen giữ hiệu ứng của GNOME.
 - Ở scale lẻ, cửa sổ hơi mềm nét trong lúc hiệu ứng shader/lưới chạy, vì Clutter dựng texture ở scale nguyên rồi thu lại.
+
+### 8.5 Xem trước
+
+```
+effectDialog.js (tiến trình prefs)                 preview.js (shell)
+  chừa một ô trống 592×333
+  Preview(title, area, component)  ── D-Bus ──▶  tìm cửa sổ theo pid của bên gọi + title
+                                                  vẽ desktop thu nhỏ, là con của window actor đó
+  ghi GSettings  ── dconf ──▶  "changed"      ──▶  phát lại từ đầu
+```
+
+GTK không chạy được các hiệu ứng này (lưới và shader của Clutter), nên shell vẽ, bằng chính `player.js`. Preview vì vậy không thể khác hiệu ứng thật.
+
+- D-Bus: `org.gnome.Shell`, path `/io/github/hsx2coder/WindowsFx`, interface `io.github.hsx2coder.WindowsFx` (`previewApi.js`). Pid lấy từ bus, không nhận từ tham số: một tiến trình chỉ vẽ được lên cửa sổ của chính nó.
+- Xem được cả khi `fx-enabled` hoặc hành động đang tắt.
+- Chỉ chạy khi cửa sổ đang hiện: thu nhỏ hoặc sang workspace khác thì dừng hẳn. Đóng cửa sổ, hoặc bên gọi chết, thì actor bị hủy theo.
+- Khóa màn hình gỡ preview; cửa sổ hỏi lại khi được focus.
+- Ô trống tự ghi lý do khi không có preview: shell đang chạy bản cũ (cần đăng xuất), hoặc animation của hệ thống đang tắt.
+- Desktop thu nhỏ vẽ ở tỉ lệ 0.5, nên cỡ hạt so với cửa sổ gần như thật. Tính theo px logic của Wayland; chế độ layout vật lý (scale nguyên, tắt `scale-monitor-framebuffer`) chưa thử.
+- Chi phí khi mở (cùng điều kiện mục 8.3): CPU median 0.34–0.92 ms mỗi khung; khoảng cách khung quá 1.5 lần ngân sách: zoom 1/185, dust 12/392, vortex 2/338, burn 1/338, lamp 1/216, wobbly 0/803.

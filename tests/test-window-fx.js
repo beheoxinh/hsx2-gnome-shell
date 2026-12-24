@@ -4,10 +4,11 @@ import GLib from 'gi://GLib';
 
 const DIR = 'modules/alienware-advanced-alt-tab@hsx2coder';
 const load = name => import(`file://${GLib.get_current_dir()}/${DIR}/src/windowFx/${name}.js`);
-const {COMPONENTS, EFFECTS, REST, actorProps, pickEffect} = await load('catalog');
+const {COMPONENTS, EFFECTS, REST, actorProps, chosenEffect, pickEffect} = await load('catalog');
 const {LAYERS, PROGRAMS, SHADER_PROGRAM, createParticles} = await load('glsl');
 const {createLamp, lampSide} = await load('lamp');
 const {WobbleModel} = await load('wobble');
+const {PREVIEW_IFACE, PREVIEW_XML} = await load('previewApi');
 
 const schema = Gio.SettingsSchemaSource
     .new_from_directory(`${DIR}/schemas`, Gio.SettingsSchemaSource.get_default(), false)
@@ -50,6 +51,24 @@ export function run({assert, assertEqual}) {
             assertEqual(pickEffect(fakeSettings({'fx-close': false}), 'close'), null);
             assertEqual(pickEffect(fakeSettings({'fx-close-effect': 'gone'}), 'close'), null);
             assertEqual(pickEffect(fakeSettings({'fx-close-effect': 'smooth'}), 'close'), null);
+        }],
+        ['the preview still knows the effect of an action that is switched off', () => {
+            const settings = fakeSettings({'fx-close': false, 'fx-close-effect': 'burn'});
+            assertEqual(chosenEffect(settings, 'close').id, 'burn');
+            assertEqual(chosenEffect(fakeSettings({'fx-close-effect': 'gone'}), 'close'), null);
+        }],
+        ['`uses` names the options an effect really reads', () => {
+            for (const [id, {shader, uses = []}] of Object.entries(EFFECTS)) {
+                const code = shader ? Object.values(PROGRAMS[SHADER_PROGRAM[shader]]).join('\n') : '';
+                assertEqual(uses.includes('grain'), /fx_grain/.test(code.replace('uniform float fx_grain;', '')), `${id}: grain`);
+                const front = direction => shader &&
+                    JSON.stringify(createParticles(shader, [122, 122, 800, 600], direction, () => 0.5)?.uniforms);
+                assertEqual(uses.includes('direction'), front('left') !== front('right'), `${id}: direction`);
+            }
+        }],
+        ['the preview interface is valid D-Bus XML', () => {
+            const iface = Gio.DBusNodeInfo.new_for_xml(PREVIEW_XML).lookup_interface(PREVIEW_IFACE);
+            assertEqual(iface.lookup_method('Preview').in_args.map(a => a.signature).join(''), 's(dddd)s');
         }],
         ['duration 0 is automatic, anything else is used as is', () => {
             const at = time => pickEffect(

@@ -1,0 +1,189 @@
+/**
+ * The window that opens from a row of the Windows FX page: the effect of one
+ * action playing at the top, what can be chosen about it below. A choice is
+ * stored at once and the preview follows.
+ *
+ * The shell draws the preview (preview.js); this side leaves room for it and
+ * says why when it stays empty.
+ */
+
+import Adw from 'gi://Adw';
+import Gio from 'gi://Gio';
+import GLib from 'gi://GLib';
+import Graphene from 'gi://Graphene';
+import Gtk from 'gi://Gtk';
+
+import {COMPONENTS, EFFECTS, chosenEffect} from './catalog.js';
+import {PREVIEW_BUS_NAME, PREVIEW_IFACE, PREVIEW_PATH} from './previewApi.js';
+import {choiceGrid, follow, numberRow} from './prefsRows.js';
+
+const PREVIEW_WIDTH = 592;
+const PREVIEW_HEIGHT = 333;
+const MARGIN = 24;
+/** window heights; the choices scroll where the monitor has less */
+const HEIGHT = 835;
+const SHORT = {maximize: 590, move: 500};
+/**
+ * The shell knows a new window a moment after GTK shows it, and after the
+ * screen is unlocked it loads its extensions a moment after the windows.
+ */
+const RETRY_MS = 100;
+const RETRIES = 20;
+
+/**
+ * Room for the preview, filled by the shell while the window is shown.
+ *
+ * @param {Gtk.Window} window - its title must be unique among our windows
+ * @param {string} component - key of COMPONENTS, or 'move'
+ * @param {Function} _ - gettext
+ */
+function previewArea(window, component, _) {
+    const message = new Gtk.Label({
+        wrap: true, justify: Gtk.Justification.CENTER, css_classes: ['dim-label'],
+        halign: Gtk.Align.CENTER, valign: Gtk.Align.CENTER, margin_start: 48, margin_end: 48,
+    });
+    const area = new Adw.Bin({
+        child: message,
+        width_request: PREVIEW_WIDTH, height_request: PREVIEW_HEIGHT,
+        halign: Gtk.Align.CENTER, margin_top: 6, margin_bottom: 12, css_classes: ['card'],
+    });
+    const cancellable = new Gio.Cancellable();
+    let timeoutId = 0;
+
+    /** x, y, width, height on the surface, which includes the shadow */
+    const place = () => {
+        const [, origin] = area.compute_point(window, new Graphene.Point());
+        const [dx, dy] = window.get_surface_transform();
+        return [origin.x + dx, origin.y + dy, area.get_width(), area.get_height()];
+    };
+    const ask = left => {
+        Gio.DBus.session.call(
+            PREVIEW_BUS_NAME, PREVIEW_PATH, PREVIEW_IFACE, 'Preview',
+            new GLib.Variant('(s(dddd)s)', [window.title, place(), component]), new GLib.VariantType('(b)'),
+            Gio.DBusCallFlags.NONE, -1, cancellable, (bus, result) => {
+                let shown = false;
+                let reachable = true;
+                try {
+                    [shown] = bus.call_finish(result).deepUnpack();
+                } catch (e) {
+                    if (e.matches(Gio.IOErrorEnum, Gio.IOErrorEnum.CANCELLED))
+                        return;
+                    reachable = false;
+                }
+                if (shown)
+                    message.label = '';
+                else if (reachable && !Gtk.Settings.get_default().gtk_enable_animations)
+                    message.label = _('No preview: animations are turned off in the system settings.');
+                else if (left > 0)
+                    later(left - 1);
+                else if (reachable)
+                    message.label = _('No preview: the shell did not find this window.');
+                else
+                    message.label = _('No preview: the running shell does not have it yet. Log out and log in again, then open this window once more.');
+            });
+    };
+    const later = left => {
+        if (timeoutId)
+            GLib.source_remove(timeoutId);
+        timeoutId = GLib.timeout_add(GLib.PRIORITY_DEFAULT, RETRY_MS, () => {
+            timeoutId = 0;
+            ask(left);
+            return GLib.SOURCE_REMOVE;
+        });
+    };
+    window.connect('map', () => later(RETRIES));
+    // after the screen was locked, which ends every preview
+    window.connect('notify::is-active', () => window.is_active && later(RETRIES));
+    window.connect('close-request', () => {
+        cancellable.cancel();
+        if (timeoutId)
+            GLib.source_remove(timeoutId);
+        timeoutId = 0;
+        return false;
+    });
+    return area;
+}
+
+/** the effects, then the duration and the options the chosen effect has */
+function effectWidgets(settings, name, _) {
+    const {effectKey, timeKey, label, effects} = COMPONENTS[name];
+
+    const choices = choiceGrid(settings, effectKey,
+        effects.map(id => ({id, label: _(EFFECTS[id][label])})), 3);
+
+    const duration = numberRow(settings, timeKey, _('Duration'), '', [0, 3000, 50]);
+    const grain = numberRow(settings, 'fx-particle-size', _('Particle Size'),
+        _('In pixels, shared by all effects with particles'), [2, 24, 1]);
+    const direction = new Adw.ActionRow({
+        title: _('Dust Direction'), subtitle: _('Shared by all actions that use dust'),
+    });
+    const sides = choiceGrid(settings, 'fx-dust-direction', [
+        {id: 'left', label: _('Left')}, {id: 'right', label: _('Right')},
+    ], 2);
+    sides.valign = Gtk.Align.CENTER;
+    direction.add_suffix(sides);
+
+    const details = new Adw.PreferencesGroup();
+    [duration, grain, direction].forEach(row => details.add(row));
+    follow(settings, [effectKey], details, () => {
+        const effect = chosenEffect(settings, name)?.effect;
+        grain.visible = effect?.uses?.includes('grain') ?? false;
+        direction.visible = effect?.uses?.includes('direction') ?? false;
+        duration.subtitle = _('In milliseconds, 0 is automatic (%d)').replace('%d', effect?.time ?? 0);
+    });
+    return [choices, details];
+}
+
+function moveWidgets(settings, _) {
+    const group = new Adw.PreferencesGroup();
+    group.add(numberRow(settings, 'fx-move-strength', _('Wobble'), _('1 is stiff, 10 is jelly'), [1, 10, 1]));
+    return [group];
+}
+
+/**
+ * @param {Gtk.Window|null} parent - the settings window
+ * @param {Gio.Settings} settings - org.gnome.shell.extensions.windows-fx
+ * @param {string} name - key of COMPONENTS, or 'move'
+ * @param {string} title - what the page calls it
+ * @param {Function} _ - gettext
+ * @returns {Adw.Window} already shown
+ */
+export function openEffectDialog(parent, settings, name, title, _) {
+    const monitor = parent?.get_display().get_monitor_at_surface(parent.get_surface());
+    const room = monitor ? monitor.get_geometry().height - 80 : HEIGHT;
+    const window = new Adw.Window({
+        title: `${title} – ${_('Windows FX')}`,
+        transient_for: parent, modal: parent !== null, destroy_with_parent: true,
+        resizable: false, default_width: PREVIEW_WIDTH + 2 * MARGIN,
+        default_height: Math.min(SHORT[name] ?? HEIGHT, room),
+    });
+    const box = new Gtk.Box({
+        orientation: Gtk.Orientation.VERTICAL, spacing: MARGIN, margin_top: 12,
+        margin_bottom: MARGIN, margin_start: MARGIN, margin_end: MARGIN,
+    });
+    const widgets = name === 'move' ? moveWidgets(settings, _) : effectWidgets(settings, name, _);
+    widgets.forEach(w => box.append(w));
+
+    const view = new Adw.ToolbarView({
+        content: new Gtk.ScrolledWindow({child: box, hscrollbar_policy: Gtk.PolicyType.NEVER}),
+    });
+    view.add_top_bar(new Adw.HeaderBar({title_widget: new Adw.WindowTitle({title})}));
+    // a top bar, so that it stays in place while the choices scroll
+    view.add_top_bar(previewArea(window, name, _));
+    window.content = view;
+    window.add_controller(closeOnEscape(window));
+    window.present();
+    return window;
+}
+
+function closeOnEscape(window) {
+    const controller = new Gtk.ShortcutController();
+    controller.add_shortcut(new Gtk.Shortcut({
+        trigger: Gtk.ShortcutTrigger.parse_string('Escape'),
+        action: Gtk.CallbackAction.new(() => {
+            window.close();
+            return true;
+        }),
+    }));
+    return controller;
+}

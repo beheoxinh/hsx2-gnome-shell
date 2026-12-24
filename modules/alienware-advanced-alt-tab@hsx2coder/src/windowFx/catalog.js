@@ -9,7 +9,8 @@
  *   shader  - class of effect in shaders.js, driven by progress
  *   lamp    - magic lamp mesh towards the panel icon
  * Entering plays gone -> window, leaving plays window -> gone. `time` is the
- * duration in ms when the user leaves it on automatic.
+ * duration in ms when the user leaves it on automatic. `uses` names the shared
+ * options that change the effect: grain (particle size) and direction.
  */
 
 /** a window at rest */
@@ -43,14 +44,17 @@ export const EFFECTS = {
         enter: 'Unfold', leave: 'Fold', time: 260,
         state: {scale_y: 0.02}, enterMode: 'EASE_OUT_CUBIC', leaveMode: 'EASE_IN_CUBIC',
     },
-    dissolve: {enter: 'Materialize', leave: 'Dissolve', time: 450, shader: 'dissolve'},
-    burn: {enter: 'Form from embers', leave: 'Burn away', time: 650, shader: 'burn'},
-    dust: {enter: 'Gather from dust', leave: 'Disintegrate into dust', time: 800, shader: 'dust'},
-    smoke: {enter: 'Condense', leave: 'Evaporate', time: 750, shader: 'smoke'},
-    scatter: {enter: 'Assemble from particles', leave: 'Scatter into particles', time: 650, shader: 'scatter'},
-    vortex: {enter: 'Swirl out', leave: 'Swirl into a point', time: 650, shader: 'vortex'},
+    dissolve: {enter: 'Materialize', leave: 'Dissolve', time: 450, shader: 'dissolve', uses: ['grain']},
+    burn: {enter: 'Form from embers', leave: 'Burn away', time: 650, shader: 'burn', uses: ['grain']},
+    dust: {
+        enter: 'Gather from dust', leave: 'Disintegrate into dust', time: 800,
+        shader: 'dust', uses: ['grain', 'direction'],
+    },
+    smoke: {enter: 'Condense', leave: 'Evaporate', time: 750, shader: 'smoke', uses: ['grain']},
+    scatter: {enter: 'Assemble from particles', leave: 'Scatter into particles', time: 650, shader: 'scatter', uses: ['grain']},
+    vortex: {enter: 'Swirl out', leave: 'Swirl into a point', time: 650, shader: 'vortex', uses: ['grain']},
     mosaic: {enter: 'Sharpen from mosaic', leave: 'Break into mosaic', time: 450, shader: 'mosaic'},
-    melt: {enter: 'Rise', leave: 'Melt down', time: 650, shader: 'melt'},
+    melt: {enter: 'Rise', leave: 'Melt down', time: 650, shader: 'melt', uses: ['grain']},
     lamp: {enter: 'Magic lamp', leave: 'Magic lamp', time: 450, lamp: true},
     // maximize only: the window goes from one size to another
     smooth: {resize: 'Smooth', time: 300, resizeMode: 'EASE_OUT_EXPO'},
@@ -99,9 +103,12 @@ export const COMPONENTS = {
  * @returns {{id: string, effect: object, time: number}|null}
  */
 export function pickEffect(settings, name) {
+    return settings.get_boolean(COMPONENTS[name].key) ? chosenEffect(settings, name) : null;
+}
+
+/** As pickEffect(), but also for a component that is switched off. */
+export function chosenEffect(settings, name) {
     const component = COMPONENTS[name];
-    if (!settings.get_boolean(component.key))
-        return null;
     const id = settings.get_string(component.effectKey);
     if (!component.effects.includes(id))
         return null;

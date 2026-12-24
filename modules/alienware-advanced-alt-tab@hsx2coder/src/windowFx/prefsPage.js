@@ -1,67 +1,58 @@
 /**
- * The "Windows FX" preferences page: a main switch, then one expander per
- * component with its own switch, effect and duration.
+ * The "Windows FX" preferences page: a main switch, then one row per window
+ * action with its own switch. A row opens effectDialog.js, where the effect
+ * is chosen while it plays.
  */
 
 import Adw from 'gi://Adw';
 import Gio from 'gi://Gio';
 import Gtk from 'gi://Gtk';
 
-import {COMPONENTS, EFFECTS} from './catalog.js';
+import {COMPONENTS, chosenEffect} from './catalog.js';
+import {openEffectDialog} from './effectDialog.js';
+import {follow, switchRow} from './prefsRows.js';
 
-const BIND = Gio.SettingsBindFlags.DEFAULT;
+const {DEFAULT, GET} = Gio.SettingsBindFlags;
 
-/** [component, title, subtitle], in page order */
+/** [component, title, icon], in page order; `move` has no choice of effects */
 const ACTIONS = [
-    ['open', 'Opening', 'When a new window appears'],
-    ['close', 'Closing', 'When a window is closed'],
-    ['minimize', 'Minimizing', 'When a window goes to the panel'],
-    ['restore', 'Restoring', 'When a minimized window comes back'],
-    ['maximize', 'Maximizing', 'When a window is maximized or unmaximized'],
+    ['open', 'Opening', 'window-new-symbolic'],
+    ['close', 'Closing', 'window-close-symbolic'],
+    ['minimize', 'Minimizing', 'window-minimize-symbolic'],
+    ['restore', 'Restoring', 'window-restore-symbolic'],
+    ['maximize', 'Maximizing', 'window-maximize-symbolic'],
+    ['move', 'Moving', 'view-app-grid-symbolic'],
 ];
 
-function choiceRow(settings, key, title, choices) {
-    const row = new Adw.ComboRow({
-        title,
-        model: Gtk.StringList.new(choices.map(c => c.label)),
-        enable_search: choices.length > 8,
-        expression: Gtk.PropertyExpression.new(Gtk.StringObject, null, 'string'),
-    });
-    const show = () => {
-        const index = choices.findIndex(c => c.id === settings.get_string(key));
-        row.selected = index < 0 ? Gtk.INVALID_LIST_POSITION : index;
-    };
-    show();
-    row.connect('notify::selected', () => {
-        const choice = choices[row.selected];
-        if (choice && choice.id !== settings.get_string(key))
-            settings.set_string(key, choice.id);
-    });
-    const id = settings.connect(`changed::${key}`, show);
-    row.connect('destroy', () => settings.disconnect(id));
-    return row;
-}
+function actionRow(settings, [name, english, icon], _) {
+    const title = _(english);
+    const {key, effectKey, timeKey, label} = COMPONENTS[name] ?? {key: 'fx-move'};
+    const row = new Adw.ActionRow({title});
+    row.add_prefix(new Gtk.Image({icon_name: icon}));
 
-function numberRow(settings, key, title, subtitle, [lower, upper, step]) {
-    const row = new Adw.SpinRow({
-        title,
-        subtitle,
-        adjustment: new Gtk.Adjustment({lower, upper, step_increment: step, page_increment: step * 5}),
+    const open = new Gtk.Button({label: _('Preview'), valign: Gtk.Align.CENTER});
+    open.connect('clicked', () => openEffectDialog(row.get_root(), settings, name, title, _));
+    row.add_suffix(open);
+    // looking works with everything off, so only the switch follows fx-enabled
+    row.activatable_widget = open;
+
+    const toggle = new Gtk.Switch({valign: Gtk.Align.CENTER});
+    toggle.update_property([Gtk.AccessibleProperty.LABEL], [title]);
+    settings.bind(key, toggle, 'active', DEFAULT);
+    settings.bind('fx-enabled', toggle, 'sensitive', GET);
+    row.add_suffix(toggle);
+
+    const keys = name === 'move' ? [key, 'fx-move-strength'] : [key, effectKey, timeKey];
+    follow(settings, keys, row, () => {
+        if (!settings.get_boolean(key)) {
+            row.subtitle = _('GNOME animation');
+        } else if (name === 'move') {
+            row.subtitle = `${_('Wobbly windows')} · ${settings.get_int('fx-move-strength')}/10`;
+        } else {
+            const pick = chosenEffect(settings, name);
+            row.subtitle = pick ? `${_(pick.effect[label])} · ${pick.time} ms` : _('GNOME animation');
+        }
     });
-    settings.bind(key, row, 'value', BIND);
-    return row;
-}
-
-function switchRow(settings, key, title, subtitle) {
-    const row = new Adw.SwitchRow({title, subtitle});
-    settings.bind(key, row, 'active', BIND);
-    return row;
-}
-
-function expander(settings, key, title, subtitle, rows) {
-    const row = new Adw.ExpanderRow({title, subtitle, show_enable_switch: true});
-    settings.bind(key, row, 'enable-expansion', BIND);
-    rows.forEach(r => row.add_row(r));
     return row;
 }
 
@@ -75,44 +66,22 @@ export function buildWindowFxPage(settings, _) {
         title: _('Windows FX'),
         icon_name: 'applications-graphics-symbolic',
     });
-    const group = (title, description, rows, gated = true) => {
+    const group = (title, description, rows) => {
         const g = new Adw.PreferencesGroup({title, description});
         rows.forEach(r => g.add(r));
-        if (gated)
-            settings.bind('fx-enabled', g, 'sensitive', Gio.SettingsBindFlags.GET);
         page.add(g);
     };
 
     group('', null, [
         switchRow(settings, 'fx-enabled', _('Windows FX'),
             _('Effects for opening, closing, minimizing, maximizing and moving windows')),
-    ], false);
-
-    group(_('Effects'), _('Switch an action off to keep the GNOME animation for it'), [
-        ...ACTIONS.map(([name, title, subtitle]) => {
-            const {key, effectKey, timeKey, label, effects} = COMPONENTS[name];
-            return expander(settings, key, _(title), _(subtitle), [
-                choiceRow(settings, effectKey, _('Effect'),
-                    effects.map(id => ({id, label: _(EFFECTS[id][label])}))),
-                numberRow(settings, timeKey, _('Duration'),
-                    _('Milliseconds, 0 for what suits the effect'), [0, 3000, 50]),
-            ]);
-        }),
-        expander(settings, 'fx-move', _('Moving'), _('Wobbly windows while dragging'), [
-            numberRow(settings, 'fx-move-strength', _('Wobble'),
-                _('1 is stiff, 10 is jelly'), [1, 10, 1]),
-        ]),
     ]);
+    group(_('Effects'), _('Open an action to choose its effect and watch it. Switch it off to keep the GNOME animation.'),
+        ACTIONS.map(action => actionRow(settings, action, _)));
 
-    group(_('Details'), null, [
-        switchRow(settings, 'fx-dialogs', _('Dialogs'),
-            _('Use the opening and closing effects for dialogs too')),
-        numberRow(settings, 'fx-particle-size', _('Particle Size'),
-            _('Grain of the dissolving effects, in pixels'), [2, 24, 1]),
-        choiceRow(settings, 'fx-dust-direction', _('Dust Direction'), [
-            {id: 'right', label: _('To the right')},
-            {id: 'left', label: _('To the left')},
-        ]),
-    ]);
+    const dialogs = switchRow(settings, 'fx-dialogs', _('Dialogs'),
+        _('Use the opening and closing effects for dialogs too'));
+    settings.bind('fx-enabled', dialogs, 'sensitive', GET);
+    group('', null, [dialogs]);
     return page;
 }
