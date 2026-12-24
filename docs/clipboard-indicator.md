@@ -135,7 +135,10 @@ User toggles private mode (keybinding or menu)
 
 - Mục được đánh dấu trong history **không chắc** là thứ đang nằm trong clipboard (file copy ở desktop, private mode, app bị loại trừ). Muốn xoá/ghi thay cho mục đó thì đi qua `_ifClipboardHolds()`.
 - Ghi trễ (nút paste, Ctrl+F11/F12) phải so `_clipboardSerial`: có copy mới thì bỏ.
-- App đang giữ clipboard thoát thì Mutter chỉ giữ lại text/ảnh. `_trackCopiedFiles()` giữ thêm danh sách file đã **copy** (không giữ **cut**); lúc đó clipboard chỉ còn định dạng file, không còn text đường dẫn.
+- App đang giữ clipboard thoát thì Mutter chỉ giữ lại text/ảnh (text tối đa 4 MB). `_trackCopiedFiles()` giữ thêm danh sách file đã copy hoặc cut; lúc đó clipboard chỉ còn định dạng file, không còn text đường dẫn. Cut đã dán xong thì Nautilus tự làm rỗng clipboard nên không quay lại.
+- Khoá màn hình huỷ indicator nên không ai nghe `owner-changed` nữa: `destroy()` phải trả lại clipboard mà nút paste đang mượn (`_returnClipboard()`) và giữ sẵn file nếu Nautilus không còn cửa sổ (`_keepFilesOfClosingApp()`).
+- Mục ảnh nạp từ đĩa chưa có dữ liệu trong bộ nhớ, file cache là bản duy nhất: chỉ xoá file khi **xoá** mục, không xoá khi mục chỉ đổi vị trí.
+- App bị treo có thể không bao giờ trả dữ liệu: đọc clipboard để ghi history bị bỏ sau 2 giây nếu đã có copy mới hơn.
 - `GLib.Bytes` trong callback của `St.Clipboard.get_content()` bị giải phóng ngay khi callback kết thúc. Giữ lại để dùng sau là **sập cả shell**: luôn đọc qua `_readClipboard()`.
 - Test: `tests/test-clipboard-keep.js`.
 

@@ -381,6 +381,10 @@ export class Registry {
     async writeEntryFile (entry) {
         if (this.#entryFileExists(entry)) return;
 
+        // its file is gone and it was never read: an empty file would not help
+        const bytes = entry.asBytes();
+        if (!bytes.get_size()) return;
+
         let file = Gio.file_new_for_path(this.getEntryFilename(entry));
 
         return new Promise(resolve => {
@@ -395,7 +399,7 @@ export class Registry {
                     return;
                 }
 
-                writeBytesAndClose(stream, entry.asBytes(), resolve);
+                writeBytesAndClose(stream, bytes, resolve);
             });
         });
     }

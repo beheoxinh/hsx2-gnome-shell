@@ -22,6 +22,7 @@ import { Keyboard } from './keyboard.js';
 const CLIPBOARD_TYPE = St.ClipboardType.CLIPBOARD;
 const FILES_MIMETYPE = 'x-special/gnome-copied-files';
 const RESTORE_READ_TIMEOUT = 300;
+const ABANDON_READ_TIMEOUT = 2000;
 // Formats the history can hold, best first.
 const CLIPBOARD_MIMETYPES = [
     'text/plain;charset=utf-8',
@@ -157,6 +158,8 @@ const ClipboardIndicator = GObject.registerClass({
     _clipboardSerial = 0;
     // The file list an app (Nautilus) has on the clipboard, see _trackCopiedFiles().
     _copiedFiles = null;
+    // While the paste button uses the clipboard: what to put back, see _pasteItem().
+    _borrowed = null;
 
     destroy () {
         if (this._destroyed)
@@ -164,6 +167,8 @@ const ClipboardIndicator = GObject.registerClass({
         this._destroyed = true;
         this._disconnectSettings();
         this._unbindShortcuts();
+        this._returnClipboard();
+        this._keepFilesOfClosingApp();
         this._disconnectSelectionListener();
         this._clearDelayedSelectionTimeout();
         this._clearTimeouts();
@@ -1031,7 +1036,9 @@ const ClipboardIndicator = GObject.registerClass({
         menuItem.destroy();
         this.clipItemsRadioGroup.splice(itemIdx,1);
 
-        if (menuItem.entry.isImage()) {
+        // Not when the entry only moves: it may not have read its image yet,
+        // and the file is the only copy then.
+        if (event && menuItem.entry.isImage()) {
             this.registry.deleteEntryFile(menuItem.entry);
         }
 
@@ -1168,14 +1175,21 @@ const ClipboardIndicator = GObject.registerClass({
             this._writeClipboard(FILES_MIMETYPE, files);
     }
 
-    // Only a copy: files that were cut are gone from there once pasted.
+    // Nautilus lives on for some 12 s after its last window closed. If the screen
+    // locks in that time, nobody is listening when it exits: take over now.
+    _keepFilesOfClosingApp () {
+        const nautilus = Shell.AppSystem.get_default().lookup_app('org.gnome.Nautilus.desktop');
+        if (this._copiedFiles && nautilus?.get_n_windows() === 0 && this._clipboardMimetypes().length > 1)
+            this._writeClipboard(FILES_MIMETYPE, this._copiedFiles);
+    }
+
     _rememberCopiedFiles () {
         this._copiedFiles = null;
         const serial = this._clipboardSerial;
         if (!this._clipboardMimetypes().includes(FILES_MIMETYPE))
             return;
         this._readClipboard(FILES_MIMETYPE).then(data => {
-            if (data && serial === this._clipboardSerial && new TextDecoder().decode(data).startsWith('copy\n'))
+            if (data && serial === this._clipboardSerial && /^(copy|cut)\n/.test(new TextDecoder().decode(data)))
                 this._copiedFiles = data;
         }).catch(e => console.error(e));
     }
@@ -1237,13 +1251,21 @@ const ClipboardIndicator = GObject.registerClass({
         // lost; remember it and read the clipboard again when that finishes.
         if (this._refreshInProgress) {
             this._refreshPending = true;
+            // An app that froze never finishes that read: stop waiting for it,
+            // or nothing would be recorded until it is closed.
+            this._abandonReadTimeout ??= setTimeout(() => this._abandonRead?.(null), ABANDON_READ_TIMEOUT);
             return;
         }
         this._refreshInProgress = true;
         this._refreshPending = false;
 
         try {
-            const result = await this._getClipboardContent();
+            const result = await Promise.race([
+                this._getClipboardContent(),
+                new Promise(resolve => {
+                    this._abandonRead = resolve;
+                }),
+            ]);
             if (this._destroyed) {
                 return;
             }
@@ -1267,7 +1289,7 @@ const ClipboardIndicator = GObject.registerClass({
                 this._removeOldestEntries();
                 if (NOTIFY_ON_COPY) {
                     this._showNotification(_("Copied to clipboard"), notif => {
-                        notif.addAction(_('Cancel'), this._cancelNotification);
+                        notif.addAction(_('Cancel'), () => this._cancelNotification(result));
                     });
                 }
                 this._blinkIcon();
@@ -1278,6 +1300,8 @@ const ClipboardIndicator = GObject.registerClass({
             console.error(e);
         }
         finally {
+            clearTimeout(this._abandonReadTimeout);
+            this._abandonReadTimeout = this._abandonRead = null;
             this._refreshInProgress = false;
             if (this._refreshPending && !this._destroyed) {
                 this._refreshPending = false;
@@ -1508,19 +1532,16 @@ const ClipboardIndicator = GObject.registerClass({
         }
     }
 
-    _cancelNotification () {
-        if (this.clipItemsRadioGroup.length >= 2) {
-            let clipSecond = this.clipItemsRadioGroup.length - 2;
-            let previousClip = this.clipItemsRadioGroup[clipSecond];
-            this._updateClipboard(previousClip.entry);
-            previousClip.setOrnament(PopupMenu.Ornament.DOT);
-            previousClip.icoBtn.visible = false;
-            previousClip.currentlySelected = true;
-        } else {
-            this._clearClipboard();
-        }
-        let clipFirst = this.clipItemsRadioGroup.length - 1;
-        this._removeEntry(this.clipItemsRadioGroup[clipFirst]);
+    // "Cancel" on the copy notification: forget that copy and go back one.
+    _cancelNotification (entry) {
+        const index = this.clipItemsRadioGroup.findIndex(item => item.entry === entry);
+        if (index < 0)
+            return;
+        const previous = this.clipItemsRadioGroup[index - 1];
+        this._ifClipboardHolds(entry, () => previous
+            ? this._updateClipboard(previous.entry)
+            : this._clearClipboard());
+        this._removeEntry(this.clipItemsRadioGroup[index], 'cancel');
     }
 
     _showNotification (message, transformFn) {
@@ -1684,10 +1705,13 @@ const ClipboardIndicator = GObject.registerClass({
 
             //update topbar
             this._updateTopbarLayout();
-            const content = await this._getClipboardContent();
+            const content = await this._getClipboardContent(false);
             if (this._destroyed)
                 return;
-            this._updateIndicatorContent(content);
+            // Only what the history knows: a copy made in private mode or in an
+            // excluded app must not show up in the top bar.
+            this._updateIndicatorContent(content &&
+                this.clipItemsRadioGroup.find(item => item.entry.equals(content))?.entry);
 
             // Bind or unbind shortcuts
             if (ENABLE_KEYBINDING)
@@ -1879,11 +1903,22 @@ const ClipboardIndicator = GObject.registerClass({
     async _pasteItem (menuItem) {
         const entry = menuItem.entry;
         this.menu.close();
-        const previous = await this._readClipboardForRestore();
-        if (this._destroyed) return;
+        let previous, serial;
+        do {
+            // Pressed again before the last paste was over: what the clipboard
+            // holds now is borrowed, not the user's copy.
+            this._returnClipboard();
+            serial = this._clipboardSerial;
+            previous = await this._readClipboardForRestore();
+            if (this._destroyed) return;
+        } while (serial !== this._clipboardSerial); // a newer copy: read that one
         this.preventIndicatorUpdate = true;
         this._updateClipboard(entry);
-        const serial = this._clipboardSerial;
+        if (serial === this._clipboardSerial) { // nothing to paste
+            this.preventIndicatorUpdate = false;
+            return;
+        }
+        this._borrowed = {previous, serial: this._clipboardSerial};
         if (this._pastingKeypressTimeout) {
             clearTimeout(this._pastingKeypressTimeout);
             this._pastingKeypressTimeout = null;
@@ -1915,11 +1950,18 @@ const ClipboardIndicator = GObject.registerClass({
                 this._pastingResetTimeout = null;
                 if (this._destroyed) return;
                 this.preventIndicatorUpdate = false;
-                // a copy made meanwhile is newer than what was there before
-                if (previous && serial === this._clipboardSerial)
-                    this._writeClipboard(previous.mimetype, previous.data);
+                this._returnClipboard();
             }, 50);
         }, 50);
+    }
+
+    // Ends what _pasteItem() started: puts back what was on the clipboard before.
+    _returnClipboard () {
+        const {previous, serial} = this._borrowed ?? {};
+        this._borrowed = null;
+        // a copy made meanwhile is newer than what was there before
+        if (previous && serial === this._clipboardSerial)
+            this._writeClipboard(previous.mimetype, previous.data);
     }
 
     _showImagePreview (entry, onClose = null) {
@@ -2173,6 +2215,7 @@ const ClipboardIndicator = GObject.registerClass({
         if (this._historyClearTimeoutId) clearTimeout(this._historyClearTimeoutId);
         this._stopTimerLabelInterval();
         if (this._blinkAnimationTimeout) clearTimeout(this._blinkAnimationTimeout);
+        if (this._abandonReadTimeout) clearTimeout(this._abandonReadTimeout);
     }
 
     _clearClipboard () {

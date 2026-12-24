@@ -7,6 +7,7 @@ import GLib from 'gi://GLib';
 import {CUT_MIMETYPES, isSameCut} from '../modules/alienware-desktop-enable-gnome@hsx2coder/cutClipboard.js';
 
 const TOPBAR = 'modules/alienware-topbar@hsx2coder/subsystems/widgets/clipboard/extension.js';
+const REGISTRY = 'modules/alienware-topbar@hsx2coder/subsystems/widgets/clipboard/registry.js';
 const DESKTOP = 'modules/alienware-desktop-enable-gnome@hsx2coder/extension.js';
 const HELPER = 'modules/alienware-desktop-enable-gnome@hsx2coder/app/desktopManager.js';
 
@@ -24,7 +25,7 @@ function methods(rel, names, globals) {
             throw new Error(`${name}() not found in ${rel}`);
         return m[0];
     });
-    return new Function(...Object.keys(globals), `return {${bodies.join(',\n')}};`)(...Object.values(globals));
+    return new Function(...Object.keys(globals), `return {${bodies.join(',\n').replaceAll('this.#', 'this._')}};`)(...Object.values(globals));
 }
 
 function indicator(history) {
@@ -76,9 +77,10 @@ function indicator(history) {
 
 // The indicator with its real clipboard code on top of a fake Mutter clipboard.
 // Like the real one, it frees the bytes it hands out when the callback returns.
-function clipboardUser(history = ['old-1', 'old-2']) {
+function clipboardUser({history = ['old-1', 'old-2'], records = false} = {}) {
     let store = {};
-    const timers = [];
+    const timers = new Map();
+    let nextId = 1;
     const readers = [];
     const encode = text => new TextEncoder().encode(text);
     const t = {
@@ -101,12 +103,19 @@ function clipboardUser(history = ['old-1', 'old-2']) {
                 readers.splice(0).forEach(fn => fn());
             }
         },
-        fire: () => timers.splice(0).forEach(fn => fn()),
+        fire: () => {
+            const due = [...timers.values()];
+            timers.clear();
+            due.forEach(fn => fn());
+        },
+        frozen: false, // the app on the clipboard no longer answers
+        nautilusWindows: 1,
+        deletedFiles: 0,
     };
     const clipboard = {
-        get_content: (_type, mime, cb) => readers.push(() => {
+        // reads from whoever owns the clipboard now, even if the answer comes later
+        get_content: (_type, mime, cb, data = store[mime]) => !t.frozen && readers.push(() => {
             let freed = false;
-            const data = store[mime];
             const alive = fn => () => {
                 if (freed)
                     throw new Error('clipboard bytes used after they were freed');
@@ -138,6 +147,14 @@ function clipboardUser(history = ['old-1', 'old-2']) {
             return new GLib.Bytes(this.data);
         }
 
+        equals(other) {
+            return this.getStringValue() === other.getStringValue();
+        }
+
+        isFavorite() {
+            return false;
+        }
+
         isText() {
             return this.type.startsWith('text/');
         }
@@ -154,28 +171,45 @@ function clipboardUser(history = ['old-1', 'old-2']) {
         Meta: {SelectionType: {SELECTION_CLIPBOARD: 1}},
         Clutter: {InputContentPurpose: {TERMINAL: 1}},
         CLIPBOARD_TYPE: 1, FILES_MIMETYPE: FILES, RESTORE_READ_TIMEOUT: 300, CACHE_IMAGES: true, PRIVATEMODE: false,
-        CLIPBOARD_MIMETYPES: [TEXT, 'image/png'],
-        setTimeout: fn => timers.push(fn),
-        clearTimeout: () => {},
+        CLIPBOARD_MIMETYPES: [TEXT, 'image/png'], ABANDON_READ_TIMEOUT: 2000,
+        MOVE_ITEM_FIRST: false, NOTIFY_ON_COPY: false, isExcludedWindow: () => false,
+        Shell: {
+            Global: {get: () => ({display: {focusWindow: null}})},
+            AppSystem: {get_default: () => ({lookup_app: () => ({get_n_windows: () => t.nautilusWindows})})},
+        },
+        setTimeout: fn => {
+            timers.set(nextId, fn);
+            return nextId++;
+        },
+        clearTimeout: id => timers.delete(id),
     };
     const names = ['_onSelectionChange', '_trackCopiedFiles', '_rememberCopiedFiles', '_readClipboard', '_writeClipboard',
         '_clipboardMimetypes', '_ifClipboardHolds', '_readClipboardForRestore', '_pasteItem', '_removeEntry',
-        '_clearClipboard', '_updateClipboard', '_getClipboardContent', '_getCurrentlySelectedItem', '_onPrivateModeSwitch'];
+        '_clearClipboard', '_updateClipboard', '_getClipboardContent', '_getCurrentlySelectedItem', '_onPrivateModeSwitch',
+        '_returnClipboard', '_keepFilesOfClosingApp', '_cancelNotification'];
     const widget = {actor: {}, add_style_class_name() {}, remove_style_class_name() {}};
     t.shown = [];
     t.self = {
         ...methods(TOPBAR, names, globals),
         extension: {clipboard},
         selection: {get_mimetypes: () => Object.keys(store)},
-        registry: {writeEntryFile() {}, deleteEntryFile() {}},
+        registry: {writeEntryFile() {}, deleteEntryFile: () => t.deletedFiles++},
         menu: {close() {}},
         keyboard: {press() {}, release() {}},
         privateModeMenuItem: {state: false},
         scrollViewMenuSection: widget, scrollViewFavoritesMenuSection: widget, hbox: widget,
         _clipboardSerial: 0,
         _copiedFiles: null,
+        _borrowed: null,
         _clearDelayedSelectionTimeout() {},
-        _refreshIndicator() {},
+        ...records ? methods(TOPBAR, ['_refreshIndicator'], globals) : {_refreshIndicator() {}},
+        _addToCache() {},
+        _removeOldestEntries() {},
+        _blinkIcon() {},
+        _selectMenuItem() {},
+        _addEntry(entry) {
+            t.self.clipItemsRadioGroup.push({entry, destroy() {}});
+        },
         _ensureHistoryBuilt() {},
         _updateCache() {},
         _showElements() {},
@@ -186,6 +220,11 @@ function clipboardUser(history = ['old-1', 'old-2']) {
     t.self.clipItemsRadioGroup = history.map((text, i) => ({entry: new ClipboardEntry(TEXT, encode(text)),
         currentlySelected: i === history.length - 1, destroy() {}}));
     t.marked = t.self.clipItemsRadioGroup.at(-1);
+    t.history = () => t.self.clipItemsRadioGroup.map(item => item.entry.getStringValue());
+    t.addImage = () => {
+        t.self._addEntry(new ClipboardEntry('image/png', encode('png')));
+        return t.self.clipItemsRadioGroup.at(-1);
+    };
     return t;
 }
 
@@ -304,12 +343,21 @@ export function run({assert, assertEqual}) {
             assertEqual(t.text(FILES), `copy\n${A}`, 'kept');
             assertEqual(t.error, undefined, 'no error');
         }],
-        ['a cut, or files replaced by a newer copy, do not come back', async () => {
-            const cut = clipboardUser();
-            cut.copy({[FILES]: `cut\n${A}`, [TEXT]: '/home/u/a.txt'});
-            await cut.settle();
-            cut.exit();
-            assertEqual(cut.text(FILES), null, 'cut');
+        ['cut files survive it too, but only until they are pasted', async () => {
+            const t = clipboardUser();
+            t.copy({[FILES]: `cut\n${A}`, [TEXT]: '/home/u/a.txt'});
+            await t.settle();
+            t.exit();
+            assertEqual(t.text(FILES), `cut\n${A}`, 'kept');
+            // Nautilus empties the clipboard after pasting a cut: the old source
+            // goes away, then it owns a clipboard that offers nothing
+            t.exit();
+            t.copy({});
+            await t.settle();
+            t.exit();
+            assertEqual(t.text(FILES), null, 'used up');
+        }],
+        ['files replaced by a newer copy do not come back', async () => {
             const t = clipboardUser();
             t.copy({[FILES]: `copy\n${A}`});
             await t.settle();
@@ -318,6 +366,133 @@ export function run({assert, assertEqual}) {
             t.exit();
             assertEqual(t.text(TEXT), 'newer', 'newer text');
             assertEqual(t.text(FILES), null, 'no files');
+        }],
+        ['a lock takes over the files only of a file manager that is about to exit', async () => {
+            for (const [windows, formats] of [[0, [FILES]], [1, [FILES, TEXT]]]) {
+                const t = clipboardUser();
+                t.nautilusWindows = windows;
+                t.copy({[FILES]: `copy\n${A}`, [TEXT]: '/home/u/a.txt'});
+                await t.settle();
+                t.self._keepFilesOfClosingApp();
+                assertEqual(t.text(FILES), `copy\n${A}`, 'files');
+                assertEqual(t.self.selection.get_mimetypes().join(), formats.join(), 'formats');
+            }
+        }],
+        ['the paste button pressed twice still returns the copy', async () => {
+            for (const settleBetween of [true, false]) {
+                const t = clipboardUser();
+                t.copy({[TEXT]: 'mine'});
+                t.self._pasteItem(t.self.clipItemsRadioGroup[0]);
+                if (settleBetween)
+                    await t.settle();
+                t.self._pasteItem(t.self.clipItemsRadioGroup[1]);
+                await t.settle();
+                assertEqual(t.text(TEXT), 'old-2', 'pasted entry');
+                t.fire();
+                t.fire();
+                assertEqual(t.text(TEXT), 'mine', 'returned');
+            }
+        }],
+        ['a copy made while the paste button reads the clipboard comes back', async () => {
+            const t = clipboardUser();
+            t.copy({[TEXT]: 'mine'});
+            t.self._pasteItem(t.self.clipItemsRadioGroup[0]);
+            t.copy({[TEXT]: 'newer'});
+            await t.settle();
+            assertEqual(t.text(TEXT), 'old-1', 'pasted entry');
+            t.fire();
+            t.fire();
+            assertEqual(t.text(TEXT), 'newer', 'returned');
+        }],
+        ['the screen locking during a paste returns the copy', async () => {
+            const src = readText(TOPBAR);
+            const destroy = src.slice(src.indexOf('    destroy () {'));
+            assert(destroy.indexOf('this._returnClipboard();') < destroy.indexOf('this._disconnectSelectionListener();'),
+                'returned while the listener still counts changes');
+            const t = clipboardUser();
+            t.copy({[TEXT]: 'mine'});
+            t.self._pasteItem(t.self.clipItemsRadioGroup[0]);
+            await t.settle();
+            t.self._returnClipboard();
+            assertEqual(t.text(TEXT), 'mine', 'returned');
+        }],
+        ['an entry without data is not pasted', async () => {
+            const t = clipboardUser();
+            t.copy({[TEXT]: 'mine', 'text/html': '<b>mine</b>'});
+            const item = t.addImage();
+            item.entry.data = new Uint8Array();
+            t.self._pasteItem(item);
+            await t.settle();
+            t.fire();
+            t.fire();
+            assertEqual(t.text('text/html'), '<b>mine</b>', 'clipboard untouched');
+            assertEqual(t.self.preventIndicatorUpdate, false, 'top bar still updates');
+        }],
+        ['an image keeps its file when its entry only moves', () => {
+            const t = clipboardUser();
+            t.self._removeEntry(t.addImage());
+            assertEqual(t.deletedFiles, 0, 'moved');
+            t.self._removeEntry(t.addImage(), 'delete');
+            assertEqual(t.deletedFiles, 1, 'deleted');
+        }],
+        ['an image that cannot be read is not saved as an empty file', async () => {
+            let writes = 0;
+            const registry = {
+                ...methods(REGISTRY, ['writeEntryFile'], {
+                    GLib,
+                    Gio: {
+                        FileCreateFlags: {},
+                        file_new_for_path: () => ({replace_async: (...args) => {
+                            writes++;
+                            args.at(-1)({replace_finish: () => ({})}, null);
+                        }}),
+                    },
+                    writeBytesAndClose: (_stream, _bytes, done) => done(),
+                }),
+                _entryFileExists: () => false,
+                getEntryFilename: () => '/x/1',
+            };
+            await registry.writeEntryFile({asBytes: () => new GLib.Bytes(new Uint8Array())});
+            assertEqual(writes, 0, 'empty');
+            await registry.writeEntryFile({asBytes: () => new GLib.Bytes(new Uint8Array([1]))});
+            assertEqual(writes, 1, 'with data');
+        }],
+        ['Cancel on the copy notification goes back one copy', async () => {
+            const t = clipboardUser();
+            t.copy({[TEXT]: 'old-2'});
+            t.self._cancelNotification(t.marked.entry);
+            await t.settle();
+            assertEqual(t.text(TEXT), 'old-1', 'one copy back');
+            assertEqual(t.history().join(), 'old-1', 'dropped from the history');
+        }],
+        ['Cancel leaves a newer copy alone', async () => {
+            const t = clipboardUser();
+            t.copy({[FILES]: `copy\n${A}`});
+            t.self._cancelNotification(t.marked.entry);
+            await t.settle();
+            assertEqual(t.text(FILES), `copy\n${A}`, 'kept');
+        }],
+        ['an app that froze does not stop the history', async () => {
+            const t = clipboardUser({records: true});
+            t.frozen = true;
+            t.copy({[TEXT]: 'frozen'});
+            await t.settle();
+            t.frozen = false;
+            t.copy({[TEXT]: 'after'});
+            await t.settle();
+            t.fire();
+            await t.settle();
+            assertEqual(t.history().join(), 'old-1,old-2,after', 'recorded');
+        }],
+        ['a slow read is still recorded when a newer copy follows', async () => {
+            const t = clipboardUser({records: true});
+            t.copy({[TEXT]: 'one'});
+            t.copy({[TEXT]: 'two'});
+            await t.settle();
+            t.fire();
+            await t.settle();
+            assertEqual(t.history().join(), 'old-1,old-2,one,two', 'both recorded');
+            assertEqual(t.error, undefined, 'no error');
         }],
         ['leaving private mode keeps the copy and does not show it', async () => {
             const t = clipboardUser();
