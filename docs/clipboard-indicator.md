@@ -127,8 +127,17 @@ User toggles private mode (keybinding or menu)
   → PRIVATEMODE = true
   → panel icon changes (cross/closed indicator)
   → clipboard changes NOT recorded
-  → toggle again to exit private mode
+  → toggle again to exit private mode (clipboard giữ nguyên, nội dung copy lúc
+    private không vào history và không hiện trên topbar)
 ```
+
+### 3.4 Quy tắc: không bao giờ đè lên thứ user vừa copy
+
+- Mục được đánh dấu trong history **không chắc** là thứ đang nằm trong clipboard (file copy ở desktop, private mode, app bị loại trừ). Muốn xoá/ghi thay cho mục đó thì đi qua `_ifClipboardHolds()`.
+- Ghi trễ (nút paste, Ctrl+F11/F12) phải so `_clipboardSerial`: có copy mới thì bỏ.
+- App đang giữ clipboard thoát thì Mutter chỉ giữ lại text/ảnh. `_trackCopiedFiles()` giữ thêm danh sách file đã **copy** (không giữ **cut**); lúc đó clipboard chỉ còn định dạng file, không còn text đường dẫn.
+- `GLib.Bytes` trong callback của `St.Clipboard.get_content()` bị giải phóng ngay khi callback kết thúc. Giữ lại để dùng sau là **sập cả shell**: luôn đọc qua `_readClipboard()`.
+- Test: `tests/test-clipboard-keep.js`.
 
 ---
 

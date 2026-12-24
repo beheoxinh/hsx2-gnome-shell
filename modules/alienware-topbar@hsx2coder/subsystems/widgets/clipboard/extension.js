@@ -1,4 +1,5 @@
 import Clutter from 'gi://Clutter';
+import GLib from 'gi://GLib';
 import Cogl from 'gi://Cogl';
 import GObject from 'gi://GObject';
 import Meta from 'gi://Meta';
@@ -19,6 +20,22 @@ import { PrefsFields } from './constants.js';
 import { Keyboard } from './keyboard.js';
 
 const CLIPBOARD_TYPE = St.ClipboardType.CLIPBOARD;
+const FILES_MIMETYPE = 'x-special/gnome-copied-files';
+const RESTORE_READ_TIMEOUT = 300;
+// Formats the history can hold, best first.
+const CLIPBOARD_MIMETYPES = [
+    'text/plain;charset=utf-8',
+    'UTF8_STRING',
+    'text/plain',
+    'STRING',
+    'image/gif',
+    'image/png',
+    'image/jpg',
+    'image/jpeg',
+    'image/webp',
+    'image/svg+xml',
+    'text/html',
+];
 
 const INDICATOR_ICON = 'edit-paste-symbolic';
 
@@ -136,6 +153,10 @@ const ClipboardIndicator = GObject.registerClass({
 }, class ClipboardIndicator extends PanelMenu.Button {
     _refreshInProgress = false;
     __imagePreviewOverlay = null;
+    // Goes up with every clipboard change, whoever made it.
+    _clipboardSerial = 0;
+    // The file list an app (Nautilus) has on the clipboard, see _trackCopiedFiles().
+    _copiedFiles = null;
 
     destroy () {
         if (this._destroyed)
@@ -1002,7 +1023,7 @@ const ClipboardIndicator = GObject.registerClass({
         let itemIdx = this.clipItemsRadioGroup.indexOf(menuItem);
 
         if(event === 'delete' && menuItem.currentlySelected) {
-            this._clearClipboard();
+            this._ifClipboardHolds(menuItem.entry, () => this._clearClipboard());
         }
 
         if (this._focusItemOnOpen === menuItem)
@@ -1128,8 +1149,82 @@ const ClipboardIndicator = GObject.registerClass({
             // A copy made while a prev/next entry choice is still waiting to
             // be applied is newer than that choice: keep the copy.
             this._clearDelayedSelectionTimeout();
+            this._clipboardSerial++;
+            this._trackCopiedFiles(selectionSource);
             this._refreshIndicator();
         }
+    }
+
+    // When the app that owns the clipboard exits, Mutter puts back only its text
+    // or image, so a file copied in Nautilus could no longer be pasted some 12 s
+    // after its window was closed. Remember the file list and own it from then
+    // on. A missing owner is reported here before Mutter reacts to it, and it
+    // leaves the clipboard alone once there is a new owner.
+    _trackCopiedFiles (source) {
+        const files = this._copiedFiles;
+        if (source)
+            this._rememberCopiedFiles();
+        else if (files)
+            this._writeClipboard(FILES_MIMETYPE, files);
+    }
+
+    // Only a copy: files that were cut are gone from there once pasted.
+    _rememberCopiedFiles () {
+        this._copiedFiles = null;
+        const serial = this._clipboardSerial;
+        if (!this._clipboardMimetypes().includes(FILES_MIMETYPE))
+            return;
+        this._readClipboard(FILES_MIMETYPE).then(data => {
+            if (data && serial === this._clipboardSerial && new TextDecoder().decode(data).startsWith('copy\n'))
+                this._copiedFiles = data;
+        }).catch(e => console.error(e));
+    }
+
+    // Resolves to a copy of the data (Uint8Array), or null. Never keep the
+    // GLib.Bytes itself: it is freed as soon as the callback returns, and using
+    // it later crashes the whole shell.
+    _readClipboard (mimetype) {
+        return new Promise(resolve => this.extension.clipboard.get_content(CLIPBOARD_TYPE, mimetype,
+            (_clipboard, bytes) => resolve(bytes?.get_size() ? bytes.get_data() : null)));
+    }
+
+    _writeClipboard (mimetype, data) {
+        this.extension.clipboard.set_content(CLIPBOARD_TYPE, mimetype, new GLib.Bytes(data));
+    }
+
+    _clipboardMimetypes () {
+        return this.selection?.get_mimetypes(Meta.SelectionType.SELECTION_CLIPBOARD) ?? [];
+    }
+
+    // The marked entry is not always what the clipboard holds: files copied on
+    // the desktop and copies made in private mode or in an excluded app are not
+    // in the history. Look before replacing it on behalf of that entry.
+    async _ifClipboardHolds (entry, action) {
+        const text = entry.getStringValue();
+        const serial = this._clipboardSerial;
+        try {
+            const current = await this._getClipboardContent(false);
+            if (!this._destroyed && serial === this._clipboardSerial && current?.getStringValue() === text)
+                action();
+        } catch (e) {
+            console.error(e);
+        }
+    }
+
+    // What to put back after the paste button borrowed the clipboard. A memory
+    // source holds a single format, so take the most useful one: files, then
+    // text, then an image, then whatever there is.
+    async _readClipboardForRestore () {
+        const offered = this._clipboardMimetypes();
+        const mimetype = [FILES_MIMETYPE, ...CLIPBOARD_MIMETYPES].find(m => offered.includes(m)) ?? offered[0];
+        if (!mimetype)
+            return null;
+        const data = await Promise.race([
+            this._readClipboard(mimetype),
+            // an app that does not answer must not block the paste
+            new Promise(resolve => setTimeout(() => resolve(null), RESTORE_READ_TIMEOUT)),
+        ]);
+        return data && {mimetype: mimetype === 'UTF8_STRING' ? 'text/plain;charset=utf-8' : mimetype, data};
     }
 
     async _refreshIndicator () {
@@ -1221,6 +1316,7 @@ const ClipboardIndicator = GObject.registerClass({
         this._selectionOwnerChangedId = selection.connect('owner-changed', (selection, selectionType, selectionSource) => {
             this._onSelectionChange(selection, selectionType, selectionSource);
         });
+        this._rememberCopiedFiles();
     }
 
     _setupHistoryIntervalClearing(skipFetch = false) {
@@ -1490,26 +1586,18 @@ const ClipboardIndicator = GObject.registerClass({
         // We hide the history in private ModeTypee because it will be out of sync (selected item will not reflect clipboard)
         this.scrollViewMenuSection.actor.visible = !PRIVATEMODE;
         this.scrollViewFavoritesMenuSection.actor.visible = !PRIVATEMODE;
-        // If we get out of private mode then we restore the clipboard to old state
         if (!PRIVATEMODE) {
             this._ensureHistoryBuilt();
-            let selectList = this.clipItemsRadioGroup.filter((item) => !!item.currentlySelected);
-
-            if (selectList.length) {
-                this._selectMenuItem(selectList[0]);
-            } else {
-                // Nothing to return to, let's empty it instead
-                this._clearClipboard();
-            }
-
-            this._getClipboardContent().then(entry => {
-                if (this._destroyed || !entry) return;
-                this._updateIndicatorContent(entry);
-            }).catch(e => console.error(e));
+            // Whatever was copied in private mode stays on the clipboard; it is
+            // only left out of the history and of the top bar text.
+            const selected = this._getCurrentlySelectedItem();
+            if (selected && this._clipboardSerial === this._privateModeSerial)
+                this._updateIndicatorContent(selected.entry);
 
             this.hbox.remove_style_class_name('private-mode');
             this._showElements();
         } else {
+            this._privateModeSerial = this._clipboardSerial;
             this.hbox.add_style_class_name('private-mode');
             this._updateIndicatorContent(null);
             this._showElements();
@@ -1788,11 +1876,14 @@ const ClipboardIndicator = GObject.registerClass({
 
 
 
-    _pasteItem (menuItem) {
+    async _pasteItem (menuItem) {
+        const entry = menuItem.entry;
         this.menu.close();
-        const currentlySelected = this._getCurrentlySelectedItem();
+        const previous = await this._readClipboardForRestore();
+        if (this._destroyed) return;
         this.preventIndicatorUpdate = true;
-        this._updateClipboard(menuItem.entry);
+        this._updateClipboard(entry);
+        const serial = this._clipboardSerial;
         if (this._pastingKeypressTimeout) {
             clearTimeout(this._pastingKeypressTimeout);
             this._pastingKeypressTimeout = null;
@@ -1824,8 +1915,9 @@ const ClipboardIndicator = GObject.registerClass({
                 this._pastingResetTimeout = null;
                 if (this._destroyed) return;
                 this.preventIndicatorUpdate = false;
-                if (currentlySelected && currentlySelected.entry)
-                    this._updateClipboard(currentlySelected.entry);
+                // a copy made meanwhile is newer than what was there before
+                if (previous && serial === this._clipboardSerial)
+                    this._writeClipboard(previous.mimetype, previous.data);
             }, 50);
         }, 50);
     }
@@ -2042,12 +2134,13 @@ const ClipboardIndicator = GObject.registerClass({
             label: _('Save'),
             action: () => {
                 const newText = clutterText.get_text();
+                // compares with the text from before the edit
+                if (menuItem.currentlySelected)
+                    this._ifClipboardHolds(menuItem.entry, () => this._updateClipboard(menuItem.entry));
                 menuItem.entry.setText(newText);
                 menuItem.clipContents = newText;
                 this._setEntryLabel(menuItem);
                 this._updateCache();
-                if (menuItem.currentlySelected)
-                    this._updateClipboard(menuItem.entry);
                 dialog.close();
                 onDialogClose();
             },
@@ -2095,22 +2188,8 @@ const ClipboardIndicator = GObject.registerClass({
         this._updateIndicatorContent(entry);
     }
 
-    async _getClipboardContent () {
-        const mimetypes = [
-            "text/plain;charset=utf-8",
-            "UTF8_STRING",
-            "text/plain",
-            "STRING",
-            'image/gif',
-            'image/png',
-            'image/jpg',
-            'image/jpeg',
-            'image/webp',
-            'image/svg+xml',
-            'text/html',
-        ];
-
-        for (let type of mimetypes) {
+    async _getClipboardContent (cacheImage = true) {
+        for (let type of CLIPBOARD_MIMETYPES) {
             let result = await new Promise(resolve => this.extension.clipboard.get_content(CLIPBOARD_TYPE, type, (clipBoard, bytes) => {
                 if (bytes === null || bytes.get_size() === 0) {
                     resolve(null);
@@ -2124,7 +2203,7 @@ const ClipboardIndicator = GObject.registerClass({
                 }
 
                 const entry = new ClipboardEntry(type, bytes.get_data(), false);
-                if (CACHE_IMAGES && entry.isImage()) {
+                if (CACHE_IMAGES && cacheImage && entry.isImage()) {
                     this.registry.writeEntryFile(entry);
                 }
                 resolve(entry);
