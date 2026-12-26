@@ -18,8 +18,6 @@ import {WobbleModel} from './wobble.js';
 const LAMP_TILES_ALONG = 32;
 const LAMP_TILES_ACROSS = 2;
 const WOBBLE_TILES = 8;
-/** farthest a point may trail behind, as a fraction of the shorter side */
-const WOBBLE_LIMIT = 0.35;
 
 export const MagicLampEffect = GObject.registerClass({
     GTypeName: 'HsxFxMagicLamp',
@@ -32,12 +30,13 @@ export const MagicLampEffect = GObject.registerClass({
      * @param {object} win - window actor rectangle, stage px
      * @param {object} icon - icon rectangle, stage px
      * @param {string} side - from lampSide()
+     * @param {number} bend - percent of the time in which it bends
      */
-    constructor(win, icon, side) {
+    constructor(win, icon, side, bend) {
         super();
         this._width = win.width;
         this._height = win.height;
-        this._lamp = createLamp(win, icon, side);
+        this._lamp = createLamp(win, icon, side, bend / 100);
         this._point = [0, 0];
         // the redraw area: everything between the window and the icon
         this._box = new Clutter.ActorBox({
@@ -91,16 +90,17 @@ export const WobblyEffect = GObject.registerClass({
     GTypeName: 'HsxFxWobbly',
 }, class WobblyEffect extends Clutter.DeformEffect {
     /**
-     * @param {number} strength - 1..10
+     * @param {{stiffness: number, damping: number, reach: number}} options -
+     *   percent; `reach` is how far a point may trail behind, of the shorter side
      * @param {number} width - window actor size
      * @param {number} height - window actor size
      * @param {Function} onSettled - called at rest once released
      */
-    constructor(strength, width, height, onSettled) {
+    constructor(options, width, height, onSettled) {
         super();
         this._width = width;
         this._height = height;
-        this._model = new WobbleModel(strength, WOBBLE_LIMIT * Math.min(width, height));
+        this._model = new WobbleModel(options, options.reach / 100 * Math.min(width, height));
         this._box = new Clutter.ActorBox();
         this._mesh = new Float64Array(2 * (WOBBLE_TILES + 1) ** 2);
         this._meshStale = true;

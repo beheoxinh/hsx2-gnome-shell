@@ -42,8 +42,9 @@ class HsxFxRoomEffect extends Clutter.Effect {
 const ShaderEffect = GObject.registerClass({
     GTypeFlags: GObject.TypeFlags.ABSTRACT,
     Properties: {
+        // from 2 to 1 it waits at 1, see resize() in player.js
         'progress': GObject.ParamSpec.double(
-            'progress', null, null, GObject.ParamFlags.READWRITE, 0, 1, 0),
+            'progress', null, null, GObject.ParamFlags.READWRITE, 0, 2, 0),
     },
 }, class HsxFxShaderEffect extends Shell.GLSLEffect {
     get progress() {
@@ -51,10 +52,11 @@ const ShaderEffect = GObject.registerClass({
     }
 
     set progress(value) {
-        if (this._progress === value)
+        if (this._progress === value || value > 1 && this._progress > 1)
             return;
         this._progress = value;
-        this.show({fx_progress: [value], ...this._uniformsAt?.(value)});
+        const shown = Math.min(1, value);
+        this.show({fx_progress: [shown], ...this._uniformsAt?.(shown)});
     }
 
     vfunc_create_texture(context, width, height) {
@@ -108,16 +110,18 @@ const textureSize = (width, height, pad) =>
  * @param {number} width - window actor width
  * @param {number} height - window actor height
  * @param {{grain: number, square: boolean, color: number[], direction: string, seed: number}} look
- *   - user options
+ *   - shared by several effects
+ * @param {object} options - of this effect, from options.js
  * @returns {{effect: Shell.GLSLEffect, room: Clutter.Effect|null}} add `room` first
  */
-export function createShader(shader, width, height, {grain, square, color, direction, seed}) {
+export function createShader(shader, width, height, {grain, square, color, direction, seed}, options) {
     const name = programOf(shader);
-    const {pad} = PROGRAMS[name];
+    const {pad: room, options: read} = PROGRAMS[name];
+    const pad = typeof room === 'function' ? room(options) : room;
     const effect = new CLASSES[name]();
     const offset = pad + TEXTURE_OFFSET;
     const rect = [offset, offset, width, height];
-    const {uniforms, uniformsAt} = extraUniforms(shader, rect, direction);
+    const {uniforms, uniformsAt} = extraUniforms(shader, rect, direction, options);
     effect.setup({
         fx_size: textureSize(width, height, pad),
         fx_rect: rect,
@@ -125,6 +129,7 @@ export function createShader(shader, width, height, {grain, square, color, direc
         fx_square: [square ? 1 : 0],
         fx_color: color,
         fx_seed: [seed],
+        ...Object.fromEntries(read.map(option => [`fx_opt_${option}`, [options[option]]])),
         ...uniforms,
     }, uniformsAt);
     return {effect, room: pad ? new RoomEffect(width, height, pad) : null};

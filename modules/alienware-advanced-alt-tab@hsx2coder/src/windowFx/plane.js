@@ -39,14 +39,29 @@ export function planeRows(aroundX, aroundY, size) {
     ];
 }
 
-/** shader id -> pivot (0..1 in the window) and [aroundX, aroundY] at a progress */
+const flip = (degrees, axis) => ({
+    pivot: [0.5, 0.5], at: p => axis ? [degrees * p * p, 0] : [0, degrees * p * p],
+});
+
+/** the edge a window falls over: pivot, and which way; order as in options.js */
+const EDGES = [[[0.5, 1], [-90, 0]], [[0.5, 0], [90, 0]], [[0, 0.5], [0, -90]], [[1, 0.5], [0, 90]]];
+
+/**
+ * shader id -> function from the options of the effect to the pivot (0..1 in
+ * the window) and [aroundX, aroundY] at a progress
+ */
 const TURNS = {
-    flip: {pivot: [0.5, 0.5], at: p => [0, 90 * p * p]},
+    flip: ({axis}) => flip(90, axis),
     // the second half of a full turn
-    flipBack: {pivot: [0.5, 0.5], at: p => [0, -90 * p * p]},
+    flipBack: ({axis}) => flip(-90, axis),
     // hangs from its top edge and comes to rest
-    swing: {pivot: [0.5, 0], at: p => [88 * p * p * Math.cos((1 - p) * 9), 0]},
-    tip: {pivot: [0.5, 1], at: p => [-90 * p * p, 0]},
+    swing: ({angle, swings}) => ({
+        pivot: [0.5, 0], at: p => [angle * p * p * Math.cos((1 - p) * Math.PI * swings), 0],
+    }),
+    tip: ({side}) => {
+        const [pivot, turn] = EDGES[side];
+        return {pivot, at: p => turn.map(degrees => degrees * p * p)};
+    },
 };
 
 /** uniforms of the PLANE program for one position */
@@ -63,13 +78,14 @@ export function planeUniforms(aroundX, aroundY, size, alpha = 1) {
 /**
  * @param {string} shader - effect id
  * @param {number[]} rect - window in the texture: x, y, width, height
+ * @param {object} options - of the effect, from options.js
  * @returns {{uniforms: object, uniformsAt: Function}|null} null for the
  *   effects that do not turn
  */
-export function createTurn(shader, [x, y, width, height]) {
+export function createTurn(shader, [x, y, width, height], options) {
     if (!Object.hasOwn(TURNS, shader))
         return null;
-    const {pivot: [px, py], at} = TURNS[shader];
+    const {pivot: [px, py], at} = TURNS[shader](options);
     return {
         uniforms: {fx_pivot: [x + px * width, y + py * height]},
         uniformsAt: progress =>

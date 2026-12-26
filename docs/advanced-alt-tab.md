@@ -194,6 +194,31 @@ Tròn/vuông có tác dụng ở `dissolve` `dust` `smoke` `scatter` `vortex` v�
 
 Mỗi hiệu ứng chạy hai chiều: đóng là phân rã, mở là tích tụ lại.
 
+**Tùy chọn riêng của từng hiệu ứng.** Nằm dưới phần chung trong cửa sổ Customize, đổi theo hiệu ứng đang chọn. Chưa chỉnh thì giá trị là *tự động*; nút hoàn tác cạnh ô số đưa về tự động. Mỗi hành động có bản riêng: đóng và mở cùng dùng `zoom` vẫn chỉnh khác nhau được.
+
+| Hiệu ứng | Tùy chọn (tự động) |
+|---|---|
+| `zoom` `pop` | cỡ lúc đầu (70 / 60 %); `pop` thêm độ nảy (50 %) |
+| `slide` `drop` | hướng (dưới), quãng đường (20 %); `drop` thêm độ nghiêng khi đóng (5°) |
+| `fold` `flip` `tip` | trục hoặc cạnh |
+| `swing` | góc (88°), số lần đung đưa (3) |
+| `blinds` `roll` | số nan (0 = theo bề rộng), cỡ cuộn (26 px) |
+| `dissolve` `burn` | cỡ mảng (70 / 110 px); `burn` thêm độ sáng tàn lửa (100 %) |
+| `dust` `smoke` | quãng bay (150 px), độ tản (70 %) |
+| `scatter` `vortex` `shatter` | quãng bay (70 % / — / 35 %), độ xoay (14° / 170° / —), độ rơi (`shatter`, 260 px) |
+| `mosaic` `hexagons` `melt` | cỡ ô (56 px), lan từ giữa (60 %), độ lệch (55 %) |
+| `ripple` `shock` `jelly` | cao, dài hoặc rộng của sóng; `jelly` thêm số lần rung (5) |
+| `portal` `scan` `matrix` `glitch` `tube` `shine` | cỡ và độ sáng của phần ánh sáng |
+| `lamp` | độ uốn (45 %) |
+| `smooth` `spring` `stretch` | kiểu tốc độ; độ nảy (50 %); chiều chạy trước (ngang), phần chồng nhau (35 %) |
+| `wobbly` | độ cứng, độ hãm (theo strength), uốn tối đa (35 %) |
+| `pendulum` `tilt` | góc tối đa (theo strength), độ nảy (76 / 55 %) |
+| `lift` `rubber` | độ nhấc, độ giãn tối đa (theo strength), độ nảy (45 / 68 %) |
+| `trail` | **độ trễ** giữa hai ảnh (14 + 7 × strength ms), số ảnh (4), độ đậm (42 %) |
+| `sparks` | số tia mỗi 100 px (theo strength), thời gian sống (750 ms), tốc độ, trọng lực |
+
+Tất cả nằm trong **một** key `fx-options` kiểu `a{si}`: `'<thành phần>/<hiệu ứng>/<tùy chọn>' → số`, ví dụ `'move/trail/delay': 200`. Chỉ lưu những gì người dùng đã chỉnh. Giá trị ngoài khoảng bị kéo về biên khi đọc.
+
 ### 8.2 Cách chạy
 
 ```
@@ -206,9 +231,15 @@ wm signal (map / destroy / minimize / unminimize / size-changed)
 - **Không patch prototype.** Nếu GNOME đổi tên các hàm trong `NEEDED` thì phần mở/đóng/thu nhỏ/phóng to tự tắt và ghi một dòng cảnh báo.
 - `windowAnimations.js` chỉ lo phần cửa sổ và `Main.wm`. Phần chạy hiệu ứng nằm ở `player.js`, dùng chung cho cửa sổ thật và preview.
 - Thêm hiệu ứng: một mục trong `catalog.js`; nếu là shader thì thêm GLSL trong `glsl.js` (thân của nhóm ánh sáng ở `glslLight.js`, nhóm hình khối ở `glslShape.js`). Prefs, preview và test tự nhận. `uses` cho biết hiệu ứng đọc tùy chọn dùng chung nào, để cửa sổ cấu hình hiện đúng hàng.
+- Thêm tùy chọn: một dòng trong `options.js`. Shader đọc nó bằng `fx_opt_<tên>` (uniform tự khai báo), phần JS nhận qua `options.<tên>`. Hàng trong cửa sổ cấu hình và phần lớn test tự có.
+- **Không dùng `delay` cho transition có `onStopped`.** Clutter không báo gì khi transition bị dừng lúc còn chờ, nên phần dọn dẹp không chạy. Nửa sau của `flip` từng để lại shader trên cửa sổ vì vậy; giờ nó chờ bằng `progress` chạy từ 2 về 0.
 - Mọi uniform truyền vào `setup()` / `show()` là một **danh sách** số. Số trần bị GJS đổi thành kiểu khác, uniform đó giữ giá trị cũ và hiệu ứng vẽ sai mà không báo lỗi.
 - Phóng to / trả về: hình cũ (clone của GNOME) nằm trên và rời đi bằng `shader` hoặc mờ dần, hình mới có thể chạy `newShader`. Hiệu ứng khác bắt đầu giữa chừng thì `_takeOver()` kết thúc hiệu ứng cũ trước.
 - Kéo cửa sổ: `windowMoves.js` theo dõi `grab-op-begin` / `grab-op-end` và vị trí cửa sổ, `moveEffects.js` chạy hiệu ứng, `moveModels.js` là phần toán (lò xo, tốc độ, tia lửa; có unit test). Timeline tự dừng khi không còn gì chuyển động, kể cả lúc còn giữ chuột. Cửa sổ bị maximize, tile, đóng, hoặc mở overview giữa chừng thì hiệu ứng bị gỡ ngay.
+- **Điểm đang nắm phải ở dưới con trỏ.** Wobbly ghim đúng điểm trên lưới (trọng số Bernstein) chứ không ghim nút lưới gần nhất. Nắm lại khi cửa sổ còn đang chuyển động thì điểm tựa trượt sang chỗ mới trong khoảng 60 ms, vì đổi `pivot_point` ngay sẽ làm hình nhảy. Rubber cho mép sau đi trễ, không bao giờ kéo cửa sổ ngược hướng tay.
+- Mô phỏng chia thời gian của khung thành các bước đều nhau (`inSteps()`). Bước cố định 4 ms không khớp khung 240 Hz (4.17 ms): thỉnh thoảng một khung chạy hai bước, nhìn thấy giật.
+- Thả chuột ra thì lò xo mỏi dần (`TIRING`): độ nảy cao nhất vẫn nằm yên sau khoảng 3.3 s.
+- Kéo ra khỏi trạng thái maximize: phần đổi kích thước chạy tối đa 250 ms (bằng GNOME), không chia hai bước, và hình cũ đi theo con trỏ (`keepWith()`). Hiệu ứng kéo chỉ bắt đầu khi phần đó xong.
 - Màu trong shader là **premultiplied** từ đầu tới cuối. Chia cho alpha sẽ ra viền sáng quanh cửa sổ.
 - Shader và lamp dùng lại texture đã cache của cửa sổ, chỉ vẽ lại lớp hiệu ứng. Wobbly phải dựng lại texture mỗi khung vì cửa sổ đang di chuyển.
 - Hiệu ứng offscreen mới phải có `vfunc_create_texture()` gọi `borrowTexture()` và `vfunc_set_actor(null)` gọi `returnTexture()` (sau `super`), như các lớp trong `shaders.js` và `meshes.js`.
@@ -239,7 +270,17 @@ Phóng to là lúc nặng nhất: Clutter vẽ lại cửa sổ vào texture c�
 
 Tối đa 3 texture chờ, trong 10 giây; tắt tính năng thì bỏ ngay. Lần chạy đầu của mỗi shader trong một phiên, và hiệu ứng đầu sau hơn 10 giây nghỉ, vẫn có một khung đầu dài, tới khoảng 30 ms với cửa sổ lớn.
 
-**Chạy lâu.** Mở và đóng 619 cửa sổ, cộng 54 lần thu nhỏ, phóng to và kéo trong khoảng một phút, lần lượt mọi hiệu ứng: RSS 311.9 → 312.3 MB (dao động 312–321), GNOME gốc với 667 cửa sổ 307.6 → 309.5 MB. Số đối tượng JS không tăng, không còn actor hay handler nào sót lại. Bộ nhớ GPU về mức cũ trong khoảng 20 giây sau hiệu ứng cuối.
+**Chạy lâu.** Mở và đóng 619 cửa sổ, cộng 54 lần thu nhỏ, phóng to và kéo trong khoảng một phút, lần lượt mọi hiệu ứng: RSS 311.9 → 312.3 MB (dao động 312–321), GNOME gốc với 667 cửa sổ 307.6 → 309.5 MB. Số đối tượng JS không tăng, không còn actor hay handler nào sót lại. Bộ nhớ GPU về mức cũ trong khoảng 20 giây sau hiệu ứng cuối. Màn hình đứng yên thì driver giữ bộ đệm của nó lâu hơn (đo được 400–1000 MB), và trả lại khi có thứ gì đó được vẽ: sau 3 giây kéo cửa sổ còn 202 MB, lúc đầu 262 MB.
+
+**Độ lệch khi kéo.** Khoảng cách từ điểm đang nắm tới con trỏ, strength 10, cùng shell headless như trên:
+
+| Tình huống | Trước | Sau |
+|---|---|---|
+| Kéo thường, wobbly | tới 51 px | 0.1 px |
+| Move từ menu cửa sổ, wobbly | 74 px | 0.7–2.9 px |
+| Nắm lại lúc còn chuyển động, bước nhảy lớn nhất trong một khung | rubber 151, lift 31, wobbly 16 px | 7, 2, 5 px |
+| Kéo ra khỏi maximize, thời gian sai cỡ | 547–618 ms | 308–360 ms (GNOME gốc 328) |
+| Kéo ra khỏi maximize, hình cũ lệch | 164–168 px | 58–72 px (GNOME gốc 56) |
 
 ### 8.4 Giới hạn đã biết
 

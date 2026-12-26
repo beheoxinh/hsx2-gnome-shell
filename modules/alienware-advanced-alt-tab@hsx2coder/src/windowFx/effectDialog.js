@@ -14,17 +14,18 @@ import Graphene from 'gi://Graphene';
 import Gtk from 'gi://Gtk';
 
 import {COMPONENTS, EFFECTS, chosenEffect} from './catalog.js';
+import {OPTIONS_KEY, optionsOf} from './options.js';
 import {PREVIEW_BUS_NAME, PREVIEW_IFACE, PREVIEW_PATH} from './previewApi.js';
-import {choiceGrid, colorRows, follow, numberRow} from './prefsRows.js';
+import {choiceGrid, colorRows, follow, numberRow, optionRow} from './prefsRows.js';
 
 const PREVIEW_WIDTH = 592;
 const PREVIEW_HEIGHT = 333;
 const MARGIN = 24;
 const WIDTH = 760;
 const COLUMNS = 4;
-/** window heights: room for every option; they scroll where the monitor has less */
-const HEIGHT = 970;
-const SHORT = {maximize: 910, move: 900, focus: 730};
+/** window heights: room for the options of most effects; the longest lists scroll */
+const HEIGHT = 1040;
+const SHORT = {maximize: 1050, move: 900, focus: 730};
 /**
  * The shell knows a new window a moment after GTK shows it, and after the
  * screen is unlocked it loads its extensions a moment after the windows.
@@ -137,7 +138,26 @@ function effectWidgets(settings, name, _) {
         if (timeKey)
             amount.subtitle = _('In milliseconds, 0 is automatic (%d)').replace('%d', effect?.time ?? 0);
     });
-    return [choices, details, light];
+    return [choices, details, ownOptions(settings, name, _), light];
+}
+
+/** what belongs to the chosen effect alone */
+function ownOptions(settings, name, _) {
+    const {effectKey, label} = COMPONENTS[name];
+    const group = new Adw.PreferencesGroup({description: _('For this action only')});
+    let rows = [];
+    follow(settings, [effectKey], group, () => {
+        rows.forEach(({row}) => group.remove(row));
+        const pick = chosenEffect(settings, name);
+        rows = pick ? optionsOf(pick.id, label).map(([option, about]) =>
+            optionRow(settings, [name, pick.id, option], about, _)) : [];
+        rows.forEach(({row}) => group.add(row));
+        group.title = pick ? _(pick.effect[label]) : '';
+        group.visible = rows.length > 0;
+    });
+    // what is automatic may follow the strength
+    follow(settings, [OPTIONS_KEY, 'fx-move-strength'], group, () => rows.forEach(({update}) => update()));
+    return group;
 }
 
 /** a row with its few choices side by side */

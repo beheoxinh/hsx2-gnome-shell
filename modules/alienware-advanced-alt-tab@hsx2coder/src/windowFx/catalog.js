@@ -4,20 +4,24 @@
  * page and the tests. Effects are stored in the settings by id.
  *
  * An effect is one of
- *   state   - actor properties at the "gone" end, eased (transform on the GPU,
- *             no offscreen rendering)
+ *   state   - actor properties at the "gone" end, from the options of the
+ *             effect, eased (transform on the GPU, no offscreen rendering).
+ *             `way` is where to, as a fraction of the window, and `distance`
+ *             how far, percent
  *   shader  - class of effect in shaders.js, driven by progress
  *   lamp    - magic lamp mesh towards the panel icon
  * Entering plays gone -> window, leaving plays window -> gone. `time` is the
  * duration in ms when the user leaves it on automatic. `uses` names the shared
  * options that change the effect: grain (particle size), shape (of the
- * particles), direction and color (of the light).
+ * particles), direction and color (of the light). What belongs to one effect
+ * alone is in options.js.
  *
  * Effects with a `resize` label take a window from one size to another. The
  * old look is laid over the new one and leaves by `shader`, or fades. More for
  * these:
- *   resizeMode - curve of the size; without it the new size is there at once
- *   perAxis    - first the width, then the height
+ *   resizeMode - curve of the size, or a function from the options to it;
+ *                without it the new size is there at once
+ *   perAxis    - first one direction, then the other
  *   newShader  - played by the new look
  *   turns      - the new look starts when the old one has gone
  *
@@ -26,36 +30,44 @@
  * those that change the outline, so that the focus glow can not follow.
  */
 
+import {readOptions} from './options.js';
+
 /** a window at rest */
 export const REST = Object.freeze({
-    scale_x: 1, scale_y: 1, translation_y: 0, rotation_angle_z: 0,
+    scale_x: 1, scale_y: 1, translation_x: 0, translation_y: 0, rotation_angle_z: 0,
 });
 
-/** longest vertical travel, px */
-const MAX_TRAVEL = 160;
+/** longest travel in px for each percent of the distance: large windows need less */
+const TRAVEL = 8;
+
+/** the choices of `side` in options.js: below, above, left, right */
+const SIDES = [[0, 1], [0, -1], [-1, 0], [1, 0]];
+const RESIZE_CURVES = ['EASE_OUT_EXPO', 'EASE_IN_OUT_CUBIC', 'LINEAR'];
 
 export const EFFECTS = {
-    fade: {enter: 'Fade in', leave: 'Fade out', time: 200, state: {}},
+    fade: {enter: 'Fade in', leave: 'Fade out', time: 200, state: () => ({})},
     zoom: {
         enter: 'Zoom in', leave: 'Zoom out', time: 250,
-        state: {scale_x: 0.7, scale_y: 0.7}, enterMode: 'EASE_OUT_EXPO', leaveMode: 'EASE_OUT_QUAD',
+        state: ({size}) => ({scale_x: size / 100, scale_y: size / 100}), enterMode: 'EASE_OUT_EXPO', leaveMode: 'EASE_OUT_QUAD',
     },
     pop: {
         enter: 'Pop in', leave: 'Pop out', time: 280,
-        state: {scale_x: 0.6, scale_y: 0.6}, enterMode: 'EASE_OUT_BACK', leaveMode: 'EASE_IN_BACK',
+        state: ({size}) => ({scale_x: size / 100, scale_y: size / 100}),
+        enterMode: 'EASE_OUT_BACK', leaveMode: 'EASE_IN_BACK',
     },
     slide: {
-        enter: 'Slide up', leave: 'Slide down', time: 260,
-        state: {rise: 0.2}, enterMode: 'EASE_OUT_CUBIC', leaveMode: 'EASE_IN_CUBIC',
+        enter: 'Slide in', leave: 'Slide out', time: 260,
+        state: ({side, distance}) => ({way: SIDES[side], distance}), enterMode: 'EASE_OUT_CUBIC', leaveMode: 'EASE_IN_CUBIC',
     },
     drop: {
         enter: 'Drop in', leave: 'Fall', time: 420,
-        state: {rise: -0.2}, leaveState: {rise: 0.6, rotation_angle_z: 5},
+        state: ({distance}) => ({way: [0, -1], distance}),
+        leaveState: ({distance, angle}) => ({way: [0, 3], distance, rotation_angle_z: angle}),
         enterMode: 'EASE_OUT_BOUNCE', leaveMode: 'EASE_IN_QUAD',
     },
     fold: {
         enter: 'Unfold', leave: 'Fold', time: 260,
-        state: {scale_y: 0.02}, enterMode: 'EASE_OUT_CUBIC', leaveMode: 'EASE_IN_CUBIC',
+        state: ({axis}) => axis ? {scale_x: 0.02} : {scale_y: 0.02}, enterMode: 'EASE_OUT_CUBIC', leaveMode: 'EASE_IN_CUBIC',
     },
     flip: {
         enter: 'Flip in', leave: 'Flip out', resize: 'Flip over', time: 450,
@@ -107,10 +119,10 @@ export const EFFECTS = {
     roll: {enter: 'Roll out', leave: 'Roll up', time: 600, shader: 'roll'},
     lamp: {enter: 'Magic lamp', leave: 'Magic lamp', time: 450, lamp: true},
     // maximize only: the window goes from one size to another
-    smooth: {resize: 'Smooth', time: 300, resizeMode: 'EASE_OUT_EXPO'},
+    smooth: {resize: 'Smooth', time: 300, resizeMode: ({curve}) => RESIZE_CURVES[curve]},
     spring: {resize: 'Spring', time: 350, resizeMode: 'EASE_OUT_BACK'},
     crossfade: {resize: 'Cross-fade', time: 220},
-    stretch: {resize: 'Width, then height', time: 420, resizeMode: 'EASE_OUT_CUBIC', perAxis: true},
+    stretch: {resize: 'In two steps', time: 420, resizeMode: 'EASE_OUT_CUBIC', perAxis: true},
     jelly: {resize: 'Jelly', time: 750, resizeMode: 'EASE_OUT_EXPO', newShader: 'jelly'},
     shock: {resize: 'Shock wave', time: 650, resizeMode: 'EASE_OUT_EXPO', newShader: 'shock', uses: ['color']},
     shine: {resize: 'Shine', time: 600, resizeMode: 'EASE_OUT_EXPO', newShader: 'shine', uses: ['color']},
@@ -170,7 +182,7 @@ export const COMPONENTS = {
  *
  * @param {Gio.Settings} settings - Windows FX settings
  * @param {string} name - key of COMPONENTS
- * @returns {{id: string, effect: object, time: number}|null}
+ * @returns {{id: string, effect: object, time: number, options: object}|null}
  */
 export function pickEffect(settings, name) {
     return settings.get_boolean(COMPONENTS[name].key) ? chosenEffect(settings, name) : null;
@@ -184,18 +196,18 @@ export function chosenEffect(settings, name) {
         return null;
     const effect = EFFECTS[id];
     const time = component.timeKey ? settings.get_int(component.timeKey) || effect.time : 0;
-    return {id, effect, time};
+    return {id, effect, time, options: readOptions(settings, name, id)};
 }
 
 /**
- * Actor properties of a `state`. `rise` is a vertical offset as a fraction of
- * the window height.
+ * The actor properties of a `state`.
  *
- * @param {object} state - from EFFECTS
- * @param {number} height - window height, px
+ * @param {object} state - what a `state` of EFFECTS gave
+ * @param {number[]} size - width and height of the window, px
  */
-export function actorProps(state, height) {
-    const {rise = 0, ...props} = state;
-    const travel = Math.max(-MAX_TRAVEL, Math.min(MAX_TRAVEL, rise * height));
-    return {...REST, ...props, translation_y: travel};
+export function actorProps({way = [0, 0], distance = 0, ...props}, size) {
+    const most = TRAVEL * distance;
+    const [x, y] = way.map((share, i) =>
+        Math.max(-most, Math.min(most, share * distance / 100 * size[i])));
+    return {...REST, ...props, translation_x: x, translation_y: y};
 }

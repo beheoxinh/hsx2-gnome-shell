@@ -10,7 +10,8 @@ const {LAYERS, PROGRAMS, createParticles, extraUniforms, programOf} = await load
 const {createLamp, lampSide} = await load('lamp');
 const {WobbleModel} = await load('wobble');
 const {planeRows} = await load('plane');
-const {Sparks, Speed, Spring, liftScale, pendulumAngle, rubberStretch, tiltAngles} = await load('moveModels');
+const {Drag, Sparks, Speed, Spring, pendulumAngle, tiltAngles} = await load('moveModels');
+const {OPTIONS, OPTIONS_KEY, automatic, automaticOptions, isSet, optionsOf, readOptions, writeOption} = await load('options');
 const {PREVIEW_IFACE, PREVIEW_XML} = await load('previewApi');
 const {TexturePool} = await load('texturePool');
 const {cornerPicture, cornerRadius, cornerSide, edgeDepth, edgePicture, parseColor, reachOf, readLook} = await load('glow');
@@ -24,8 +25,21 @@ const fakeSettings = values => ({
     get_boolean: k => values[k] ?? defaultOf(k),
     get_string: k => values[k] ?? defaultOf(k),
     get_int: k => values[k] ?? defaultOf(k),
+    get_value: k => values[k] ?? schema.get_key(k).get_default_value(),
+    set_value: (k, v) => (values[k] = v),
 });
+const pack = all => new GLib.Variant('a{si}', all);
+/** the options of an effect with one of them at its smallest or largest value */
+const extremes = id => [automaticOptions(id), ...optionsOf(id).flatMap(([name, {min, max}]) =>
+    [min, max].map(value => ({...automaticOptions(id), [name]: value})))];
 const near = (a, b, e = 0.01) => Math.abs(a - b) <= e;
+
+/** how far the picture of a point is from its place in the window */
+function shownAt(model, tx, ty) {
+    const mesh = model.mesh(20, new Float64Array(882));
+    const i = 2 * (Math.round(ty * 20) * 21 + Math.round(tx * 20));
+    return Math.hypot(mesh[i], mesh[i + 1]);
+}
 
 export function run({assert, assertEqual}) {
     return [
@@ -71,10 +85,67 @@ export function run({assert, assertEqual}) {
                 const code = [shader, newShader].filter(Boolean).map(n => PROGRAMS[programOf(n)].code).join('\n');
                 for (const [option, pattern] of Object.entries(read))
                     assertEqual(uses.includes(option), pattern.test(code), `${id}: ${option}`);
-                const front = direction => shader &&
-                    JSON.stringify(createParticles(shader, [122, 122, 800, 600], direction, () => 0.5)?.uniforms);
+                const front = direction => shader && JSON.stringify(
+                    createParticles(shader, [122, 122, 800, 600], direction, undefined, () => 0.5)?.uniforms);
                 assertEqual(uses.includes('direction'), front('left') !== front('right'), `${id}: direction`);
             }
+        }],
+        ['every option belongs to an effect, and is automatic within its range', () => {
+            for (const [id, options] of Object.entries(OPTIONS)) {
+                assert(EFFECTS[id], `no effect ${id}`);
+                for (const [name, option] of Object.entries(options)) {
+                    const {title, min, max, step, choices, only} = option;
+                    assert(title && min < max && (choices || step > 0), `${id}/${name}`);
+                    assert(!only || EFFECTS[id][only], `${id}/${name}: only for ${only}`);
+                    for (let strength = 1; strength <= 10; strength++) {
+                        const value = automatic(option, strength);
+                        assert(Number.isInteger(value) && value >= min && value <= max,
+                            `${id}/${name}: ${value} at strength ${strength}`);
+                    }
+                }
+            }
+        }],
+        ['a shader has exactly the options it reads', () => {
+            for (const [id, {shader, newShader}] of Object.entries(EFFECTS)) {
+                const read = [shader, newShader].filter(Boolean).flatMap(n => PROGRAMS[programOf(n)].options);
+                const offered = Object.keys(OPTIONS[id] ?? {});
+                assert(read.every(name => offered.includes(name)), `${id}: reads ${read}`);
+                // the others are for the particles and planes, worked out in JS
+                if (read.length || !shader && newShader)
+                    assertEqual([...new Set(read)].sort().join(), [...offered].sort().join(), id);
+            }
+        }],
+        ['the options worked out in JS make a difference', () => {
+            for (const id of ['dust', 'smoke', 'scatter', 'vortex', 'shatter', 'flip', 'swing', 'tip']) {
+                const shown = options => {
+                    const {uniforms, uniformsAt} = createParticles(id, [122, 122, 800, 600], 'left', options, () => 0.8) ??
+                        extraUniforms(id, [122, 122, 800, 600], 'left', options);
+                    return JSON.stringify([uniforms, uniformsAt?.(0.4)]);
+                };
+                const [plain, ...others] = extremes(id);
+                for (const options of others) {
+                    if (JSON.stringify(options) !== JSON.stringify(plain))
+                        assert(shown(options) !== shown(plain), `${id}: ${JSON.stringify(options)}`);
+                }
+            }
+        }],
+        ['an option is kept per action, within its range, and can be automatic again', () => {
+            const values = {'fx-move-strength': 10};
+            const settings = fakeSettings(values);
+            const delay = () => chosenEffect(fakeSettings({...values, 'fx-move-effect': 'trail'}), 'move').options.delay;
+            assertEqual(delay(), 84);
+            writeOption(settings, 'move', 'trail', 'delay', 200, pack);
+            writeOption(settings, 'open', 'zoom', 'size', 30, pack);
+            assertEqual(delay(), 200);
+            assertEqual(readOptions(settings, 'open', 'zoom').size, 30);
+            assertEqual(readOptions(settings, 'close', 'zoom').size, 70, 'another action');
+            assert(isSet(settings, 'move', 'trail', 'delay') && !isSet(settings, 'move', 'trail', 'count'));
+            writeOption(settings, 'move', 'trail', 'delay', null, pack);
+            assertEqual(delay(), 84);
+            assertEqual(Object.keys(values[OPTIONS_KEY].deepUnpack()).join(), 'open/zoom/size');
+            values[OPTIONS_KEY] = pack({'move/trail/delay': -5, 'move/trail/count': 1e6, 'nothing/like/it': 1});
+            const {count} = readOptions(settings, 'move', 'trail');
+            assertEqual([delay(), count].join(), '5,8', 'written by hand');
         }],
         ['the preview interface is valid D-Bus XML', () => {
             const iface = Gio.DBusNodeInfo.new_for_xml(PREVIEW_XML).lookup_interface(PREVIEW_IFACE);
@@ -87,10 +158,16 @@ export function run({assert, assertEqual}) {
             assertEqual(at(333), 333);
         }],
         ['actorProps limits the travel and never leaks catalog fields', () => {
-            const p = actorProps({rise: 0.6}, 4000);
-            assertEqual(p.translation_y, 160);
-            assert(!('rise' in p));
-            assertEqual(JSON.stringify(actorProps({}, 900)), JSON.stringify({...REST, translation_y: 0}));
+            const travel = (id, state, options, size) => {
+                const p = actorProps(EFFECTS[id][state]({...automaticOptions(id), ...options}), size);
+                return [p.translation_x, p.translation_y].join();
+            };
+            assertEqual(travel('drop', 'leaveState', {}, [3000, 4000]), '0,160');
+            assertEqual(travel('slide', 'state', {}, [900, 600]), '0,120');
+            assertEqual(travel('slide', 'state', {side: 2, distance: 50}, [600, 400]), '-300,0');
+            const p = actorProps({way: [0, 1], distance: 20}, [900, 600]);
+            assert(!('way' in p) && !('distance' in p));
+            assertEqual(JSON.stringify(actorProps({}, [900, 600])), JSON.stringify(REST));
         }],
         ['dust starts at the edge it blows towards, and ends at the other', () => {
             const rect = [122, 122, 800, 600];
@@ -106,8 +183,10 @@ export function run({assert, assertEqual}) {
         ['every particle layer can be solved for, and is gone at progress 1', () => {
             const rect = [122, 122, 800, 600];
             for (const r of [0, 0.5, 0.999]) {
-                for (const id of ['dust', 'smoke']) {
-                    const {fx_layer: l, fx_clock_end: [end]} = createParticles(id, rect, 'left', () => r).uniforms;
+                const each = ids => ids.flatMap(id => extremes(id).map(options => [id, options]));
+                for (const [id, options] of each(['dust', 'smoke'])) {
+                    const {fx_layer: l, fx_clock_end: [end]} =
+                        createParticles(id, rect, 'left', options, () => r).uniforms;
                     assertEqual(l.length, 4 * LAYERS);
                     for (let i = 0; i < l.length; i += 4) {
                         assert(l[i + 3] <= 0, `${id}: k ${l[i + 3]}`);
@@ -115,10 +194,10 @@ export function run({assert, assertEqual}) {
                         assert(end - 1.1 - l[i + 2] >= 1 - 1e-9, `${id}: not finished`);
                     }
                 }
-                for (const id of ['scatter', 'vortex', 'shatter']) {
-                    const {uniformsAt} = createParticles(id, rect, 'left', () => r);
+                for (const [id, options] of each(['scatter', 'vortex', 'shatter'])) {
+                    const {uniformsAt} = createParticles(id, rect, 'left', options, () => r);
                     const layersAt = progress => uniformsAt(progress).fx_layer;
-                    assertEqual(layersAt(0).slice(0, 3).join(), '1,0,0');
+                    assertEqual(layersAt(0).slice(0, 3).map(v => v + 0).join(), '1,0,0');
                     const l = layersAt(1);
                     assert(l.every(Number.isFinite) && l[2] >= 1 - 1e-9, `${id}: age ${l[2]}`);
                 }
@@ -126,9 +205,10 @@ export function run({assert, assertEqual}) {
             assertEqual(createParticles('burn', rect, 'left'), null);
         }],
         ['every uniform is a list of finite numbers, at every progress', () => {
-            const shaders = Object.values(EFFECTS).flatMap(e => [e.shader, e.newShader]).filter(Boolean);
-            for (const shader of new Set(shaders)) {
-                const {uniforms, uniformsAt} = extraUniforms(shader, [122, 122, 800, 600], 'left');
+            const shaders = Object.entries(EFFECTS).flatMap(([id, e]) => [e.shader, e.newShader]
+                .filter(Boolean).flatMap(shader => extremes(id).map(options => [shader, options])));
+            for (const [shader, options] of shaders) {
+                const {uniforms, uniformsAt} = extraUniforms(shader, [122, 122, 800, 600], 'left', options);
                 for (const progress of [0, 0.01, 0.5, 0.99, 1]) {
                     for (const [name, list] of Object.entries({...uniforms, ...uniformsAt?.(progress)}))
                         assert(Array.isArray(list) && list.every(Number.isFinite), `${shader} ${progress}: ${name}`);
@@ -172,7 +252,7 @@ export function run({assert, assertEqual}) {
             };
             for (const [side, icon] of Object.entries(icons)) {
                 assertEqual(lampSide(icon, monitor), side);
-                const lamp = createLamp(win, icon, side);
+                const lamp = createLamp(win, icon, side, 0.45);
                 for (const [tx, ty] of [[0, 0], [1, 0], [0, 1], [1, 1], [0.5, 0.3]]) {
                     let [x, y] = lamp.at(0, tx, ty, []);
                     assert(near(x, tx * 800) && near(y, ty * 600), `${side} start ${x},${y}`);
@@ -186,15 +266,20 @@ export function run({assert, assertEqual}) {
         }],
         ['wobble: bounded, holds the grabbed point, comes to rest at every strength', () => {
             for (let strength = 1; strength <= 10; strength++) {
-                const m = new WobbleModel(strength, 200);
-                m.grab(0.5, 0);
-                for (let i = 0; i < 240; i++) {
-                    m.windowMoved(i % 40 < 20 ? 30 : -30, 12);
-                    m.advance(1 / 240);
+                const m = new WobbleModel(automaticOptions('wobbly', strength), 200);
+                for (const [tx, ty] of [[0.5, 0], [0.8, 0.1], [0.3, 0.6]]) {
+                    m.grab(tx, ty);
+                    for (let i = 0; i < 240; i++) {
+                        m.windowMoved(i % 40 < 20 ? 30 : -30, 12);
+                        // the held point still comes from the last grab
+                        if (i > 100)
+                            assert(shownAt(m, tx, ty) < 0.5, `strength ${strength}: slips by ${shownAt(m, tx, ty)}`);
+                        m.advance(1 / 240);
+                    }
                 }
                 const mesh = m.mesh(10, new Float64Array(242));
                 const reach = Math.max(...m.reach());
-                assert(reach <= 260 && mesh.every(v => Math.abs(v) <= reach + 1e-9), `strength ${strength}`);
+                assert(reach <= 400 && mesh.every(v => Math.abs(v) <= reach + 1e-9), `strength ${strength}: ${reach}`);
                 m.release();
                 let t = 0;
                 while (!m.settled && t < 5) {
@@ -204,8 +289,58 @@ export function run({assert, assertEqual}) {
                 assert(m.settled, `strength ${strength} still moving after 5 s`);
             }
         }],
+        ['wobble: grabbed again on the move it does not jump', () => {
+            const swinging = () => {
+                const m = new WobbleModel(automaticOptions('wobbly', 10), 200);
+                m.grab(0.9, 0);
+                for (let i = 0; i < 40; i++) {
+                    m.windowMoved(-8, 1);
+                    m.advance(1 / 240);
+                }
+                m.release();
+                m.advance(1 / 60);
+                return m;
+            };
+            const [free, m] = [swinging(), swinging()];
+            const picture = model => [...model.mesh(10, new Float64Array(242))];
+            const far = (p, q) => Math.max(...p.map((v, i) => Math.abs(v - q[i])));
+            assert(shownAt(m, 0.1, 0) > 20, 'has to be off for this test');
+            m.grab(0.1, 0);
+            assert(far(picture(m), picture(free)) < 1e-6, 'at once');
+            for (let i = 0; i < 60; i++) {
+                const before = [picture(m), picture(free)];
+                [m, free].forEach(model => model.advance(1 / 240));
+                const steps = [m, free].map((model, k) => far(picture(model), before[k]));
+                assert(steps[0] < steps[1] + 5, `frame ${i}: ${steps}`);
+            }
+            assert(shownAt(m, 0.1, 0) < 1, 'under the pointer');
+        }],
+        ['moving: let go, even the bounciest spring is soon at rest', () => {
+            for (const id of ['pendulum', 'tilt', 'lift', 'rubber']) {
+                const bounce = OPTIONS[id].bounce.max;
+                const spring = new Spring(1.5, 1 - bounce / 100, 0.02);
+                spring.value = 45;
+                let t = 0;
+                for (; !spring.settled && t < 10; t += 1 / 240)
+                    spring.advance(1 / 240, t);
+                assert(t < 3.6, `${id}: ${t} s`);
+            }
+        }],
+        ['moving: every frame gets the same share of the motion', () => {
+            const spring = new Spring(2, 0.45, 0.04);
+            spring.target = 100;
+            const steps = [];
+            for (let i = 0, last = 0; i < 48; i++) {
+                spring.advance(1 / 240);
+                steps.push(spring.value - last);
+                last = spring.value;
+            }
+            // a frame that is counted twice stands out from its neighbors
+            for (let i = 8; i < steps.length - 1; i++)
+                assert(near(steps[i], (steps[i - 1] + steps[i + 1]) / 2, 0.1), `frame ${i}: ${steps[i]}`);
+        }],
         ['wobble: a stalled frame does not blow up', () => {
-            const m = new WobbleModel(10, 200);
+            const m = new WobbleModel(automaticOptions('wobbly', 10), 200);
             m.windowMoved(5000, -5000);
             m.advance(30);
             assert(m.mesh(10, new Float64Array(242)).every(v => Math.abs(v) <= 260));
@@ -249,23 +384,44 @@ export function run({assert, assertEqual}) {
             const right = {x: 1500, y: 0};
             for (let strength = 1; strength <= 10; strength++) {
                 // held at the top it hangs, held at the bottom it stands
-                assert(pendulumAngle(right, strength, [0.5, 0], size) > 0);
-                assert(pendulumAngle(right, strength, [0.5, 1], size) < 0);
+                assert(pendulumAngle(right, strength, 20, [0.5, 0], size) > 0);
+                assert(pendulumAngle(right, strength, 20, [0.5, 1], size) < 0);
                 // held at the left and moved down, the right side stays up
-                assert(pendulumAngle({x: 0, y: 1500}, strength, [0, 0], size) < 0);
+                assert(pendulumAngle({x: 0, y: 1500}, strength, 20, [0, 0], size) < 0);
                 const mad = {x: 1e6, y: -1e6};
-                assert(Math.abs(pendulumAngle(mad, strength, [0.2, 0], size)) <= 28);
-                assert(tiltAngles(mad, strength).every(a => a > 0 && a <= 25));
-                const [x, y] = rubberStretch(mad, strength);
-                assert(x <= 0.35 && 1 + y - 0.5 * x > 0.5, `rubber ${x}`);
-                assert(liftScale(strength) > 1 && liftScale(strength) <= 1.08);
+                assert(Math.abs(pendulumAngle(mad, strength, 20, [0.2, 0], size)) <= 20);
+                assert(tiltAngles(mad, strength, 25).every(a => a > 0 && a <= 25));
+            }
+        }],
+        ['moving: the end behind of a rubber window never moves against the hand', () => {
+            for (const strength of [1, 5, 10]) {
+                for (const perFrame of [2, 8, 40]) {
+                    const drag = new Drag(4.2 - 0.22 * strength, 0.32, 300);
+                    let hand = 0;
+                    let end = 0;
+                    for (let i = 0; i < 120; i++) {
+                        drag.moved(perFrame);
+                        hand += perFrame;
+                        assert(hand + drag.value >= end - 1e-9, `strength ${strength}: back by ${end - hand - drag.value}`);
+                        end = hand + drag.value;
+                        drag.advance(1 / 240);
+                        // the spring has only pulled it closer
+                        assert(hand + drag.value >= end - 1e-9);
+                        end = hand + drag.value;
+                    }
+                    assert(drag.value < 0 && drag.value >= -300, `behind by ${drag.value}`);
+                    let t = 0;
+                    for (; !drag.settled && t < 5; t += 1 / 240)
+                        drag.advance(1 / 240);
+                    assert(t < 4, `${t} s`);
+                }
             }
         }],
         ['sparks: fly off the edge behind, are limited and burn out', () => {
             const rect = {x: 100, y: 100, width: 400, height: 300};
-            const s = new Sparks(5, 20);
+            const s = new Sparks(automaticOptions('sparks', 6), 20);
             s.windowMoved(rect, 60, 0);
-            assert(s.live.length === 10 && s.live.every(p => p.x <= 100 && p.x >= 40 && p.y >= 100 && p.y <= 400));
+            assert(s.live.length === 12 && s.live.every(p => p.x <= 100 && p.x >= 40 && p.y >= 100 && p.y <= 400));
             s.windowMoved(rect, 0, 1e6);
             assertEqual(s.live.length, 160);
             const [x1, y1, x2, y2] = s.bounds();

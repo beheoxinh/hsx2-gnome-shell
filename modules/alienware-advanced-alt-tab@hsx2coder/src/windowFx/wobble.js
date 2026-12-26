@@ -4,60 +4,88 @@
  * Only the displacement of each point from its place in the window is kept,
  * so the window itself stays where Mutter puts it and the grid always comes
  * to rest on it. Moving the window by (dx, dy) leaves every point behind by
- * that much, except the grabbed one, and the springs pull them back.
+ * that much and the springs pull them back.
  * The displacement of the surface is the bicubic Bezier of the 16 points.
+ *
+ * What is held is a point of the surface, not one of the 16: those pull at the
+ * surface from outside, so holding the nearest one lets the window slip away
+ * under the pointer.
  */
 
+import {inSteps} from './moveModels.js';
+
 const N = 4;
-const STEP = 0.004;
-/** a stalled frame must not become a long burst of steps */
-const MAX_DELTA = 0.05;
 const REST_DISTANCE = 0.3;
 const REST_SPEED = 8;
+/** seconds in which a point grabbed on the move gets under the pointer */
+const CATCH_UP = 0.05;
 
 function bernstein(t) {
     const u = 1 - t;
     return [u * u * u, 3 * u * u * t, 3 * u * t * t, t * t * t];
 }
 
-/**
- * @param {number} strength - 1 (stiff) .. 10 (jelly)
- */
-export function wobbleParams(strength) {
-    const t = (Math.max(1, Math.min(10, strength)) - 1) / 9;
-    return {
-        spring: 2600 - 2000 * t,
-        ground: 120 - 70 * t,
-        friction: 20 - 13 * t,
-    };
-}
-
 export class WobbleModel {
-    constructor(strength, limit) {
-        this._params = wobbleParams(strength);
+    /**
+     * @param {{stiffness: number, damping: number}} options - 0 (jelly) .. 100
+     * @param {number} limit - farthest a point may be left behind, px
+     */
+    constructor({stiffness, damping}, limit) {
+        this._params = {
+            spring: 600 + 20 * stiffness,
+            ground: 50 + 0.7 * stiffness,
+            friction: 7 + 0.13 * damping,
+        };
         this._limit = limit;
-        this._anchor = -1;
+        // the held point: its share of each of the 16, and where it still is
+        this._weights = null;
+        this._heldX = 0;
+        this._heldY = 0;
         this._ux = new Float64Array(N * N);
         this._uy = new Float64Array(N * N);
         this._vx = new Float64Array(N * N);
         this._vy = new Float64Array(N * N);
         this._fx = new Float64Array(N * N);
         this._fy = new Float64Array(N * N);
-        this._rest = 0;
     }
 
-    /** hold the point nearest to (tx, ty), both 0..1 in the window */
+    /** hold the point (tx, ty), both 0..1 in the window */
     grab(tx, ty) {
-        const col = Math.round(Math.max(0, Math.min(1, tx)) * (N - 1));
-        const row = Math.round(Math.max(0, Math.min(1, ty)) * (N - 1));
-        this._anchor = row * N + col;
+        const [bx, by] = [tx, ty].map(bernstein);
+        this._weights = by.flatMap(y => bx.map(x => x * y));
+        this._square = this._weights.reduce((sum, w) => sum + w * w, 0);
+        // a window that still swings must not jump under the pointer
+        this._heldX = this._at(this._ux);
+        this._heldY = this._at(this._uy);
     }
 
     release() {
-        this._anchor = -1;
+        this._weights = null;
+        this._heldX = this._heldY = 0;
+    }
+
+    /** the held point of the surface, for one of the arrays */
+    _at(values) {
+        return this._weights.reduce((sum, w, i) => sum + w * values[i], 0);
+    }
+
+    /** the smallest change of `values` that puts the held point at `goal` */
+    _pin(values, goal) {
+        const off = (goal - this._at(values)) / this._square;
+        for (let i = 0; i < N * N; i++)
+            values[i] += off * this._weights[i];
+    }
+
+    _pinPlace() {
+        if (!this._weights)
+            return;
+        this._pin(this._ux, this._heldX);
+        this._pin(this._uy, this._heldY);
     }
 
     get settled() {
+        if (Math.abs(this._heldX) > REST_DISTANCE || Math.abs(this._heldY) > REST_DISTANCE)
+            return false;
         for (let i = 0; i < N * N; i++) {
             if (Math.abs(this._ux[i]) > REST_DISTANCE || Math.abs(this._uy[i]) > REST_DISTANCE ||
                 Math.abs(this._vx[i]) > REST_SPEED || Math.abs(this._vy[i]) > REST_SPEED)
@@ -84,28 +112,24 @@ export class WobbleModel {
     settle() {
         for (const a of [this._ux, this._uy, this._vx, this._vy])
             a.fill(0);
+        this._heldX = this._heldY = 0;
     }
 
     windowMoved(dx, dy) {
         const l = this._limit;
         for (let i = 0; i < N * N; i++) {
-            if (i === this._anchor)
-                continue;
             this._ux[i] = Math.max(-l, Math.min(l, this._ux[i] - dx));
             this._uy[i] = Math.max(-l, Math.min(l, this._uy[i] - dy));
         }
+        this._pinPlace();
     }
 
     /** @param {number} seconds - time since the last call */
     advance(seconds) {
-        this._rest += Math.min(MAX_DELTA, Math.max(0, seconds));
-        while (this._rest >= STEP) {
-            this._rest -= STEP;
-            this._step();
-        }
+        inSteps(seconds, time => this._step(time));
     }
 
-    _step() {
+    _step(time) {
         const {spring, ground, friction} = this._params;
         const {_ux: ux, _uy: uy, _vx: vx, _vy: vy, _fx: fx, _fy: fy} = this;
         for (let i = 0; i < N * N; i++) {
@@ -130,15 +154,21 @@ export class WobbleModel {
             }
         }
         for (let i = 0; i < N * N; i++) {
-            if (i === this._anchor) {
-                ux[i] = uy[i] = vx[i] = vy[i] = 0;
-                continue;
-            }
-            vx[i] += fx[i] * STEP;
-            vy[i] += fy[i] * STEP;
-            ux[i] += vx[i] * STEP;
-            uy[i] += vy[i] * STEP;
+            vx[i] += fx[i] * time;
+            vy[i] += fy[i] * time;
         }
+        if (this._weights) {
+            this._pin(vx, 0);
+            this._pin(vy, 0);
+        }
+        for (let i = 0; i < N * N; i++) {
+            ux[i] += vx[i] * time;
+            uy[i] += vy[i] * time;
+        }
+        const left = Math.exp(-time / CATCH_UP);
+        this._heldX *= left;
+        this._heldY *= left;
+        this._pinPlace();
     }
 
     /**

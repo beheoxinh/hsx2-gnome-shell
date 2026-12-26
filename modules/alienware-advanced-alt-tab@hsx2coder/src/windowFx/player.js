@@ -9,11 +9,13 @@
  */
 
 import Clutter from 'gi://Clutter';
+import Graphene from 'gi://Graphene';
 
 import {REST, actorProps} from './catalog.js';
 import {lightColor} from './glowFrame.js';
 import {lampSide} from './lamp.js';
 import {MagicLampEffect} from './meshes.js';
+import {PLAIN_BOUNCE} from './options.js';
 import {createShader} from './shaders.js';
 
 const EFFECT_NAME = 'hsx-fx';
@@ -24,34 +26,34 @@ const FADE = Clutter.AnimationMode.EASE_OUT_QUAD;
  * From nothing to the plain actor.
  *
  * @param {Clutter.Actor} actor - what to animate
- * @param {{effect: object, time: number}} pick - from pickEffect()
+ * @param {{effect: object, time: number, options: object}} pick - from pickEffect()
  * @param {object} env
  * @param {Gio.Settings} env.settings - Windows FX settings
  * @param {Function} env.lampTarget - () => [icon, monitor], rectangles in the
  *   coordinates of the actor's parent
  * @param {Function} env.onDone - see above
  */
-export function enter(actor, {effect, time}, env) {
+export function enter(actor, {effect, time, options}, env) {
     actor.set_pivot_point(0.5, 0.5);
     if (!effect.state) {
         actor.set({...REST, opacity: 255});
-        progress(actor, parts(actor, effect, env), [1, 0], {duration: time}, env.onDone);
+        progress(actor, parts(actor, effect, options, env), [1, 0], time, env.onDone);
         return;
     }
-    actor.set({...actorProps(effect.state, actor.height), opacity: 0});
-    ease(actor, REST, 255, time, effect.enterMode, env.onDone);
+    actor.set({...actorProps(effect.state(options), actor.get_size()), opacity: 0});
+    ease(actor, REST, 255, time, effect.enterMode, options, env.onDone);
 }
 
 /** From the plain actor to nothing. Parameters as for enter(). */
-export function leave(actor, {effect, time}, env) {
+export function leave(actor, {effect, time, options}, env) {
     actor.set_pivot_point(0.5, 0.5);
     actor.set({...REST, opacity: 255});
     if (!effect.state) {
-        progress(actor, parts(actor, effect, env), [0, 1], {duration: time}, env.onDone);
+        progress(actor, parts(actor, effect, options, env), [0, 1], time, env.onDone);
         return;
     }
     const state = effect.leaveState ?? effect.state;
-    ease(actor, actorProps(state, actor.height), 0, time, effect.leaveMode, env.onDone);
+    ease(actor, actorProps(state(options), actor.get_size()), 0, time, effect.leaveMode, options, env.onDone);
 }
 
 /**
@@ -62,14 +64,18 @@ export function leave(actor, {effect, time}, env) {
  * @param {Clutter.Actor} clone - the old look, above the actor
  * @param {{x: number, y: number, width: number, height: number}} target - the
  *   new rectangle, in the coordinates of the clone's parent
- * @param {{effect: object, time: number}} pick - from pickEffect()
+ * @param {{effect: object, time: number, options: object}} pick - from pickEffect()
  * @param {{settings: Gio.Settings, onDone: Function}} env - as for enter()
  */
-export function resize(actor, clone, target, {effect, time: duration}, {settings, onDone}) {
+export function resize(actor, clone, target, {effect, time: duration, options}, {settings, onDone}) {
     const {shader, newShader, turns} = effect;
     // the last thing to stop ends the effect: the new look, where it plays
     // something, and else the old one
+    let ended = false;
     const onOldGone = newShader ? () => {
+        // stopped from outside, the old look may be the last to go
+        if (ended)
+            return;
         clone.hide();
         actor.opacity = 255;
     } : onDone;
@@ -77,15 +83,18 @@ export function resize(actor, clone, target, {effect, time: duration}, {settings
     if (turns)
         actor.opacity = 0;
     if (shader) {
-        progress(clone, shaderParts(clone, shader, settings), [0, 1],
-            {duration: turns ? duration / 2 : duration}, onOldGone);
+        progress(clone, shaderParts(clone, shader, options, settings), [0, 1],
+            turns ? duration / 2 : duration, onOldGone);
     } else {
         // quickly, where it would hide what the new one plays
         clone.ease({opacity: 0, duration: newShader ? duration / 3 : duration, mode: FADE, onStopped: onOldGone});
     }
     if (newShader) {
-        const timing = turns ? {duration: duration / 2, delay: duration / 2} : {duration};
-        progress(actor, shaderParts(actor, newShader, settings), [1, 0], timing, () => {
+        // The second half of a turn waits by its progress, not with a delay:
+        // Clutter does not tell when a transition is stopped before it starts,
+        // and the shader would stay on the window.
+        progress(actor, shaderParts(actor, newShader, options, settings), [turns ? 2 : 1, 0], duration, () => {
+            ended = true;
             actor.opacity = 255;
             onDone();
         });
@@ -94,24 +103,46 @@ export function resize(actor, clone, target, {effect, time: duration}, {settings
         actor.set({scale_x: 1, scale_y: 1, translation_x: 0, translation_y: 0});
         return;
     }
-    const mode = Clutter.AnimationMode[effect.resizeMode];
+    const {resizeMode, perAxis} = effect;
+    const mode = typeof resizeMode === 'function' ? resizeMode(options) : resizeMode;
     // While the size changes Clutter draws the window into the texture of its
     // shader for every frame, so a shader gets half of the time without that.
-    const share = effect.perAxis ? 0.6 : (shader || newShader) && !turns ? 0.5 : 1;
-    const across = {duration: share * duration, mode};
-    const down = effect.perAxis ? {...across, delay: (1 - share) * duration} : across;
+    const share = perAxis ? 1 / (2 - options.overlap / 100) : (shader || newShader) && !turns ? 0.5 : 1;
+    const first = {duration: share * duration, mode: Clutter.AnimationMode[mode]};
+    const second = perAxis ? {...first, delay: (1 - share) * duration} : first;
+    const [across, down] = options.first ? [second, first] : [first, second];
     clone.ease({x: target.x, scale_x: target.width / clone.width, ...across});
     clone.ease({y: target.y, scale_y: target.height / clone.height, ...down});
     actor.ease({scale_x: 1, translation_x: 0, ...across});
     actor.ease({scale_y: 1, translation_y: 0, ...down});
+    for (const moving of [clone, actor])
+        bounceBy(moving, options, mode);
+}
+
+/** what an EASE_*_BACK curve may drive */
+const BOUNCING = ['x', 'y', 'scale-x', 'scale-y', 'translation-x', 'translation-y'];
+/** the control points that give the curves of Clutter, per percent of the option */
+const OVERSHOOT = 0.56 / PLAIN_BOUNCE;
+
+/** how far an EASE_*_BACK curve goes too far, for the effects with that option */
+function bounceBy(actor, {bounce}, mode) {
+    if (bounce === undefined || !mode.endsWith('_BACK'))
+        return;
+    const over = OVERSHOOT * bounce;
+    const [a, b] = mode === 'EASE_IN_BACK' ? [[0.36, 0], [0.66, -over]] : [[0.34, 1 + over], [0.64, 1]];
+    for (const name of BOUNCING) {
+        actor.get_transition(name)?.set_cubic_bezier_progress(
+            new Graphene.Point({x: a[0], y: a[1]}), new Graphene.Point({x: b[0], y: b[1]}));
+    }
 }
 
 /**
  * Opacity runs on its own curve: a BACK curve overshoots, and Clutter stores
  * opacity in 8 bits, where 255 + 10 % is nearly transparent.
  */
-function ease(actor, props, opacity, duration, mode, onDone) {
-    actor.ease({...props, duration, mode: Clutter.AnimationMode[mode ?? 'EASE_OUT_QUAD']});
+function ease(actor, props, opacity, duration, mode = 'EASE_OUT_QUAD', options, onDone) {
+    actor.ease({...props, duration, mode: Clutter.AnimationMode[mode]});
+    bounceBy(actor, options, mode);
     // the end is tied to the opacity: it always changes, while a property
     // that keeps its value may get no transition and stop at once
     actor.ease({opacity, duration, mode: FADE, onStopped: onDone});
@@ -123,17 +154,17 @@ function ease(actor, props, opacity, duration, mode, onDone) {
  * @param {Clutter.Actor} actor
  * @param {Clutter.Effect[]} effects - from parts()
  * @param {number[]} span - progress at the start and at the end
- * @param {{duration: number, delay: number}} timing - ms
+ * @param {number} duration - ms
  * @param {Function} onDone - as at the top
  */
-function progress(actor, effects, [from, to], timing, onDone) {
+function progress(actor, effects, [from, to], duration, onDone) {
     const main = effects.at(-1);
     main.progress = from;
     for (const effect of effects.slice(0, -1))
         actor.add_effect(effect);
     actor.add_effect_with_name(EFFECT_NAME, main);
     actor.ease_property(`@effects.${EFFECT_NAME}.progress`, to, {
-        ...timing,
+        duration,
         mode: LINEAR,
         onStopped: () => {
             // no frame is drawn between this and onDone
@@ -147,21 +178,21 @@ function progress(actor, effects, [from, to], timing, onDone) {
 }
 
 /** the Clutter effects of a catalog entry, the one with the progress last */
-function parts(actor, {lamp, shader}, {settings, lampTarget}) {
+function parts(actor, {lamp, shader}, options, {settings, lampTarget}) {
     if (!lamp)
-        return shaderParts(actor, shader, settings);
+        return shaderParts(actor, shader, options, settings);
     const [icon, monitor] = lampTarget();
     const win = {x: actor.x, y: actor.y, width: actor.width, height: actor.height};
-    return [new MagicLampEffect(win, icon, lampSide(icon, monitor))];
+    return [new MagicLampEffect(win, icon, lampSide(icon, monitor), options.bend)];
 }
 
-function shaderParts(actor, name, settings) {
+function shaderParts(actor, name, options, settings) {
     const {effect, room} = createShader(name, actor.width, actor.height, {
         grain: settings.get_int('fx-particle-size'),
         square: settings.get_string('fx-particle-shape') === 'square',
         color: lightColor(settings),
         direction: settings.get_string('fx-dust-direction'),
         seed: Math.floor(Math.random() * 1000),
-    });
+    }, options);
     return room ? [room, effect] : [effect];
 }

@@ -127,6 +127,11 @@
       <range min="0" max="6"/>
       <summary>Width of the line along the edge, px</summary>
     </key>
+    <key name="fx-options" type="a{si}">
+      <default>{}</default>
+      <summary>Options of single effects</summary>
+      <description>'component/effect/option' to a number, for example 'move/trail/delay': 120. Names, units and ranges are in src/windowFx/options.js. What is missing is automatic, a value out of range is brought back into it.</description>
+    </key>
     <key name="fx-dialogs" type="b">
       <default>false</default>
       <summary>Also animate dialogs</summary>

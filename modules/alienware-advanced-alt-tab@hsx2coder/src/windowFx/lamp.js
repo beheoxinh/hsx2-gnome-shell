@@ -11,7 +11,6 @@ const clamp01 = v => Math.max(0, Math.min(1, v));
 const mix = (a, b, t) => a + (b - a) * t;
 const smooth = t => t * t * (3 - 2 * t);
 
-const BEND_END = 0.45;
 const SLIDE_START = 0.2;
 
 /**
@@ -34,11 +33,12 @@ export function lampSide(icon, monitor) {
  * @param {{x, y, width, height}} win - window actor, stage px
  * @param {{x, y, width, height}} icon - target, stage px
  * @param {string} side - from lampSide()
+ * @param {number} bendEnd - progress at which it is bent all the way
  * @returns {{at(progress: number, tx: number, ty: number, out: number[]): number[]}}
  *   at() gives the position of a texture point relative to the window origin;
  *   progress 0 is the untouched window, 1 is all inside the icon
  */
-export function createLamp(win, icon, side) {
+export function createLamp(win, icon, side, bendEnd) {
     const vertical = side === 'bottom' || side === 'top';
     const flip = side === 'top' || side === 'left';
     const [pos, size, crossPos, crossSize] = vertical
@@ -64,7 +64,7 @@ export function createLamp(win, icon, side) {
         at(progress, tx, ty, out) {
             if (progress !== last) {
                 last = progress;
-                bend = smooth(clamp01(progress / BEND_END));
+                bend = smooth(clamp01(progress / bendEnd));
                 slide = smooth(clamp01((progress - SLIDE_START) / (1 - SLIDE_START)));
                 limit = mix(farthest, target, bend);
             }

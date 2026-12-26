@@ -89,11 +89,11 @@ const SparkLayer = GObject.registerClass({
 export class SparkMotion extends Motion {
     constructor(actor, env) {
         super(actor, env);
-        const {settings, strength, margins} = env;
+        const {settings, options, margins} = env;
         this._margins = margins;
         // the light takes half of the picture
         const size = 10 + 2 * settings.get_int('fx-particle-size');
-        this._sparks = new Sparks(strength, size);
+        this._sparks = new Sparks(options, size);
         this._picture = new SparkLayer(
             this._sparks, lightColor(settings), settings.get_string('fx-particle-shape') === 'square');
         this.layer.add_child(this._picture);

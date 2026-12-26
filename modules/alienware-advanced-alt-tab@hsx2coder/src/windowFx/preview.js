@@ -171,10 +171,10 @@ class Stage {
     _removeWindows() {
         this._move?.remove();
         this._move = null;
-        for (const actor of this._windows.get_children()) {
-            actor.remove_all_transitions();
-            actor.destroy();
-        }
+        // the end of an effect may touch both windows it runs on
+        const windows = this._windows.get_children();
+        windows.forEach(actor => actor.remove_all_transitions());
+        windows.forEach(actor => actor.destroy());
         this._window = null;
     }
 
@@ -260,6 +260,7 @@ class Stage {
         const move = startMove(pick.id, window, {
             settings: this._settings,
             strength: this._settings.get_int('fx-move-strength'),
+            options: pick.options,
             grab: [0.5, 0.04],
             margins: [0, 0, 0, 0],
             onSettled: () => onSettled(),

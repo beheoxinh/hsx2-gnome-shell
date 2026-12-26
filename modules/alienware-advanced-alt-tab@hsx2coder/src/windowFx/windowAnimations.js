@@ -18,6 +18,13 @@ import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 
 import {REST, pickEffect} from './catalog.js';
 import {enter, leave, resize} from './player.js';
+import {isMove} from './windowMoves.js';
+
+/**
+ * Longest change of size, ms, for a window that is being dragged: as long as
+ * in GNOME. Until it is over the window is not where the hand has it.
+ */
+const DRAGGED_TIME = 250;
 
 /** private parts of WindowManager this file relies on */
 const NEEDED = [
@@ -38,6 +45,7 @@ export class WindowAnimations {
         // actor -> name of the *Done() method that ends its effect
         this._running = new Map();
         this._sizeChange = new WeakMap();
+        this._dragged = null;
         this._started = false;
     }
 
@@ -64,11 +72,22 @@ export class WindowAnimations {
             'size-change', guard((actor, change) => this._sizeChange.set(actor, change)),
             'size-changed', guard(this._sizeChanged),
             this);
+        global.display.connectObject(
+            'grab-op-begin', (_d, window, op) => (this._dragged = isMove(op) ? window : null),
+            'grab-op-end', () => (this._dragged = null),
+            this);
+    }
+
+    /** whether an effect runs on this window */
+    busy(actor) {
+        return this._running.has(actor);
     }
 
     stop() {
         this._started = false;
         global.window_manager.disconnectObject(this);
+        global.display.disconnectObject(this);
+        this._dragged = null;
         for (const actor of [...this._running.keys()])
             this._finish(actor);
     }
@@ -198,6 +217,26 @@ export class WindowAnimations {
             return;
         clone.remove_all_transitions();
 
-        resize(actor, clone, actor.metaWindow.get_frame_rect(), pick, this._env(actor));
+        const window = actor.metaWindow;
+        const dragged = window === this._dragged;
+        if (dragged)
+            keepWith(clone, actor);
+        resize(actor, clone, window.get_frame_rect(), dragged ? hurried(pick) : pick, this._env(actor));
     }
+}
+
+/** out of the maximized state by dragging: soon in the hand, and all of it at once */
+const hurried = ({effect, time, ...pick}) =>
+    ({...pick, effect: {...effect, perAxis: false}, time: Math.min(time, DRAGGED_TIME)});
+
+/**
+ * The old look goes to a place on the screen that is fixed when the size
+ * changes, while the window moves on with the pointer. Without this there are
+ * two windows, one of them left behind.
+ */
+function keepWith(clone, actor) {
+    const {x, y} = actor;
+    actor.connectObject('notify::allocation', () => {
+        clone.set({translation_x: actor.x - x, translation_y: actor.y - y});
+    }, clone);
 }

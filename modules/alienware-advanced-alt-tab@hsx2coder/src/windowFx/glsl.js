@@ -5,7 +5,8 @@
  *
  * Units are logical px with the origin at the top left of the texture, which
  * is the window plus `pad` px on every side. progress 0 must give back the
- * window unchanged and 1 must give nothing.
+ * window unchanged and 1 must give nothing, whatever the options are:
+ * fx_opt_<name> is the option <name> of the effect in options.js.
  *
  * Colours stay premultiplied from the texture to the screen. The blend string
  * in shell-glsl-effect.c reads like straight alpha, but that is not what GNOME
@@ -17,6 +18,7 @@ import {GLITCH, MATRIX, PORTAL, SCAN, SHINE, TUBE} from './glslLight.js';
 import {
     BLINDS, HEXAGONS, JELLY, PLANE, PLANE_DECLARATIONS, RIPPLE, ROLL, SHOCK,
 } from './glslShape.js';
+import {automaticOptions} from './options.js';
 import {createTurn} from './plane.js';
 
 const COMMON = `
@@ -65,21 +67,21 @@ cogl_color_out = color * cogl_color_in.a;
 // a grain shrinks away when `t` passes its noise value; whole clumps go first
 const DISSOLVE = `
 vec2 g = p / fx_grain;
-float n = mix(fx_noise(((floor(g) + 0.5) * fx_grain + fx_seed) / 70.0), fx_hash(floor(g) + fx_seed), 0.5);
+float n = mix(fx_noise(((floor(g) + 0.5) * fx_grain + fx_seed) / fx_opt_clumps), fx_hash(floor(g) + fx_seed), 0.5);
 float t = fx_progress * 1.45;
 float radius = 0.85 * smoothstep(t - 0.45, t, n);
 color = fx_sample(p) * (1.0 - smoothstep(radius - 0.12, radius, fx_reach(fract(g) - 0.5)));
 `;
 
 const BURN = `
-float n = 0.65 * fx_noise((p + fx_seed) / 110.0) + 0.25 * fx_noise((p + fx_seed) / 28.0)
+float n = 0.65 * fx_noise((p + fx_seed) / fx_opt_clumps) + 0.25 * fx_noise((p + fx_seed) * 4.0 / fx_opt_clumps)
         + 0.10 * fx_hash(floor(p / fx_grain) + fx_seed);
 float t = fx_progress * 1.2;
 float d = n - t + 0.2;
 color = fx_sample(p);
 float keep = smoothstep(0.0, 0.03, d);
 // at progress 0 the smallest d is 0.2: outside both the glow and the char
-float glow = 1.0 - smoothstep(0.0, 0.10, d);
+float glow = 1.0 - smoothstep(0.0, max(0.001 * fx_opt_ember, 0.001), d);
 float burnt = 1.0 - smoothstep(0.05, 0.19, d);
 vec3 ember = mix(vec3(1.0, 0.25, 0.02), vec3(1.0, 0.85, 0.35), glow);
 color.rgb *= 1.0 - 0.75 * burnt;
@@ -200,7 +202,7 @@ ${SOFT_BORDER}
 `;
 
 const MOSAIC = `
-float size = max(1.0, 56.0 * fx_progress * fx_progress);
+float size = max(1.0, fx_opt_tile * fx_progress * fx_progress);
 vec2 q = size > 1.5 ? (floor((p - fx_rect.xy) / size) + 0.5) * size + fx_rect.xy : p;
 float gone = fx_hash(floor((p - fx_rect.xy) / size) + fx_seed);
 float t = smoothstep(0.35, 1.0, fx_progress) * 1.2;
@@ -209,34 +211,41 @@ color = fx_sample(q) * smoothstep(t - 0.2, t, gone);
 
 const MELT = `
 float column = floor(p.x / max(2.0, fx_grain));
-float late = 0.55 * fx_noise(vec2(column * 0.11, fx_seed)) + 0.15 * fx_hash(vec2(column, fx_seed));
-float flow = max(0.0, fx_progress * 1.7 - late);
+float uneven = 0.01 * fx_opt_uneven;
+float late = uneven * fx_noise(vec2(column * 0.11, fx_seed)) + 0.15 * fx_hash(vec2(column, fx_seed));
+float flow = max(0.0, fx_progress * (1.15 + uneven) - late);
 float y = p.y - flow * flow * fx_rect.w * 1.02;
 color = y < fx_rect.y - 2.0 ? vec4(0.0) : fx_sample(vec2(p.x, y));
 color *= 1.0 - smoothstep(0.75, 1.0, fx_progress);
 `;
 
-const program = (body, declarations = '', pad = 0) =>
-    ({declarations: COMMON + declarations, code: BEGIN + body + EMIT, pad});
+/** names of the options a shader reads */
+const optionsIn = body => [...new Set([...body.matchAll(/fx_opt_(\w+)/g)].map(([, name]) => name))];
 
-/** `pad` is the room around the window, px */
+const program = (body, declarations = '', pad = 0) => {
+    const options = optionsIn(body);
+    const uniforms = options.map(name => `uniform float fx_opt_${name};\n`).join('');
+    return {declarations: COMMON + uniforms + declarations, code: BEGIN + body + EMIT, pad, options};
+};
+
+/** `pad` is the room around the window, px, or a function from the options to it */
 export const PROGRAMS = {
     dissolve: program(DISSOLVE),
     burn: program(BURN),
     mosaic: program(MOSAIC),
     melt: program(MELT),
-    blow: program(BLOW, BLOW_DECLARATIONS, 120),
+    blow: program(BLOW, BLOW_DECLARATIONS, ({distance}) => Math.max(120, Math.min(280, 0.8 * distance))),
     burst: program(burst(GRAIN), PARTICLES_DECLARATIONS, 120),
     shatter: program(burst(SHARD), PARTICLES_DECLARATIONS, 120),
     portal: program(PORTAL),
     scan: program(SCAN),
     tube: program(TUBE),
     matrix: program(MATRIX),
-    glitch: program(GLITCH, '', 80),
+    glitch: program(GLITCH, '', ({slip}) => Math.max(80, 0.6 * slip)),
     shine: program(SHINE),
-    ripple: program(RIPPLE, '', 30),
+    ripple: program(RIPPLE, '', ({height}) => height + 4),
     shock: program(SHOCK),
-    jelly: program(JELLY, '', 40),
+    jelly: program(JELLY, '', ({height}) => height + 4),
     hexagons: program(HEXAGONS),
     blinds: program(BLINDS),
     roll: program(ROLL),
@@ -255,10 +264,13 @@ const DELAY = 0.35;
 /** share of the clock the start needs to cross the window */
 const SPAN = 1.1;
 
+const DEG = Math.PI / 180;
+
+/** `tumble` is how far the layers turn at random, `swirl` all of them the same way */
 const BURSTS = {
-    scatter: {spread: 0.7, swirl: 0, fall: 0},
-    vortex: {spread: -1, swirl: 3, fall: 0},
-    shatter: {spread: 0.35, swirl: 0, fall: 260},
+    scatter: ({distance, turn}) => ({spread: distance / 100, swirl: 0, tumble: 2 * turn * DEG, fall: 0}),
+    vortex: ({turn}) => ({spread: -1, swirl: turn * DEG, tumble: 0.5, fall: 0}),
+    shatter: ({distance, fall}) => ({spread: distance / 100, swirl: 0, tumble: 0.5, fall}),
 };
 
 /**
@@ -267,36 +279,38 @@ const BURSTS = {
  * @param {string} shader - dust, smoke, scatter, vortex or shatter
  * @param {number[]} rect - window in the texture: x, y, width, height
  * @param {'left'|'right'} direction - where dust is blown to
+ * @param {object} options - of the effect, from options.js
  * @param {Function} random - 0..1, Math.random outside the tests
  * @returns {{uniforms: object, uniformsAt: Function|null}|null} `uniformsAt`
  *   gives the uniforms that change with the progress; null for the effects
  *   without particles
  */
-export function createParticles(shader, rect, direction, random = Math.random) {
+export function createParticles(shader, rect, direction, options = automaticOptions(shader), random = Math.random) {
     const [x, y, width, height] = rect;
     const layers = Array.from({length: LAYERS}, () =>
         ({start: DELAY * random(), speed: random(), side: random() - 0.5, turn: random()}));
 
     if (shader in BURSTS) {
-        const {spread, swirl, fall} = BURSTS[shader];
+        const {spread, swirl, tumble, fall} = BURSTS[shader](options);
         const layersAt = progress => layers.flatMap(({start, speed, side, turn}) => {
             const age = Math.max(progress * (1 + DELAY) - start, 0);
             const grow = Math.max(1 + spread * (0.5 + 0.5 * speed) * age * age, 0.02);
-            const angle = swirl * (0.6 + 0.4 * turn) * age * age + side * 0.5 * age;
+            const angle = swirl * (0.6 + 0.4 * turn) * age * age + side * tumble * age;
             return [Math.cos(angle) / grow, Math.sin(angle) / grow, age, fall * age * age];
         });
         return {uniforms: {}, uniformsAt: progress => ({fx_layer: layersAt(progress)})};
     }
 
     // the start enters at the edge the wind blows towards
+    const {distance} = options;
     let wind, front, frontStart;
     if (shader === 'smoke') {
-        wind = [0, -150];
+        wind = [0, -distance];
         front = [0, SPAN / height];
         frontStart = -front[1] * y;
     } else if (shader === 'dust') {
         const left = direction === 'left';
-        wind = [left ? -150 : 150, -45];
+        wind = [left ? -distance : distance, -0.3 * distance];
         front = [(left ? 1 : -1) * SPAN / width, 0];
         frontStart = -front[0] * (left ? x : x + width);
     } else {
@@ -304,8 +318,9 @@ export function createParticles(shader, rect, direction, random = Math.random) {
     }
     const flat = layers.flatMap(({start, speed, side}) => {
         const along = 0.4 + 0.6 * speed;
-        const vx = wind[0] * along - wind[1] * side * 0.7;
-        const vy = wind[1] * along + wind[0] * side * 0.7;
+        const aside = side * options.spread / 100;
+        const vx = wind[0] * along - wind[1] * aside;
+        const vy = wind[1] * along + wind[0] * aside;
         return [vx, vy, start, Math.min(front[0] * vx + front[1] * vy, 0)];
     });
     return {
@@ -318,6 +333,7 @@ export function createParticles(shader, rect, direction, random = Math.random) {
 }
 
 /** What only some shaders need, as from createParticles(). */
-export function extraUniforms(shader, rect, direction) {
-    return createParticles(shader, rect, direction) ?? createTurn(shader, rect) ?? {uniforms: {}, uniformsAt: null};
+export function extraUniforms(shader, rect, direction, options) {
+    return createParticles(shader, rect, direction, options) ?? createTurn(shader, rect, options) ??
+        {uniforms: {}, uniformsAt: null};
 }

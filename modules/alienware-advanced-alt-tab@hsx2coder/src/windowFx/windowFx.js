@@ -64,6 +64,7 @@ export class WindowFx {
             this._moves = new WindowMoves(this._settings, {
                 before: actor => this._glow?.hold(actor),
                 after: actor => this._glow?.release(actor),
+                busy: actor => this._animations?.busy(actor) ?? false,
             });
             this._moves.start();
         } else if (!moves && this._moves) {

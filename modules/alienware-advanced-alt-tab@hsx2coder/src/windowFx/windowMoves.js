@@ -15,12 +15,17 @@ import {pickEffect} from './catalog.js';
 import {startMove} from './moveEffects.js';
 
 const MOVE_OPS = [Meta.GrabOp.MOVING, Meta.GrabOp.MOVING_UNCONSTRAINED, Meta.GrabOp.KEYBOARD_MOVING];
+/** @param {Meta.GrabOp} op */
+export const isMove = op => MOVE_OPS.includes(op);
+
+const share = (v, size) => Math.max(0, Math.min(1, v / size));
 
 export class WindowMoves {
     /**
      * @param {Gio.Settings} settings - Windows FX settings
-     * @param {{before: Function, after: Function}} hooks - called with the actor
-     *   when it starts to bend, and when any effect is over
+     * @param {{before: Function, after: Function, busy: Function}} hooks - called
+     *   with the actor when it starts to bend, when any effect is over, and to
+     *   ask whether another effect of ours has it
      */
     constructor(settings, hooks) {
         this._settings = settings;
@@ -43,12 +48,16 @@ export class WindowMoves {
         }, this);
         // the overview draws clones of the windows: show them at rest
         Main.overview.connectObject('showing', () => this.dropAll(), this);
+        // the next drag takes over an effect that has not come to rest yet,
+        // which would then be the one from before the change
+        this._settings.connectObject('changed', () => this.dropAll(), this);
     }
 
     stop() {
         global.display.disconnectObject(this);
         global.window_manager.disconnectObject(this);
         Main.overview.disconnectObject(this);
+        this._settings.disconnectObject(this);
         this.dropAll();
     }
 
@@ -72,7 +81,7 @@ export class WindowMoves {
 
     _begin(window, op) {
         // dash-to-panel emits this signal by hand with no window
-        if (!window || !MOVE_OPS.includes(op) || window.fullscreen ||
+        if (!window || !isMove(op) || window.fullscreen ||
             !St.Settings.get().enable_animations)
             return;
         const actor = window.get_compositor_private();
@@ -93,7 +102,8 @@ export class WindowMoves {
         }
         [entry.x, entry.y, entry.width, entry.height] = [actor.x, actor.y, actor.width, actor.height];
         const [px, py] = global.get_pointer();
-        entry.grab = [(px - entry.x) / entry.width, (py - entry.y) / entry.height];
+        // "Move" in the window menu starts from outside of the window
+        entry.grab = [share(px - entry.x, entry.width), share(py - entry.y, entry.height)];
         entry.effect?.grab(entry.grab);
     }
 
@@ -129,12 +139,15 @@ export class WindowMoves {
             return;
         if (!entry.effect) {
             const pick = pickEffect(this._settings, 'move');
-            // GNOME may still be animating it, out of the maximized state for one
-            if (!entry.grab || !pick || actor.get_transition('scale-x'))
+            // it may still be on its way out of the maximized state for one:
+            // both would scale it
+            if (!entry.grab || !pick || this._hooks.busy(actor) ||
+                actor.get_transition('scale-x') || actor.get_transition('scale-y'))
                 return;
             entry.effect = startMove(pick.id, actor, {
                 settings: this._settings,
                 strength: this._settings.get_int('fx-move-strength'),
+                options: pick.options,
                 grab: entry.grab,
                 margins: shadowMargins(actor.metaWindow),
                 onSettled: () => this.drop(actor),

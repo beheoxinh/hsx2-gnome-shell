@@ -3,9 +3,11 @@
 import Adw from 'gi://Adw';
 import Gdk from 'gi://Gdk';
 import Gio from 'gi://Gio';
+import GLib from 'gi://GLib';
 import Gtk from 'gi://Gtk';
 
 import {parseColor} from './glow.js';
+import {isSet, readOptions, writeOption} from './options.js';
 
 const BIND = Gio.SettingsBindFlags.DEFAULT;
 
@@ -19,12 +21,14 @@ export function follow(settings, keys, widget, update) {
     update();
 }
 
-export function numberRow(settings, key, title, subtitle, [lower, upper, step]) {
-    const row = new Adw.SpinRow({
-        title,
-        subtitle,
-        adjustment: new Gtk.Adjustment({lower, upper, step_increment: step, page_increment: step * 5}),
-    });
+const spinRow = (title, subtitle, [lower, upper, step]) => new Adw.SpinRow({
+    title,
+    subtitle,
+    adjustment: new Gtk.Adjustment({lower, upper, step_increment: step, page_increment: step * 5}),
+});
+
+export function numberRow(settings, key, title, subtitle, range) {
+    const row = spinRow(title, subtitle, range);
     settings.bind(key, row, 'value', BIND);
     return row;
 }
@@ -97,33 +101,92 @@ export function choiceDropDown(settings, key, choices) {
 }
 
 /**
- * One toggle per choice, all in sight, for a key that holds one id.
+ * One toggle per choice, all in sight.
  *
- * @param {Gio.Settings} settings
- * @param {string} key
- * @param {{id: string, label: string}[]} choices
+ * @param {{id: string|number, label: string}[]} choices
  * @param {number} columns
+ * @param {Function} onChosen - called with the id of the one that is now on
+ * @returns {{grid: Gtk.Grid, show: Function}} show(id) switches that one on,
+ *   and all off for an id that is not there
  */
-export function choiceGrid(settings, key, choices, columns) {
+function toggles(choices, columns, onChosen) {
     const grid = new Gtk.Grid({column_homogeneous: true, column_spacing: 6, row_spacing: 6});
     const buttons = new Map();
     let group = null;
     choices.forEach(({id, label}, i) => {
         const button = new Gtk.ToggleButton({label, group, hexpand: true, can_shrink: true});
         group ??= button;
-        button.connect('toggled', () => {
-            if (button.active && settings.get_string(key) !== id)
-                settings.set_string(key, id);
-        });
+        button.connect('toggled', () => button.active && onChosen(id));
         buttons.set(id, button);
         grid.attach(button, i % columns, Math.floor(i / columns), 1, 1);
     });
-    follow(settings, [key], grid, () => {
-        const chosen = buttons.get(settings.get_string(key));
+    const show = id => {
+        const chosen = buttons.get(id);
         if (chosen)
             chosen.active = true;
-        else // an id this build does not know
+        else
             buttons.forEach(button => (button.active = false));
+    };
+    return {grid, show};
+}
+
+/** The toggles for a key that holds one id. Parameters as for toggles(). */
+export function choiceGrid(settings, key, choices, columns) {
+    const {grid, show} = toggles(choices, columns, id => {
+        if (settings.get_string(key) !== id)
+            settings.set_string(key, id);
     });
+    // an id this build does not know leaves all of them off
+    follow(settings, [key], grid, () => show(settings.get_string(key)));
     return grid;
+}
+
+const UNITS = {
+    'px': 'In pixels', '%': 'In percent', '°': 'In degrees', 'ms': 'In milliseconds',
+};
+
+/**
+ * A row for one option of one effect, see options.js. It shows the value in
+ * use; a button makes one that was set automatic again.
+ *
+ * @param {Gio.Settings} settings
+ * @param {string[]} path - component, effect and name of the option
+ * @param {object} option - entry of OPTIONS
+ * @param {Function} _ - gettext
+ * @returns {{row: Adw.PreferencesRow, update: Function}} update() after a
+ *   change of the settings
+ */
+export function optionRow(settings, path, option, _) {
+    const [component, id, name] = path;
+    const {title, choices, unit, note, min, max, step} = option;
+    const current = () => readOptions(settings, component, id)[name];
+    const store = value => writeOption(settings, ...path, value, all => new GLib.Variant('a{si}', all));
+    const choose = value => value !== current() && store(value);
+    const automatic = new Gtk.Button({
+        icon_name: 'edit-undo-symbolic', tooltip_text: _('Automatic'), valign: Gtk.Align.CENTER,
+        css_classes: ['flat'],
+    });
+    automatic.connect('clicked', () => store(null));
+
+    let row, show;
+    if (choices) {
+        row = new Adw.ActionRow({title: _(title)});
+        const {grid, show: showChoice} = toggles(
+            choices.map((label, index) => ({id: index, label: _(label)})), choices.length, choose);
+        grid.valign = Gtk.Align.CENTER;
+        row.add_suffix(grid);
+        show = showChoice;
+    } else {
+        const about = [UNITS[unit], note].filter(Boolean).map(text => _(text)).join(' · ');
+        row = spinRow(_(title), about, [min, max, step]);
+        row.connect('notify::value', () => choose(Math.round(row.value)));
+        show = value => (row.value = value);
+        row.add_suffix(automatic);
+    }
+    const update = () => {
+        show(current());
+        automatic.visible = isSet(settings, ...path);
+    };
+    update();
+    return {row, update};
 }
