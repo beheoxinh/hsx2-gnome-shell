@@ -296,6 +296,7 @@ export const Panel = GObject.registerClass(
       this._elasticCenteringEnabled = SETTINGS.get_boolean(
         'taskbar-overflow-elastic-centering',
       )
+      this._readTaskbarWidthSettings()
       this.geom = this.getGeometry()
 
       // Create a wrapper around the real showAppsIcon in order to add a popupMenu. Most of
@@ -878,6 +879,19 @@ export const Panel = GObject.registerClass(
         [
           SETTINGS,
           [
+            'changed::taskbar-width-limit',
+            'changed::taskbar-width-limit-icons',
+            'changed::taskbar-width-limit-percent',
+            'changed::taskbar-side-gap',
+          ],
+          () => {
+            this._readTaskbarWidthSettings()
+            this.queue_relayout()
+          },
+        ],
+        [
+          SETTINGS,
+          [
             'changed::showdesktop-button-width',
             'changed::trans-use-custom-bg',
             'changed::desktop-line-use-custom-color',
@@ -971,11 +985,21 @@ export const Panel = GObject.registerClass(
         `${geom?.outerSize}:${geom?.innerSize}:${geom?.iconSize}:${geom?.dynamic}:${geom?.dockMode}`
     }
 
+    _readTaskbarWidthSettings() {
+      this._taskbarWidthSettings = {
+        mode: SETTINGS.get_string('taskbar-width-limit'),
+        icons: SETTINGS.get_int('taskbar-width-limit-icons'),
+        percent: SETTINGS.get_int('taskbar-width-limit-percent'),
+        gap: SETTINGS.get_int('taskbar-side-gap'),
+      }
+    }
+
     _resetGeometry(forceIconReset = true) {
       this._setPanelBoxStyle()
       this._elasticCenteringEnabled = SETTINGS.get_boolean(
         'taskbar-overflow-elastic-centering',
       )
+      this._readTaskbarWidthSettings()
       this.geom = this.getGeometry()
       const nextSig = this._computeGeomSignature(this.geom)
       const iconsNeedReset = forceIconReset || this._lastResetGeomSig !== nextSig
@@ -1164,6 +1188,15 @@ export const Panel = GObject.registerClass(
       let varSize = box[this.varCoord.c2] - box[this.varCoord.c1]
       let fixedSize = box[this.fixedCoord.c2] - box[this.fixedCoord.c1]
       let panelAlloc = new Clutter.ActorBox()
+      const taskbarActor = this.taskbar?.actor
+      const widthLimit =
+        this.taskbar?.getWidthLimit(varSize - this.geom.varPadding * 2) ??
+        Infinity
+      // free space kept around the taskbar; a dynamic panel is as long as its
+      // content, so there is nothing to keep clear of
+      const sideGap = this.geom.dynamic
+        ? 0
+        : (this._taskbarWidthSettings?.gap ?? 0) * Utils.getScaleFactor()
       let assignGroupSize = (group, update) => {
         group.size = 0
         group.tlOffset = 0
@@ -1180,6 +1213,8 @@ export const Panel = GObject.registerClass(
               0,
               'panel-element-nat',
             )
+            if (element.actor === taskbarActor)
+              element.natSize = Math.min(element.natSize, widthLimit)
           }
 
           if (!group.isCentered || Pos.checkIfCentered(element.position)) {
@@ -1244,6 +1279,11 @@ export const Panel = GObject.registerClass(
           const elasticEnabled = Boolean(this._elasticCenteringEnabled)
           const initialGroupSize = group.size
           const initialNatSize = expandable.natSize
+          if (expandable.actor === taskbarActor) {
+            tlSize += sideGap
+            brSize += sideGap
+          }
+
           const layout = computeElasticCenterLayout({
             tlLimit,
             brLimit,
@@ -1278,7 +1318,19 @@ export const Panel = GObject.registerClass(
               maxAvail =
                 brLimit - tlLimit - (tlSize + brSize) - nonExpandableInGroup
             }
-            this._taskbarAvailableVarSize = Math.max(0, maxAvail)
+            this._taskbarAvailableVarSize = Math.max(
+              0,
+              Math.min(maxAvail, widthLimit),
+            )
+            // The taskbar's own box can stay the same while its budget grows
+            // (a neighbor shrank and the hidden icons would fit again), and
+            // then its vfunc_allocate is not called: ask for the layout here.
+            const lastAvail = this.taskbar._lastLayoutAvail
+            if (
+              lastAvail !== undefined &&
+              Math.abs(this._taskbarAvailableVarSize - lastAvail) > 1
+            )
+              this.taskbar._scheduleOverflowLayout()
           }
 
           if (layout.adjustedExpandableNatSize !== initialNatSize) {

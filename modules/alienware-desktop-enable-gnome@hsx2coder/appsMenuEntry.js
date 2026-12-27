@@ -65,9 +65,10 @@ export class AppsMenuEntry {
     }
 
     _sync(menu) {
-        // Only icons that stand for an app (grid, dash, taskbar), not the
-        // alt-tab switcher, which closes before a menu action could run.
-        if (!(menu.sourceActor instanceof AppDisplay.AppIcon))
+        // Only icons that stand for an app (grid, dash, taskbar, and the rows
+        // of the taskbar overflow fan), not the alt-tab switcher, which closes
+        // before a menu action could run.
+        if (!(menu.sourceActor instanceof AppDisplay.AppIcon) && !menu.sourceActor?.isAppMenuSource)
             return;
         let items = this._items.get(menu);
         if (!items) {
@@ -97,8 +98,11 @@ export class AppsMenuEntry {
         const create = needsDesktopFile(menu._app);
         items.edit.label.text = create ? 'Create Desktop' : 'Edit Desktop';
         items.edit.visible = (!!path || create) && this._settings.get_boolean(D.MENU_KEY);
-        // dash-to-panel's taskbar menu already has its own App Property item.
-        items.property.visible = !!menu._app && !menu._appPropertyItem &&
-            this._settings.get_boolean(D.PROPERTY_KEY);
+        // dash-to-panel's taskbar menu already has its own App Property item;
+        // the same switch decides whether that one is shown.
+        const showProperty = !!menu._app && this._settings.get_boolean(D.PROPERTY_KEY);
+        items.property.visible = showProperty && !menu._appPropertyItem;
+        if (menu._appPropertyItem)
+            menu._appPropertyItem.visible = showProperty;
     }
 }

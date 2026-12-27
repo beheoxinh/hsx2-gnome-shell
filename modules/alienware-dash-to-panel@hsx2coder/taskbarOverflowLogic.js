@@ -134,6 +134,34 @@ export function computeElasticCenterLayout({
 }
 
 /**
+ * The longest the user lets the taskbar be, in stage pixels. Infinity: only the
+ * free space on the panel limits it.
+ *
+ * @param {object} params
+ * @param {string} params.mode - 'NONE', 'ICONS' or 'PERCENT'
+ * @param {number} params.iconsSize - length of the icons that fit the limit
+ * @param {number} params.controlsSize - overflow controls shown next to them
+ * @param {number} params.dividerSize - pinned/running divider
+ * @param {number} params.percent - share of the panel
+ * @param {number} params.panelLength
+ * @returns {number}
+ */
+export function computeTaskbarWidthLimit({
+    mode = 'NONE',
+    iconsSize = 0,
+    controlsSize = 0,
+    dividerSize = 0,
+    percent = 100,
+    panelLength = 0,
+}) {
+    if (mode === 'ICONS' && iconsSize > 0)
+        return Math.ceil(iconsSize + Math.max(0, controlsSize) + Math.max(0, dividerSize));
+    if (mode === 'PERCENT' && panelLength > 0)
+        return Math.round(panelLength * Math.min(100, Math.max(0, percent)) / 100);
+    return Infinity;
+}
+
+/**
  * 3-stage Elastic Squeeze:
  * Stage 0: Everything fits at base dimensions.
  * Stage 1: Compress margin first, then padding, preserving baseIconSize.

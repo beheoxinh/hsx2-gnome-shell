@@ -49,6 +49,7 @@ import {
   partitionStackedFanItems,
   computePageSnapState,
   computePageSnapTarget,
+  computeTaskbarWidthLimit,
   aggregateHiddenNotifications,
 } from './taskbarOverflowLogic.js'
 
@@ -88,6 +89,8 @@ export function resetHotkeyAppNumbers() {
 export const DASH_ANIMATION_TIME = 0.2 // Dash.DASH_ANIMATION_TIME is now private
 const DASH_ITEM_HOVER_TIMEOUT = 0.3 // Dash.DASH_ITEM_HOVER_TIMEOUT is now private
 export const MIN_ICON_SIZE = 4
+const PINNED_DIVIDER_SIZE = 10
+const MIN_STACK_TRIGGER_SIZE = 56
 
 const T1 = 'ensureAppIconVisibilityTimeout'
 const T2 = 'showLabelTimeout'
@@ -747,6 +750,7 @@ export const Taskbar = class extends EventEmitter {
     this._notifSubIds = new Map()
     this._overflowLaterId = 0
     this._pageSnapRefreshLaterId = 0
+    this._cloneSyncLaterId = 0
     this._overflowDirty = true
     this._lastLayoutAvail = -1
     this._lastPageSnapUpper = -1
@@ -809,6 +813,9 @@ export const Taskbar = class extends EventEmitter {
     // ran them for a dead taskbar ("Invalid work id N" + JS stack trace in
     // the journal, once per leaked panel). Tie their lifetime to _box.
     this._box.connect('destroy', () => {
+      // no icon row, nothing left to lay out: signals that still arrive (the
+      // shell closing its windows) must not queue more work
+      this._destroyed = true
       this._workId = null
       this._disconnectWorkspaceSignals()
       if (this._overflowLaterId) {
@@ -822,6 +829,10 @@ export const Taskbar = class extends EventEmitter {
       if (this._container?._fadeStyleLaterId) {
         global.compositor.get_laters().remove(this._container._fadeStyleLaterId)
         this._container._fadeStyleLaterId = 0
+      }
+      if (this._cloneSyncLaterId) {
+        global.compositor.get_laters().remove(this._cloneSyncLaterId)
+        this._cloneSyncLaterId = 0
       }
     })
 
@@ -843,6 +854,11 @@ export const Taskbar = class extends EventEmitter {
       ],
       [this.dtpPanel.panel, 'notify::height', () => this._queueRedisplay()],
       [this.dtpPanel.panel, 'notify::width', () => this._queueRedisplay()],
+      // The taskbar (or its icon row) moving takes no icon's own allocation
+      // with it.
+      [this.actor, 'notify::allocation', () => this._scheduleCloneSync()],
+      [this._scrollView, 'notify::allocation', () => this._scheduleCloneSync()],
+      [this._box, 'notify::allocation', () => this._scheduleCloneSync()],
       [
         this._appSystem,
         'installed-changed',
@@ -1012,6 +1028,10 @@ export const Taskbar = class extends EventEmitter {
       global.compositor.get_laters().remove(this._container._fadeStyleLaterId)
       this._container._fadeStyleLaterId = 0
     }
+    if (this._cloneSyncLaterId) {
+      global.compositor.get_laters().remove(this._cloneSyncLaterId)
+      this._cloneSyncLaterId = 0
+    }
 
     this._clearNotifSubscriptions()
     this._dividerTargetItem = null
@@ -1122,6 +1142,42 @@ export const Taskbar = class extends EventEmitter {
         }
       } catch (_) {}
     })
+  }
+
+  // The raised clones of the hover animation sit in Main.uiGroup, at the place
+  // their icon had. Follow the icons once a layout change has settled.
+  _scheduleCloneSync() {
+    if (this._destroyed || this._cloneSyncLaterId) return
+    if (!this._getTaskbarIcons().some((item) => item._raisedClone)) return
+
+    this._cloneSyncLaterId = global.compositor.get_laters().add(
+      Meta.LaterType.BEFORE_REDRAW,
+      () => {
+        this._cloneSyncLaterId = 0
+        this._syncRaisedClones()
+        return GLib.SOURCE_REMOVE
+      },
+    )
+  }
+
+  _syncRaisedClones() {
+    let moved = false
+    for (const item of this._getTaskbarIcons())
+      if (item._raisedClone) moved = item._syncRaisedClone() || moved
+    if (!moved) return
+
+    // Another icon, or none, may be under the pointer now.
+    const [pointerX, pointerY] = global.get_pointer()
+    const [x, y] = this.actor.get_transformed_position()
+    const [width, height] = this.actor.get_transformed_size()
+    if (
+      pointerX >= x &&
+      pointerX < x + width &&
+      pointerY >= y &&
+      pointerY < y + height
+    )
+      this._updateIconAnimations(pointerX, pointerY)
+    else this._dropIconAnimations()
   }
 
   _onLeaveEvent(actor) {
@@ -3034,15 +3090,80 @@ export const Taskbar = class extends EventEmitter {
     this._overflowStackBtn.visible = hiddenDescriptors.length > 0
   }
 
-  _applyStackedFanPartition(descriptors, availableSize, slotSize, dividerWidth) {
-    const part = partitionStackedFanItems({
-      items: descriptors,
-      availableSize,
-      slotSize,
-      triggerSize: 56,
-      dividerSize: dividerWidth,
-      preferMru: Boolean(this._mruPriorityEnabled),
+  // Room the "+N" pill takes next to the icons, spacing included. It is wider
+  // than one icon and grows with its count.
+  _getStackTriggerSize() {
+    const [, natural] = this._overflowStackBtn[this.dtpPanel.sizeFunc](-1)
+    return Math.max(MIN_STACK_TRIGGER_SIZE, Math.ceil(natural) + 4)
+  }
+
+  // The longest the user lets the taskbar be (Infinity without a limit). Asked
+  // by the panel while it allocates, so it only reads what is already known.
+  getWidthLimit(panelLength) {
+    const settings = this.dtpPanel._taskbarWidthSettings
+    if (!settings || settings.mode === 'NONE') return Infinity
+
+    let iconsSize = 0
+    let controlsSize = 0
+    if (settings.mode === 'ICONS') {
+      const items = this._getTaskbarIcons()
+      const count = Math.min(settings.icons, items.length)
+      const mode = this._getOverflowMode()
+      const slot = this._getBaseSlotSize()
+      // Icons are measured as they are now, squeezed or not. The limit is in
+      // full-size icons, else squeezing would shorten it and squeeze again.
+      const currentSlot =
+        mode === OverflowMode.ELASTIC_SQUEEZE && this._squeezeState?.isSqueezed
+          ? this._squeezeState.slotSize
+          : slot
+      let extra = 0 // what an icon takes beyond its slot (style, window title)
+      for (let i = 0; i < count; i++) {
+        const measured = items[i]._dtpLastSlotWidth
+        if (measured) extra = Math.max(0, measured - currentSlot)
+        iconsSize += slot + extra
+      }
+
+      if (items.length > count) {
+        if (mode === OverflowMode.STACKED_FAN)
+          controlsSize = this._getStackTriggerSize()
+        else if (mode === OverflowMode.PAGE_SNAP)
+          controlsSize = [this._prevChevronBtn, this._nextChevronBtn].reduce(
+            (size, btn) => size + btn[this.dtpPanel.sizeFunc](-1)[1] + 4,
+            0,
+          )
+      }
+    }
+
+    return computeTaskbarWidthLimit({
+      mode: settings.mode,
+      iconsSize,
+      controlsSize,
+      dividerSize: this._dividerEnabled ? PINNED_DIVIDER_SIZE : 0,
+      percent: settings.percent,
+      panelLength,
     })
+  }
+
+  _applyStackedFanPartition(descriptors, availableSize, slotSize, dividerWidth) {
+    const partition = (triggerSize) =>
+      partitionStackedFanItems({
+        items: descriptors,
+        availableSize,
+        slotSize,
+        triggerSize,
+        dividerSize: dividerWidth,
+        preferMru: Boolean(this._mruPriorityEnabled),
+      })
+
+    // The pill's width is only known once it shows its count, so make room for
+    // the real one in a second pass when it turns out wider.
+    let triggerSize = this._getStackTriggerSize()
+    let part = partition(triggerSize)
+    if (part.showTrigger) {
+      this._updateOverflowStackButton(part.hiddenItems)
+      const needed = this._getStackTriggerSize()
+      if (needed > triggerSize) part = partition(needed)
+    }
 
     const visibleSet = new Set(part.visibleItems.map((d) => d.itemContainer))
     let visibilityChanged = false
@@ -3321,7 +3442,7 @@ export const Taskbar = class extends EventEmitter {
 
     const mode = this._getOverflowMode()
     const dividerEnabled = Boolean(this._dividerEnabled)
-    const dividerWidth = dividerEnabled ? 10 : 0
+    const dividerWidth = dividerEnabled ? PINNED_DIVIDER_SIZE : 0
 
     if (mode === OverflowMode.NONE) {
       this._clearSqueezeState(true)
@@ -3586,33 +3707,45 @@ export const TaskbarItemContainer = GObject.registerClass(
         this._updateCloneContainerPosition(cloneContainer),
       )
 
-      // Update clone position when an item is added to / removed from the taskbar.
-      let taskbarBox = this.get_parent()
-      let taskbarBoxAllocationChangedId = taskbarBox.connect(
-        'notify::allocation',
-        () => this._updateCloneContainerPosition(cloneContainer),
+      // And when the icon moves inside the taskbar (added, removed, reordered
+      // neighbours). The taskbar moving as a whole is watched by Taskbar.
+      const itemAllocationChangedId = this.connect('notify::allocation', () =>
+        this._dtpTaskbar?._scheduleCloneSync(),
       )
 
       // The clone itself
       this._raisedClone = cloneButton.child
+      this._raisedCloneContainer = cloneContainer
+      _watchDestroy(cloneContainer)
       this._raisedClone.connect('destroy', () => {
-        // the scrollview or taskbar box may already be disposed (taskbar teardown),
+        // the scrollview or the item may already be disposed (taskbar teardown),
         // and then their handler ids are gone too
         try {
           adjustment.disconnect(adjustmentChangedId)
         } catch (_) {}
         try {
-          taskbarBox.disconnect(taskbarBoxAllocationChangedId)
+          if (this._isDestroyed !== true) this.disconnect(itemAllocationChangedId)
         } catch (_) {}
         GLib.idle_add(GLib.PRIORITY_DEFAULT_IDLE, () => {
           if (_isSafeActor(cloneContainer)) cloneContainer.destroy()
           return GLib.SOURCE_REMOVE
         })
         delete this._raisedClone
+        delete this._raisedCloneContainer
       })
 
       if (this._raisedClone && this._raisedClone.source) this._raisedClone.source.opacity = 0
       Main.uiGroup.add_child(cloneContainer)
+    }
+
+    // Put the raised clone back over its icon. True when it had to move.
+    _syncRaisedClone() {
+      const container = this._raisedCloneContainer
+      if (!container || !_isSafeActor(container)) return false
+      const [x, y] = container.get_position()
+      this._updateCloneContainerPosition(container)
+      const [newX, newY] = container.get_position()
+      return Math.abs(newX - x) > 0.5 || Math.abs(newY - y) > 0.5
     }
 
     // Animate the clone.

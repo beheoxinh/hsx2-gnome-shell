@@ -14,6 +14,7 @@ import {
     aggregateHiddenNotifications,
     classifyFanPress,
     computeFanSizeMetrics,
+    computeTaskbarWidthLimit,
 } from '../modules/alienware-dash-to-panel@hsx2coder/taskbarOverflowLogic.js';
 
 function assertClose(assert, actual, expected, eps, msg) {
@@ -66,6 +67,27 @@ export function run({ assert, assertEqual }) {
             assertEqual(OverflowMode.STACKED_FAN, 'STACKED_FAN', 'STACKED_FAN');
             assertEqual(OverflowMode.PAGE_SNAP, 'PAGE_SNAP', 'PAGE_SNAP');
             assertEqual(OverflowMode.ELASTIC_SQUEEZE, 'ELASTIC_SQUEEZE', 'ELASTIC_SQUEEZE');
+        }],
+
+        // ── Taskbar width limit ────────────────────────────────────────────
+        ['computeTaskbarWidthLimit: no limit leaves only the panel space', () => {
+            assertEqual(computeTaskbarWidthLimit({}), Infinity, 'default');
+            assertEqual(computeTaskbarWidthLimit({mode: 'NONE', iconsSize: 100, panelLength: 1920}),
+                Infinity, 'NONE ignores the sizes');
+        }],
+        ['computeTaskbarWidthLimit: icons take their length plus controls and divider', () => {
+            assertEqual(computeTaskbarWidthLimit({mode: 'ICONS', iconsSize: 512}), 512, 'icons only');
+            assertEqual(computeTaskbarWidthLimit({
+                mode: 'ICONS', iconsSize: 512, controlsSize: 70, dividerSize: 10,
+            }), 592, 'with the overflow pill');
+            assertEqual(computeTaskbarWidthLimit({mode: 'ICONS', iconsSize: 0, controlsSize: 70}),
+                Infinity, 'an empty taskbar is not limited to its controls');
+        }],
+        ['computeTaskbarWidthLimit: percent of the panel length, kept within 0..100', () => {
+            assertEqual(computeTaskbarWidthLimit({mode: 'PERCENT', percent: 40, panelLength: 1920}), 768, '40%');
+            assertEqual(computeTaskbarWidthLimit({mode: 'PERCENT', percent: 140, panelLength: 1000}), 1000, 'capped');
+            assertEqual(computeTaskbarWidthLimit({mode: 'PERCENT', percent: 40, panelLength: 0}),
+                Infinity, 'no panel length yet');
         }],
 
         // ── 2. computeElasticCenterLayout ──────────────────────────────────

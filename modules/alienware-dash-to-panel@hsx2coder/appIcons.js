@@ -2164,11 +2164,11 @@ export class TaskbarSecondaryMenu extends AppMenu.AppMenu {
         this._quitFromTaskbar(true),
       )
 
-    if (source.app.state === Shell.AppState.RUNNING) {
-      // appsMenuEntry.js checks this to not add a second "App Property".
-      this._appPropertyItem = this.addAction(_('App Property'), () => this._showAppProperty(source))
-      this.addAction(_('Hide on Panel'), () => this._confirmHideApp(source.app))
-    }
+    // Created for every app, shown per open (updateQuitItems): the menu of a
+    // taskbar icon is built once and reused while the app starts and stops.
+    // appsMenuEntry.js checks _appPropertyItem to not add a second one.
+    this._appPropertyItem = this.addAction(_('App Property'), () => this._showAppProperty(source))
+    this._hideOnPanelItem = this.addAction(_('Hide on Panel'), () => this._confirmHideApp(source.app))
 
     // replace quit item
     delete this._quitItem
@@ -2253,14 +2253,25 @@ export class TaskbarSecondaryMenu extends AppMenu.AppMenu {
     }
   }
 
+  // What "Quit" closes: the windows this panel shows, or, when the app runs
+  // but none of them is here (workspace or monitor isolation), all of them,
+  // so Quit and Force Quit stay reachable from its pinned icon.
+  _getQuitWindows() {
+    const shown = getInterestingWindows(this._app, this.sourceActor.dtpPanel.monitor)
+    if (shown.length) return shown
+    return (this._app?.get_windows() ?? []).filter((w) => !w.skip_taskbar)
+  }
+
   updateQuitItems() {
     try {
       let ungrouped = !!this.sourceActor.window
       let quitText = _('Quit')
-      let count = getInterestingWindows(
-        this._app,
-        this.sourceActor.dtpPanel.monitor,
-      ).length
+      let count = this._getQuitWindows().length
+
+      this._appPropertyItem.visible = !!this._app
+      this._hideOnPanelItem.visible =
+        this._app?.state === Shell.AppState.RUNNING
+
       let quitMultipleText = ngettext(
         'Quit %d Window',
         'Quit %d Windows',
@@ -2288,7 +2299,7 @@ export class TaskbarSecondaryMenu extends AppMenu.AppMenu {
       let windows =
         !all && this.sourceActor.window // ungrouped applications
           ? [this.sourceActor.window]
-          : getInterestingWindows(this._app, this.sourceActor.dtpPanel.monitor)
+          : this._getQuitWindows()
 
       windows.forEach(
         (w) =>

@@ -98,6 +98,12 @@ const LENGTH_MARKS = [100, 90, 80, 70, 60, 50, 40, 30, 20]
 const MAX_WINDOW_INDICATOR = 4
 
 const SCHEMA_PATH = '/org/gnome/shell/extensions/dash-to-panel/'
+const TASKBAR_WIDTH_KEYS = [
+  'taskbar-width-limit',
+  'taskbar-width-limit-icons',
+  'taskbar-width-limit-percent',
+  'taskbar-side-gap',
+]
 
 /**
  * This function was copied from the activities-config extension
@@ -795,6 +801,7 @@ const Preferences = class {
         margin_end: 24,
       })
       box.append(group)
+      box.append(this._createTaskbarWidthGroup())
       row.positionOptionsBox = box
     }
 
@@ -804,10 +811,67 @@ const Preferences = class {
       () => {
         const def = Pos.defaults.find((d) => d.element == Pos.TASKBAR)
         if (def) combo.set_active_id(def.position)
+        for (const key of TASKBAR_WIDTH_KEYS) this._settings.reset(key)
       },
     )
     dialog.set_default_size(520, -1)
     dialog.present()
+  }
+
+  // How long the taskbar may get, and the room it leaves to its neighbours.
+  _createTaskbarWidthGroup() {
+    const group = new Adw.PreferencesGroup({
+      title: _('Width'),
+      description: _('The taskbar never covers its neighbors. Icons that do not fit go to the taskbar overflow.'),
+      margin_top: 18,
+    })
+
+    const modes = ['NONE', 'ICONS', 'PERCENT']
+    const limitRow = new Adw.ComboRow({
+      title: _('Maximum width'),
+      model: Gtk.StringList.new([
+        _('All free space'),
+        _('A number of icons'),
+        _('A share of the panel'),
+      ]),
+    })
+    group.add(limitRow)
+
+    const spinRow = (key, title, subtitle, lower, upper, step) => {
+      const row = new Adw.SpinRow({
+        title,
+        subtitle,
+        adjustment: new Gtk.Adjustment({
+          lower,
+          upper,
+          step_increment: step,
+          page_increment: step * 5,
+        }),
+      })
+      this._settings.bind(key, row, 'value', Gio.SettingsBindFlags.DEFAULT)
+      group.add(row)
+      return row
+    }
+    const iconsRow = spinRow('taskbar-width-limit-icons', _('Icons'),
+      _('As wide as this many icons'), 3, 60, 1)
+    const percentRow = spinRow('taskbar-width-limit-percent', _('Panel share (%)'),
+      _('Percent of the panel length'), 20, 100, 5)
+    spinRow('taskbar-side-gap', _('Space on each side (px)'),
+      _('Kept free between the taskbar and the elements next to it'), 0, 200, 2)
+
+    const sync = () => {
+      const mode = this._settings.get_string('taskbar-width-limit')
+      limitRow.selected = Math.max(0, modes.indexOf(mode))
+      iconsRow.visible = mode === 'ICONS'
+      percentRow.visible = mode === 'PERCENT'
+    }
+    sync()
+    this._settings.connect('changed::taskbar-width-limit', sync)
+    limitRow.connect('notify::selected', () =>
+      this._settings.set_string('taskbar-width-limit', modes[limitRow.selected]),
+    )
+
+    return group
   }
 
   // Loads the Media Player (AMC) schema from the bundled media/schemas folder.

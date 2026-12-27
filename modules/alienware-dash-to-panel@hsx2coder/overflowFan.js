@@ -1265,6 +1265,9 @@ export const OverflowFanOverlay = GObject.registerClass(
       source.isLauncher = Boolean(item.isLauncher)
       source._confirmDialogOwner = this
       source._fanRow = row
+      // The suite's "App Property" / "Edit Desktop" items (appsMenuEntry.js)
+      // belong in this menu as in the one of a taskbar icon.
+      source.isAppMenuSource = true
       if (!source._signalsHandler) {
         source._signalsHandler = new Utils.GlobalSignalsHandler()
       }

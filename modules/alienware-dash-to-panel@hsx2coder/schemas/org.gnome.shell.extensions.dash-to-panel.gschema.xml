@@ -75,6 +75,11 @@
     <value value='2' nick='PAGE_SNAP'/>
     <value value='3' nick='ELASTIC_SQUEEZE'/>
   </enum>
+  <enum id='org.gnome.shell.extensions.dash-to-panel.taskbarWidthLimit'>
+    <value value='0' nick='NONE'/>
+    <value value='1' nick='ICONS'/>
+    <value value='2' nick='PERCENT'/>
+  </enum>
   <schema path="/org/gnome/shell/extensions/dash-to-panel/" id="org.gnome.shell.extensions.dash-to-panel">
     <key type="as" name="hidden-apps">
       <default>['jetbrains-toolbox.desktop', 'smart-ai.desktop']</default>
@@ -1436,6 +1441,31 @@
       <default>@as []</default>
       <summary>Hidden Bluetooth devices</summary>
       <description>List of Bluetooth device object paths hidden from the panel widget.</description>
+    </key>
+
+    <!-- Taskbar width -->
+    <key name="taskbar-width-limit" enum="org.gnome.shell.extensions.dash-to-panel.taskbarWidthLimit">
+      <default>'NONE'</default>
+      <summary>Taskbar width limit</summary>
+      <description>Limit the taskbar to a number of icons or a share of the panel; icons beyond it go to the overflow. The free space on the panel always limits it too.</description>
+    </key>
+    <key type="i" name="taskbar-width-limit-icons">
+      <default>16</default>
+      <range min="3" max="60"/>
+      <summary>Widest taskbar, in icons</summary>
+      <description>Used when the taskbar width limit is ICONS.</description>
+    </key>
+    <key type="i" name="taskbar-width-limit-percent">
+      <default>60</default>
+      <range min="20" max="100"/>
+      <summary>Widest taskbar, in percent of the panel length</summary>
+      <description>Used when the taskbar width limit is PERCENT.</description>
+    </key>
+    <key type="i" name="taskbar-side-gap">
+      <default>8</default>
+      <range min="0" max="200"/>
+      <summary>Space kept free on each side of the taskbar (px)</summary>
+      <description>Smallest distance between the taskbar and the panel elements next to it.</description>
     </key>
 
     <!-- Taskbar overflow & centering -->
