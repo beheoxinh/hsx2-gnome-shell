@@ -164,6 +164,7 @@ class AppIndicatorCustomIconPage extends Adw.PreferencesPage {
         this._settings = settings;
         this._key = settingsKey.CUSTOM_ICONS;
         this._hiddenKey = settingsKey.HIDDEN_ICONS;
+        this._pinnedKey = settingsKey.FAN_PINNED;
         this._rules = [];
         this._running = null;
         this._saveId = 0;
@@ -194,6 +195,9 @@ class AppIndicatorCustomIconPage extends Adw.PreferencesPage {
             this._fillRunning();
         });
 
+        this._pinnedId = this._settings.connect(`changed::${this._pinnedKey}`, () =>
+            this._fillRunning());
+
         const bus = Gio.DBus.session;
         for (const signal of ['StatusNotifierItemRegistered', 'StatusNotifierItemUnregistered']) {
             this._signalIds.push(bus.signal_subscribe(null, WATCHER_NAME, signal, WATCHER_PATH, null,
@@ -209,7 +213,8 @@ class AppIndicatorCustomIconPage extends Adw.PreferencesPage {
         this._runningGroup = new Adw.PreferencesGroup({
             title: _('Running Tray Icons'),
             description: _('Tray icons of the apps running now. Customize one to replace its icon, ' +
-                'or use the eye button to hide it from the top bar.'),
+                'use the eye button to hide it from the top bar, or the pin button to keep it ' +
+                'there when the tray fan is used.'),
         });
         const refresh = new Gtk.Button({
             icon_name: 'view-refresh-symbolic',
@@ -270,6 +275,7 @@ class AppIndicatorCustomIconPage extends Adw.PreferencesPage {
         }
         const rules = this._storedRules();
         const hiddenPatterns = this._hiddenPatterns();
+        const pinnedPatterns = this._settings.get_strv(this._pinnedKey);
         for (const item of this._running) {
             const hidden = isHiddenIndicator(hiddenPatterns, item);
             const row = new Adw.ActionRow({
@@ -292,6 +298,18 @@ class AppIndicatorCustomIconPage extends Adw.PreferencesPage {
             });
             eye.connect('clicked', () => this._toggleHidden(item, !hidden));
             row.add_suffix(eye);
+
+            const pinned = isHiddenIndicator(pinnedPatterns, item);
+            const pin = new Gtk.ToggleButton({
+                icon_name: 'view-pin-symbolic',
+                tooltip_text: pinned ? _('Kept in the bar — let it move into the tray fan')
+                    : _('Keep in the bar when the tray fan is used'),
+                active: pinned,
+                valign: Gtk.Align.CENTER,
+                css_classes: ['flat'],
+            });
+            pin.connect('toggled', () => this._togglePinned(item, pin.active));
+            row.add_suffix(pin);
 
             const rule = findCustomIconRule(rules, item.id, item.title);
             if (rule) {
@@ -380,6 +398,17 @@ class AppIndicatorCustomIconPage extends Adw.PreferencesPage {
             this._setHiddenPatterns([...patterns, ruleKeyFor(item, this._running ?? [])]);
         else
             this._setHiddenPatterns(patterns.filter(p => !isHiddenIndicator([p], item)));
+    }
+
+    // Pin: add the item's ID (or Title when the ID is shared). Unpin: drop
+    // every pattern that names it.
+    _togglePinned(item, pin) {
+        const patterns = this._settings.get_strv(this._pinnedKey);
+        if (pin === isHiddenIndicator(patterns, item))
+            return;
+        this._settings.set_strv(this._pinnedKey, pin
+            ? [...new Set([...patterns, ruleKeyFor(item, this._running ?? [])])]
+            : patterns.filter(p => !isHiddenIndicator([p], item)));
     }
 
     _fillHidden() {
@@ -659,6 +688,10 @@ class AppIndicatorCustomIconPage extends Adw.PreferencesPage {
         if (this._hiddenId) {
             this._settings.disconnect(this._hiddenId);
             this._hiddenId = 0;
+        }
+        if (this._pinnedId) {
+            this._settings.disconnect(this._pinnedId);
+            this._pinnedId = 0;
         }
     }
 });

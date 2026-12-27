@@ -199,3 +199,73 @@
     border-radius: 0;
     box-shadow: 0 14px 34px rgba(0, 0, 0, 0.5);
 }
+
+/* Tray fan: the "+N" button in the bar and the rows it opens */
+.appindicator-fan-button {
+    -natural-hpadding: 4px;
+    -minimum-hpadding: 2px;
+}
+
+.appindicator-fan-pill {
+    spacing: 3px;
+    background-color: rgba(255, 255, 255, 0.14);
+    border-radius: 10px;
+    padding: 0 6px;
+    margin: 3px 0;
+    font-size: 8.5pt;
+    font-weight: 700;
+}
+
+.appindicator-fan-attention {
+    width: 6px;
+    height: 6px;
+    border-radius: 3px;
+    background-color: #ff4d4f;
+}
+
+.appindicator-fan-row {
+    padding: 2px;
+}
+
+.appindicator-fan-row-box {
+    spacing: 8px;
+}
+
+.appindicator-fan-label {
+    background-color: rgba(20, 22, 28, 0.90);
+    border: 1px solid rgba(255, 255, 255, 0.16);
+    border-radius: 14px;
+    padding: 4px 12px;
+    color: rgba(255, 255, 255, 0.95);
+    font-size: 9.5pt;
+    font-weight: 600;
+    max-width: 230px;
+    box-shadow: 0 4px 14px rgba(0, 0, 0, 0.40);
+}
+
+.appindicator-fan-icon-box {
+    background-color: rgba(20, 22, 28, 0.90);
+    border: 1px solid rgba(255, 255, 255, 0.16);
+    border-radius: 10px;
+    padding: 5px;
+    color: rgba(255, 255, 255, 0.95);
+    box-shadow: 0 4px 14px rgba(0, 0, 0, 0.40);
+}
+
+.appindicator-fan-row:hover .appindicator-fan-label,
+.appindicator-fan-row:focus .appindicator-fan-label,
+.appindicator-fan-row-active .appindicator-fan-label {
+    background-color: rgba(44, 48, 60, 0.98);
+    border-color: st-transparentize(-st-accent-color, 0.25);
+}
+
+.appindicator-fan-row:hover .appindicator-fan-icon-box,
+.appindicator-fan-row:focus .appindicator-fan-icon-box,
+.appindicator-fan-row-active .appindicator-fan-icon-box {
+    background-color: rgba(44, 48, 60, 0.98);
+    border-color: -st-accent-color;
+}
+
+.appindicator-fan-urgent .appindicator-fan-icon-box {
+    border-color: #ff4d4f;
+}

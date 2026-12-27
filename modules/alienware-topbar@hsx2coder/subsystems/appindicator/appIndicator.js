@@ -663,7 +663,7 @@ export class AppIndicator extends Signals.EventEmitter {
         const wasReady = this.isReady;
         let isReady = false;
 
-        if (this.hasNameOwner && this.id && this.menuPath)
+        if (this.hasNameOwner && this.id && this._menuKnown)
             isReady = true;
 
         this.isReady = isReady;
@@ -681,8 +681,13 @@ export class AppIndicator extends Signals.EventEmitter {
         return false;
     }
 
+    // "/NO_DBUSMENU" is an answer too: such an item is complete without a menu
+    get _menuKnown() {
+        return !!this.menuPath || this._proxy.Menu === '/NO_DBUSMENU';
+    }
+
     async _checkNeededProperties() {
-        if (this.id && this.menuPath)
+        if (this.id && this._menuKnown)
             return true;
 
         const MAX_RETRIES = 3;
@@ -707,11 +712,11 @@ export class AppIndicator extends Signals.EventEmitter {
                 throw e;
             }
 
-            if (this.id && this.menuPath)
+            if (this.id && this._menuKnown)
                 break;
         }
 
-        return this.id && this.menuPath;
+        return this.id && this._menuKnown;
     }
 
     async _nameOwnerChanged() {
@@ -1098,7 +1103,9 @@ class AppIndicatorsIconActor extends St.Icon {
         return this._userWritablePaths;
     }
 
-    _init(indicator, iconSize) {
+    // fixedSize: keep iconSize, whatever the "icon-size" setting says (the
+    // tray fan draws its rows larger than the bar)
+    _init(indicator, iconSize, {fixedSize = false} = {}) {
         super._init({
             reactive: true,
             style_class: 'system-status-icon',
@@ -1116,19 +1123,32 @@ class AppIndicatorsIconActor extends St.Icon {
         this._indicator     = indicator;
         this._customIcons   = new Map();
         this._iconSize      = iconSize;
+        this._fixedSize     = fixedSize;
         this._iconCache     = new IconCache.IconCache();
         this._cancellable   = new Gio.Cancellable();
         this._loadingIcons  = Object.create(null);
 
         Object.values(SNIconType).forEach(t => (this._loadingIcons[t] = new Map()));
 
-        Util.connectSmart(this._indicator, 'icon', this, () => {
+        const refresh = () => {
             if (this.is_mapped())
                 this._updateIcon();
-        });
-        Util.connectSmart(this._indicator, 'overlay-icon', this, () => {
-            if (this.is_mapped())
-                this._updateIcon();
+            else
+                this._iconStale = true;
+        };
+        Util.connectSmart(this._indicator, 'icon', this, refresh);
+        Util.connectSmart(this._indicator, 'overlay-icon', this, refresh);
+        // an icon the tray fan took out of the bar catches up when it returns
+        this.connect('notify::mapped', () => {
+            if (!this.is_mapped())
+                return;
+            // the fan's size holds even for an item still loading
+            if (this._fixedSize)
+                this._updateIconSize();
+            if (this._iconStale) {
+                this._iconStale = false;
+                this._invalidateIcon();
+            }
         });
         Util.connectSmart(this._indicator, 'reset', this, () => {
             this._updateCustomIcons();
@@ -1178,6 +1198,18 @@ class AppIndicatorsIconActor extends St.Icon {
 
     get debugId() {
         return this._indicator ? this._indicator.id : this.toString();
+    }
+
+    // Start with the picture another actor of the same item already has: an
+    // app sends some of them only once, and loading takes a D-Bus round trip.
+    seedFrom(other) {
+        if (other?.content) {
+            const size = this._iconSize *
+                St.ThemeContext.get_for_stage(global.stage).scale_factor;
+            this._setImageContent(other.content, size, size);
+        } else if (other?.gicon) {
+            this.gicon = other.gicon;
+        }
     }
 
     async _waitForFullyReady() {
@@ -1930,7 +1962,7 @@ class AppIndicatorsIconActor extends St.Icon {
             return;
 
         const settings = SettingsManager.getDefaultGSettings();
-        const sizeValue = settings.get_int('icon-size');
+        const sizeValue = this._fixedSize ? 0 : settings.get_int('icon-size');
 
         if (sizeValue > 0) {
             if (!this._defaultIconSize)

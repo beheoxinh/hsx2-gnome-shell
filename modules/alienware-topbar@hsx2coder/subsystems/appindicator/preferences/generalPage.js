@@ -1,6 +1,8 @@
 /* exported  GeneralPage*/
 
 import Adw from 'gi://Adw';
+import Gio from 'gi://Gio';
+import GLib from 'gi://GLib';
 import Gtk from 'gi://Gtk';
 import GObject from 'gi://GObject';
 import {gettext as _} from 'resource:///org/gnome/Shell/Extensions/js/extensions/prefs.js';
@@ -113,6 +115,69 @@ class AppIndicatorGeneralPage extends Adw.PreferencesPage {
 
         this.group.add(combo);
         this.add(this.group);
+        this._buildFanGroup();
+    }
+
+    // The fan the extra tray icons open in once there are too many of them.
+    _buildFanGroup() {
+        const keys = this._settingsKey;
+        const group = new Adw.PreferencesGroup({
+            title: _('Tray Fan'),
+            description: _('With many tray icons, the extra ones leave the bar and open in an arc ' +
+                'from a "+N" button. A row takes the same clicks and scroll as its icon, ' +
+                'and right-click opens the app\'s menu beside it.'),
+        });
+        const enable = new Adw.SwitchRow({title: _('Collapse extra tray icons into a fan')});
+        this._settings.bind(keys.FAN_ENABLED, enable, 'active', Gio.SettingsBindFlags.DEFAULT);
+        group.add(enable);
+
+        const spin = (key, title, subtitle, from, to) => {
+            const row = Adw.SpinRow.new_with_range(from, to, 1);
+            row.title = title;
+            row.subtitle = subtitle;
+            this._settings.bind(key, row, 'value', Gio.SettingsBindFlags.DEFAULT);
+            this._settings.bind(keys.FAN_ENABLED, row, 'sensitive',
+                Gio.SettingsBindFlags.GET);
+            group.add(row);
+        };
+        spin(keys.FAN_THRESHOLD, _('Use the fan above'),
+            _('Number of tray icons the bar shows as they are'), 1, 30);
+        spin(keys.FAN_KEEP, _('Icons kept in the bar'),
+            _('Beside the "+N" button; always fewer than the number above'), 0, 29);
+        spin(keys.FAN_ICON_SIZE, _('Icon size in the fan'), _('In pixels'), 16, 48);
+
+        // pinned icons: added from the Custom Icons page, removable here even
+        // when their app is not running
+        const pinned = new Adw.ExpanderRow({title: _('Always in the bar')});
+        let rows = [];
+        const fill = () => {
+            for (const row of rows)
+                pinned.remove(row);
+            rows = this._settings.get_strv(keys.FAN_PINNED).map(pattern => {
+                const row = new Adw.ActionRow({
+                    title: GLib.markup_escape_text(pattern, -1),
+                });
+                const remove = new Gtk.Button({
+                    icon_name: 'user-trash-symbolic',
+                    tooltip_text: _('Remove'),
+                    valign: Gtk.Align.CENTER,
+                    css_classes: ['flat'],
+                });
+                remove.connect('clicked', () => this._settings.set_strv(keys.FAN_PINNED,
+                    this._settings.get_strv(keys.FAN_PINNED).filter(p => p !== pattern)));
+                row.add_suffix(remove);
+                pinned.add_row(row);
+                return row;
+            });
+            pinned.subtitle = rows.length
+                ? _('These never move into the fan')
+                : _('Pin one with the pin button under Custom Icons › Running Tray Icons');
+        };
+        const changedId = this._settings.connect(`changed::${keys.FAN_PINNED}`, fill);
+        this.connect('destroy', () => this._settings.disconnect(changedId));
+        fill();
+        group.add(pinned);
+        this.add(group);
     }
 
     _createSpinRow(args) {

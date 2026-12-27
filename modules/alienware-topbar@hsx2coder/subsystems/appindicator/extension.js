@@ -20,6 +20,7 @@ import * as Extension from 'resource:///org/gnome/shell/extensions/extension.js'
 import * as StatusNotifierWatcher from './statusNotifierWatcher.js';
 import * as Interfaces from './interfaces.js';
 import * as TrayIconsManager from './trayIconsManager.js';
+import {TrayFanController} from './trayFan.js';
 import * as Util from './util.js';
 import {Logger} from './logger.js';
 import {SettingsManager} from './settingsManager.js';
@@ -34,6 +35,7 @@ export default class AppIndicatorExtension extends Extension.Extension {
 
         this._isEnabled = false;
         this._statusNotifierWatcher = null;
+        this._trayFan = null;
         this._watchDog = null;
         this._watchDogVanishedId = 0;
 
@@ -64,12 +66,16 @@ export default class AppIndicatorExtension extends Extension.Extension {
         }
         SettingsManager.initialize(this);
         Util.tryCleanupOldIndicators();
+        // before any icon arrives, so each one is counted
+        this._trayFan = new TrayFanController(SettingsManager.getDefault().gsettings);
         this._maybeEnableAfterNameAvailable();
         TrayIconsManager.TrayIconsManager.initialize();
     }
 
     disable() {
         this._isEnabled = false;
+        try { this._trayFan?.destroy(); } catch (e) { logError(e, 'Topbar context'); }
+        this._trayFan = null;
         try { TrayIconsManager.TrayIconsManager.destroy(); } catch (e) { logError(e, 'Topbar context'); }
 
         if (this._statusNotifierWatcher !== null) {

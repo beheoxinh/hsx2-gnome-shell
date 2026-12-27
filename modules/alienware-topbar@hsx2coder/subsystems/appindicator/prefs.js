@@ -23,6 +23,11 @@ const SettingsKey = {
     TRAY_POS: 'tray-pos',
     CUSTOM_ICONS: 'custom-icons',
     HIDDEN_ICONS: 'hidden-icons',
+    FAN_ENABLED: 'tray-fan-enabled',
+    FAN_THRESHOLD: 'tray-fan-threshold',
+    FAN_KEEP: 'tray-fan-keep',
+    FAN_PINNED: 'tray-fan-pinned',
+    FAN_ICON_SIZE: 'tray-fan-icon-size',
 };
 
 export default class DockPreferences extends ExtensionPreferences {

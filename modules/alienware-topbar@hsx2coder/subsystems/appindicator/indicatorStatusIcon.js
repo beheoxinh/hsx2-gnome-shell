@@ -31,6 +31,7 @@ import * as SettingsManager from './settingsManager.js';
 import * as Util from './util.js';
 import * as DBusMenu from './dbusMenu.js';
 import {isHiddenIndicator} from './customIconMatch.js';
+import {getTrayFan} from './trayFan.js';
 import { PanelHost } from '../../../alienware-topbar@hsx2coder/subsystems/panel/host.js';
 
 const DEFAULT_ICON_SIZE = Panel.PANEL_ICON_SIZE || 16;
@@ -55,6 +56,8 @@ export function addIconToPanel(statusIcon) {
 
     PanelHost.addStatusItem(indicatorId, statusIcon, 1,
         settings.get_string('tray-pos'));
+
+    getTrayFan()?.track(statusIcon);
 
     // Once per icon: a moved tray only needs its actor reparented.
     if (!statusIcon._trayPosConnected) {
@@ -311,6 +314,9 @@ class IndicatorStatusIcon extends BaseStatusIcon {
     }
 
     _onDestroy() {
+        // a single click still waiting would toggle a menu that is gone
+        this.cancelPendingPress();
+
         if (this.menu && this.menu.isOpen)
             this.menu.close(false);
 
@@ -328,6 +334,11 @@ class IndicatorStatusIcon extends BaseStatusIcon {
 
     get uniqueId() {
         return this._indicator.uniqueId;
+    }
+
+    /** The StatusNotifierItem behind this icon; the tray fan draws it again. */
+    get indicator() {
+        return this._indicator;
     }
 
     isReady() {
@@ -452,14 +463,14 @@ class IndicatorStatusIcon extends BaseStatusIcon {
         return Clutter.EVENT_PROPAGATE;
     }
 
-    async _waitForDoubleClick() {
+    async _waitForDoubleClick(toggleMenu) {
         const {doubleClickTime} = Clutter.Settings.get_default();
         this._waitDoubleClickPromise = new PromiseUtils.TimeoutPromise(
             doubleClickTime);
 
         try {
             await this._waitDoubleClickPromise;
-            this.menu.toggle();
+            toggleMenu();
         } catch (e) {
             if (!e?.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.CANCELLED))
                 throw e;
@@ -476,30 +487,47 @@ class IndicatorStatusIcon extends BaseStatusIcon {
     }
 
     vfunc_button_press_event(event) {
-        if (this._waitDoubleClickPromise)
-            this._waitDoubleClickPromise.cancel();
+        return this.handlePress(event, () => this.menu.toggle());
+    }
+
+    /** Drop a single click still waiting to see whether a second one follows. */
+    cancelPendingPress() {
+        this._waitDoubleClickPromise?.cancel();
+    }
+
+    /**
+     * A press on this icon, in the bar or on its row in the tray fan.
+     *
+     * @param {Clutter.Event} event
+     * @param {Function} toggleMenu - shows or hides the app's menu
+     * @param {Function} [onActivated] - the app was asked to act by itself
+     */
+    handlePress(event, toggleMenu, onActivated = null) {
+        this.cancelPendingPress();
 
         // if middle mouse button clicked send SecondaryActivate dbus event and do not show appindicator menu
         if (event.get_button() === Clutter.BUTTON_MIDDLE) {
             if (Main.panel.menuManager.activeMenu)
                 Main.panel.menuManager._closeMenu(true, Main.panel.menuManager.activeMenu);
             this._indicator.secondaryActivate(event.get_time(), ...event.get_coords());
+            onActivated?.();
             return Clutter.EVENT_STOP;
         }
 
         if (event.get_button() === Clutter.BUTTON_SECONDARY) {
-            this.menu.toggle();
+            toggleMenu();
             return Clutter.EVENT_PROPAGATE;
         }
 
         const doubleClickHandled = this._maybeHandleDoubleClick(event);
-        if (doubleClickHandled === Clutter.EVENT_PROPAGATE &&
-            event.get_button() === Clutter.BUTTON_PRIMARY &&
+        if (doubleClickHandled === Clutter.EVENT_STOP) {
+            onActivated?.();
+        } else if (event.get_button() === Clutter.BUTTON_PRIMARY &&
             this.menu.numMenuItems) {
             if (this._indicator.supportsActivation !== false)
-                this._waitForDoubleClick().catch(logError);
+                this._waitForDoubleClick(toggleMenu).catch(logError);
             else
-                this.menu.toggle();
+                toggleMenu();
         }
 
         return Clutter.EVENT_PROPAGATE;

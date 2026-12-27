@@ -334,6 +334,28 @@ class PanelHostImpl {
         return true;
     }
 
+    /** Keep the panel's menu manager from treating this item as a menu. */
+    removeFromMenuManager(role) {
+        const menu = this.getStatusItem(role)?.menu;
+        if (menu)
+            Main.panel.menuManager?.removeMenu(menu);
+    }
+
+    /** Move an item PanelHost added so it sits just before `sibling`. */
+    placeStatusItemBefore(role, sibling) {
+        const container = this.getStatusItem(role)?.container;
+        const box = sibling?.get_parent();
+        if (!box || !_isSafeActor(container))
+            return false;
+        if (container.get_parent() !== box) {
+            container.get_parent()?.remove_child(container);
+            box.add_child(container);
+        }
+        if (sibling.get_previous_sibling() !== container)
+            box.set_child_below_sibling(container, sibling);
+        return true;
+    }
+
     /**
      * Move an indicator PanelHost added to another box without destroying
      * it. Re-adding would destroy the live actor first (it is the one held

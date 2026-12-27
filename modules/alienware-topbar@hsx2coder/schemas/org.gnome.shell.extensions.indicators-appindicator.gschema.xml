@@ -52,5 +52,32 @@
       <summary>Hidden tray icons</summary>
       <description>Tray icons not shown in the top bar, by indicator ID, Title or (legacy X11 tray icons) window class. "*" is a wildcard.</description>
     </key>
+    <key name="tray-fan-enabled" type="b">
+      <default>true</default>
+      <summary>Collapse extra tray icons into a fan</summary>
+      <description>With more tray icons than the threshold, the extra ones leave the bar and open as a fan from a "+N" button.</description>
+    </key>
+    <key name="tray-fan-threshold" type="i">
+      <default>5</default>
+      <range min="1" max="30"/>
+      <summary>Tray icons shown before the fan is used</summary>
+      <description>The fan is used when there are more tray icons than this.</description>
+    </key>
+    <key name="tray-fan-keep" type="i">
+      <default>4</default>
+      <range min="0" max="29"/>
+      <summary>Tray icons kept in the bar beside the fan button</summary>
+      <description>At most one less than the threshold. Pinned and legacy X11 icons always stay.</description>
+    </key>
+    <key name="tray-fan-pinned" type="as">
+      <default>[]</default>
+      <summary>Tray icons always kept in the bar</summary>
+      <description>By indicator ID or Title. "*" is a wildcard.</description>
+    </key>
+    <key name="tray-fan-icon-size" type="i">
+      <default>24</default>
+      <range min="16" max="48"/>
+      <summary>Icon size in the tray fan</summary>
+    </key>
   </schema>
 </schemalist>
