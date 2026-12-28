@@ -41,6 +41,7 @@ import {InjectionManager} from 'resource:///org/gnome/shell/extensions/extension
 import {formatDateWithCFormatString} from 'resource:///org/gnome/shell/misc/dateUtils.js';
 import {fixMarkup} from 'resource:///org/gnome/shell/misc/util.js';
 
+import {easeDelayed, releaseDelayed} from '../../../../lib/delayedEase.js';
 import {isLockAnimating, onLockFadeStart} from '../../../../lib/shieldFx.js';
 import {GLOW, SCRIM_BOTTOM, SCRIM_TOP, VIGNETTE, linearPixels, radialPixels} from './radial.js';
 import {LockStatusStrip, StatusSources} from './strip.js';
@@ -166,13 +167,14 @@ function centreHint(entry, owner, on = true) {
 function enter(actor, {delay = 0, dy = 12, scale = 1, duration = 500} = {}) {
     if (!actor)
         return;
+    releaseDelayed(actor);
     actor.remove_all_transitions();
     actor.set_pivot_point(0.5, 0.5);
     // _hsx2Y: resting offset the actor eases back to (the lock clock is lifted)
     const y0 = actor._hsx2Y ?? 0;
     actor.set({opacity: 0, translation_y: y0 + dy * sf(), scale_x: scale, scale_y: scale});
-    actor.ease({opacity: 255, delay, duration: Math.round(duration * 0.7), mode: M.EASE_OUT_QUAD});
-    actor.ease({translation_y: y0, scale_x: 1, scale_y: 1, delay, duration, mode: M.EASE_OUT_CUBIC});
+    easeDelayed(actor, {opacity: 255, delay, duration: Math.round(duration * 0.7), mode: M.EASE_OUT_QUAD});
+    easeDelayed(actor, {translation_y: y0, scale_x: 1, scale_y: 1, delay, duration, mode: M.EASE_OUT_CUBIC});
 }
 
 // The shell calls the overrides below on the way into and out of the lock

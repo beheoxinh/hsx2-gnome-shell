@@ -16,6 +16,7 @@ import Meta from 'gi://Meta';
 
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 
+import {releaseDelayed} from '../../../../lib/delayedEase.js';
 import {REST, pickEffect} from './catalog.js';
 import {enter, leave, resize} from './player.js';
 import {isMove} from './windowMoves.js';
@@ -99,6 +100,7 @@ export class WindowAnimations {
             return;
         // GNOME resets only what its own effects change; nothing is drawn
         // before *Done() has hidden or destroyed a leaving window
+        releaseDelayed(actor);
         actor.remove_all_transitions();
         actor.set(REST);
         Main.wm[done](global.window_manager, actor);

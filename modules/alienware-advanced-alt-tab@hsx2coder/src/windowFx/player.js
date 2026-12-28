@@ -11,6 +11,7 @@
 import Clutter from 'gi://Clutter';
 import Graphene from 'gi://Graphene';
 
+import {easeDelayed} from '../../../../lib/delayedEase.js';
 import {REST, actorProps} from './catalog.js';
 import {lightColor} from './glowFrame.js';
 import {lampSide} from './lamp.js';
@@ -111,10 +112,11 @@ export function resize(actor, clone, target, {effect, time: duration, options}, 
     const first = {duration: share * duration, mode: Clutter.AnimationMode[mode]};
     const second = perAxis ? {...first, delay: (1 - share) * duration} : first;
     const [across, down] = options.first ? [second, first] : [first, second];
-    clone.ease({x: target.x, scale_x: target.width / clone.width, ...across});
-    clone.ease({y: target.y, scale_y: target.height / clone.height, ...down});
-    actor.ease({scale_x: 1, translation_x: 0, ...across});
-    actor.ease({scale_y: 1, translation_y: 0, ...down});
+    // one axis may be delayed, and another effect may cut in before it starts
+    easeDelayed(clone, {x: target.x, scale_x: target.width / clone.width, ...across});
+    easeDelayed(clone, {y: target.y, scale_y: target.height / clone.height, ...down});
+    easeDelayed(actor, {scale_x: 1, translation_x: 0, ...across});
+    easeDelayed(actor, {scale_y: 1, translation_y: 0, ...down});
     for (const moving of [clone, actor])
         bounceBy(moving, options, mode);
 }

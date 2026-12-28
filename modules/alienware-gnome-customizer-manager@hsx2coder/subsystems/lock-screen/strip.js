@@ -17,6 +17,8 @@ import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import {MprisSource} from 'resource:///org/gnome/shell/ui/mpris.js';
 import {loadInterfaceXML} from 'resource:///org/gnome/shell/misc/dbusUtils.js';
 
+import {easeDelayed, releaseDelayed} from '../../../../lib/delayedEase.js';
+
 const M = Clutter.AnimationMode;
 const VI = (GLib.get_language_names()[0] ?? '').startsWith('vi');
 const TEXT = VI
@@ -369,12 +371,14 @@ export class LockStatusStrip {
     }
 
     intro() {
+        releaseDelayed(this._line);
         this._line.remove_all_transitions();
         this._line.scale_x = 0;
-        this._line.ease({scale_x: 1, delay: 300, duration: 900, mode: M.EASE_OUT_CUBIC});
+        easeDelayed(this._line, {scale_x: 1, delay: 300, duration: 900, mode: M.EASE_OUT_CUBIC});
         const s = this._stats;
+        releaseDelayed(s);
         s.remove_all_transitions();
         s.set({opacity: 0, translation_y: 10 * sf()});
-        s.ease({opacity: 255, translation_y: 0, delay: 350, duration: 700, mode: M.EASE_OUT_CUBIC});
+        easeDelayed(s, {opacity: 255, translation_y: 0, delay: 350, duration: 700, mode: M.EASE_OUT_CUBIC});
     }
 }
