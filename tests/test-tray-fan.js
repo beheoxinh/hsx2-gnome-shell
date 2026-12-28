@@ -1,8 +1,11 @@
 // Pure-function tests: which tray icons move into the fan, where its rows go
 // and what they are called (headless-safe).
+import GLib from 'gi://GLib';
+
 import {
     computeTrayFanLayout,
     planTrayFan,
+    staggerStep,
     trayFanLabel,
 } from '../modules/alienware-topbar@hsx2coder/subsystems/appindicator/trayFanLogic.js';
 
@@ -128,6 +131,17 @@ export default [
     }],
     ['no rows', () => {
         same(layout(0).rows, [], 'rows');
+    }],
+    ['the stagger of many rows stays short', () => {
+        same(staggerStep(1, 18, 90), 0, 'one row');
+        same(staggerStep(6, 18, 90), 18, 'few rows keep the step');
+        same(staggerStep(16, 18, 90), 6, 'many rows share the total');
+    }],
+    ['no delayed ease in the tray fan: cancelled, it would keep its handlers', () => {
+        const [, bytes] = GLib.file_get_contents(`${GLib.get_current_dir()}/modules/` +
+            'alienware-topbar@hsx2coder/subsystems/appindicator/trayFan.js');
+        const code = new TextDecoder().decode(bytes).replace(/\/\/.*$/gm, '');
+        same(/\bdelay:/.test(code), false, 'delay');
     }],
     ['a row is named for a person', () => {
         same(trayFanLabel({title: 'Telegram', id: 'TelegramDesktop'}), 'Telegram', 'title');

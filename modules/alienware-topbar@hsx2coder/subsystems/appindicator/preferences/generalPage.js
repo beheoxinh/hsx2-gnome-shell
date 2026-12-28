@@ -125,7 +125,8 @@ class AppIndicatorGeneralPage extends Adw.PreferencesPage {
             title: _('Tray Fan'),
             description: _('With many tray icons, the extra ones leave the bar and open in an arc ' +
                 'from a "+N" button. A row takes the same clicks and scroll as its icon, ' +
-                'and right-click opens the app\'s menu beside it.'),
+                'and right-click opens the app\'s menu beside it. ' +
+                'Right-click the "+N" button to open these settings.'),
         });
         const enable = new Adw.SwitchRow({title: _('Collapse extra tray icons into a fan')});
         this._settings.bind(keys.FAN_ENABLED, enable, 'active', Gio.SettingsBindFlags.DEFAULT);

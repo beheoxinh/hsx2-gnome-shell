@@ -472,8 +472,11 @@ function _priorityCompare(a, b, origIndexMap) {
  * Partition taskbar items into visible bar items vs Stacked Fan overflow items,
  * accounting for divider width and optional MRU prioritization.
  *
+ * `stable` is the range of availableSize, [from, below), over which the same
+ * split comes out, so a caller can skip partitioning again inside it.
+ *
  * @param {object} params
- * @returns {{visibleItems: Array, hiddenItems: Array, visibleIds: Array, hiddenIds: Array, showTrigger: boolean, showDivider: boolean, dividerBeforeId: *}}
+ * @returns {{visibleItems: Array, hiddenItems: Array, visibleIds: Array, hiddenIds: Array, showTrigger: boolean, showDivider: boolean, dividerBeforeId: *, stable: {from: number, below: number}}}
  */
 export function partitionStackedFanItems({
     items = [],
@@ -492,6 +495,7 @@ export function partitionStackedFanItems({
             showTrigger: false,
             showDivider: false,
             dividerBeforeId: null,
+            stable: {from: 0, below: Infinity},
         };
     }
 
@@ -509,10 +513,22 @@ export function partitionStackedFanItems({
             showTrigger: false,
             showDivider: fullDividerId !== null,
             dividerBeforeId: fullDividerId,
+            stable: {from: totalFullSize, below: Infinity},
         };
     }
 
-    const budget = Math.max(0, availableSize - Math.max(0, triggerSize || 0));
+    const trigger = Math.max(0, triggerSize || 0);
+    const budget = Math.max(0, availableSize - trigger);
+    let holdsFrom = 0; // what the visible items take
+    let holdsBelow = Infinity; // the least room a hidden one would have needed
+    const fits = need => {
+        if (need <= budget) {
+            holdsFrom = Math.max(holdsFrom, need);
+            return true;
+        }
+        holdsBelow = Math.min(holdsBelow, need);
+        return false;
+    };
     const origIndex = new Map(items.map((it, idx) => [it, idx]));
     const picked = new Set();
 
@@ -522,7 +538,7 @@ export function partitionStackedFanItems({
             const w = _itemWidth(it, slotSize);
             const candidateList = items.filter((x) => picked.has(x) || x === it);
             const needDiv = _dividerBefore(candidateList) !== null ? divSize : 0;
-            if (used + w + needDiv <= budget) {
+            if (fits(used + w + needDiv)) {
                 picked.add(it);
                 used += w;
             } else {
@@ -537,7 +553,7 @@ export function partitionStackedFanItems({
             const w = _itemWidth(it, slotSize);
             const candidateList = items.filter((x) => picked.has(x) || x === it);
             const needDiv = _dividerBefore(candidateList) !== null ? divSize : 0;
-            if (used + w + needDiv <= budget) {
+            if (fits(used + w + needDiv)) {
                 picked.add(it);
                 used += w;
             }
@@ -560,6 +576,10 @@ export function partitionStackedFanItems({
         showTrigger: hiddenItems.length > 0,
         showDivider: divId !== null,
         dividerBeforeId: divId,
+        stable: {
+            from: holdsFrom > 0 ? holdsFrom + trigger : 0,
+            below: Math.min(holdsBelow + trigger, totalFullSize),
+        },
     };
 }
 

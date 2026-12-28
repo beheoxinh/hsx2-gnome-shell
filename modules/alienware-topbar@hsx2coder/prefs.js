@@ -442,6 +442,8 @@ export default class TopbarPreferences extends ExtensionPreferences {
         const splitView = new SplitPreferencesView({
             title: 'Topbar & Indicators',
             sections,
+            // a deep link from the shell, such as the tray fan button
+            initialSection: this.prefsTarget?.section,
         });
 
         splitView.attachToWindow(window);

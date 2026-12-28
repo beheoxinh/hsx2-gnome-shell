@@ -558,7 +558,24 @@ export const animate = function (actor, options) {
   actor.ease.apply(actor, params)
 }
 
+// GNOME Shell drops an ease()'s handlers when its transition emits 'stopped'.
+// A delayed one that is removed before it starts emits nothing, and they would
+// stay until the session ends: say it for it. (onComplete is not run.)
+const EASED_PROPERTIES = [
+  'opacity',
+  'translation-x',
+  'translation-y',
+  'scale-x',
+  'scale-y',
+  'rotation-angle-z',
+]
+
 export const stopAnimations = function (actor) {
+  for (const property of EASED_PROPERTIES) {
+    const transition = actor.get_transition(property)
+    if (transition?.delay && !transition.is_playing())
+      transition.emit('stopped', false)
+  }
   actor.remove_all_transitions()
 }
 

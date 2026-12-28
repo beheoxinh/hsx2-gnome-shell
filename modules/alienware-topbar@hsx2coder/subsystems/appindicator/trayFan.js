@@ -1,7 +1,8 @@
 // The tray fan: past a configured number of tray icons, the extra ones leave
 // the bar and a "+N" button opens them in an arc. A row behaves like the icon
 // it stands for (the same clicks, scroll and app menu), so no menu is built
-// twice: the icon's own menu is shown next to its row.
+// twice: the icon's own menu is shown next to its row. The rows are kept while
+// the fan is closed, so only the first opening has to build them.
 
 import Clutter from 'gi://Clutter';
 import GLib from 'gi://GLib';
@@ -14,17 +15,25 @@ import St from 'gi://St';
 import * as BoxPointer from 'resource:///org/gnome/shell/ui/boxpointer.js';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import * as PanelMenu from 'resource:///org/gnome/shell/ui/panelMenu.js';
+import {Extension} from 'resource:///org/gnome/shell/extensions/extension.js';
 
 import {PanelHost} from '../panel/host.js';
 import * as AppIndicator from './appIndicator.js';
 import {isHiddenIndicator} from './customIconMatch.js';
-import {computeTrayFanLayout, planTrayFan, trayFanLabel} from './trayFanLogic.js';
+import {computeTrayFanLayout, planTrayFan, staggerStep, trayFanLabel} from './trayFanLogic.js';
 
 export const TRAY_FAN_ROLE = 'appindicator-tray-fan';
 
+// The rows start together and land one after another. No ease() here waits
+// before it starts: GNOME Shell keeps the handlers of a delayed one that is
+// cancelled first, for as long as the session lasts.
 const OPEN_MS = 180;
 const STAGGER_MS = 18;
-const CLOSE_MS = 110;
+const STAGGER_TOTAL_MS = 90;
+const CLOSE_MS = 100;
+const CLOSE_STAGGER_MS = 10;
+const CLOSE_STAGGER_TOTAL_MS = 30;
+const MOVE_MS = 150;
 
 const SETTINGS_KEYS = [
     'tray-fan-enabled',
@@ -47,6 +56,17 @@ function restoreRowMenu(menu) {
     menu.sourceActor = origin.source;
     if (origin.arrowSide !== undefined)
         menu._boxPointer?.updateArrowSide(origin.arrowSide);
+}
+
+/** The preferences, on the page that configures the tray and the fan. */
+function openTraySettings() {
+    try {
+        const suite = Extension.lookupByURL(import.meta.url);
+        suite.getSettings().set_string('prefs-target', 'alienware-topbar@hsx2coder/appindicator');
+        suite.openPreferences();
+    } catch (e) {
+        logError(e, '[tray fan] cannot open preferences');
+    }
 }
 
 /** The controller of the running tray, or null while the tray is off. */
@@ -82,14 +102,22 @@ class AppIndicatorTrayFanButton extends PanelMenu.Button {
         // the menu-less button's own gesture stays off: it expects a menu
         const click = new Clutter.ClickGesture();
         click.set_recognize_on_press(true);
-        click.connect('recognize', () => this._onToggle());
+        click.connect('recognize', () => {
+            if (click.get_button() === Clutter.BUTTON_SECONDARY)
+                openTraySettings();
+            else
+                this._onToggle();
+        });
         this.add_action(click);
     }
 
     setState(count, attention) {
-        this._label.text = `+${count}`;
+        const text = `+${count}`;
+        if (this._label.text !== text) {
+            this._label.text = text;
+            this.accessible_name = `${count} more tray icons`;
+        }
         this._dot.visible = attention;
-        this.accessible_name = `${count} more tray icons`;
     }
 
     vfunc_key_press_event(event) {
@@ -103,14 +131,16 @@ class AppIndicatorTrayFanButton extends PanelMenu.Button {
     }
 });
 
-/** The open fan: a transparent cover of the screen holding the rows. */
+/**
+ * The fan: a transparent cover of the screen holding the rows. Closing hides
+ * it with the rows inside, so opening again only has to move them.
+ */
 class TrayFanView {
-    constructor({button, iconSize, onClosed}) {
-        this._button = button;
+    constructor({getButton, iconSize}) {
+        this.opened = false;
+        this._getButton = getButton;
         this._iconSize = iconSize;
-        this._onClosed = onClosed;
         this._rows = [];
-        this._icons = [];
         this._rowMenu = null;
         this._pendingIcons = null;
         this._pressedIcon = null;
@@ -119,11 +149,15 @@ class TrayFanView {
         this._signals = [];
         this._labelSide = 'left';
         this._dirY = 1;
+        this._monitor = null;
+        this._run = 0; // tells a finished close animation it is outdated
+        this._closing = false;
+        this._disposed = false;
 
         this.actor = new St.Widget({
             name: 'appindicatorTrayFan',
-            reactive: true,
             can_focus: true,
+            visible: false,
         });
         this.actor.add_constraint(new Clutter.BindConstraint({
             source: global.stage,
@@ -138,12 +172,25 @@ class TrayFanView {
         this.actor.connect('key-press-event', (_actor, event) => this._onKeyPress(event));
         this.actor.connect('destroy', () => {
             this.actor = null;
-            this.close();
+            this._rows = []; // destroyed with their parent
+            this.close(false);
         });
+        Main.uiGroup.add_child(this.actor);
     }
 
     open(icons, keyboard) {
-        Main.uiGroup.add_child(this.actor);
+        if (!this.actor)
+            return;
+        this.opened = true;
+        this._closing = false;
+        this._run++;
+        for (const row of this._rows)
+            row.remove_all_transitions();
+        this._syncRows(icons);
+
+        this.actor.show();
+        this.actor.reactive = true;
+        Main.uiGroup.set_child_above_sibling(this.actor, null);
         this._grab = Main.pushModal(this.actor, {actionMode: Shell.ActionMode.POPUP});
 
         const watch = (source, signal) =>
@@ -153,35 +200,61 @@ class TrayFanView {
         watch(Main.overview, 'showing');
         watch(Main.sessionMode, 'updated');
 
-        this._build(icons, true);
-        this._button.add_style_pseudo_class('active');
+        this._arrange('open');
+        this._getButton()?.add_style_pseudo_class('active');
         if (keyboard)
             this._rows[0]?.grab_key_focus();
         else
             this.actor.grab_key_focus();
     }
 
-    /** The icons behind the button changed while the fan is open. */
+    /** The icons behind the button are now `icons`. */
     update(icons) {
-        if (icons.length === this._icons.length &&
-            icons.every((icon, i) => icon === this._icons[i]))
-            return;
-        // moving rows under an open app menu would pull the menu along
-        if (this._rowMenu) {
-            this._pendingIcons = icons;
+        if (!this.opened) {
+            // the rows of the icons that stayed wait for the next opening
+            for (const row of this._rows.filter(r => !icons.includes(r._icon)))
+                this._removeRow(row);
             return;
         }
-        const focused = this._rows.find(row => row.has_key_focus())?._icon;
-        this._clearRows();
-        this._build(icons, false);
-        if (focused)
-            (this._rows.find(row => row._icon === focused) ?? this.actor).grab_key_focus();
+        if (icons.length === this._rows.length &&
+            icons.every((icon, i) => icon === this._rows[i]._icon)) {
+            this._pendingIcons = null;
+            for (const row of this._rows)
+                row.visible = true;
+            return;
+        }
+        if (this._rowMenu) {
+            if (icons.includes(this._rowMenu.row._icon)) {
+                // moving rows under an open app menu would pull the menu
+                // along: only hide those that left
+                this._pendingIcons = icons;
+                for (const row of this._rows)
+                    row.visible = icons.includes(row._icon);
+                return;
+            }
+            this._closeRowMenu();
+        }
+        this._rebuild(icons, 'move');
+    }
+
+    /** An icon was destroyed: its row goes at once, whatever else is open. */
+    forget(icon) {
+        if (this._pressedIcon === icon)
+            this._pressedIcon = null; // its timer died with it
+        if (this._pendingIcons)
+            this._pendingIcons = this._pendingIcons.filter(other => other !== icon);
+        const row = this._rows.find(r => r._icon === icon);
+        if (!row)
+            return;
+        if (this._rowMenu?.row === row)
+            this._closeRowMenu();
+        this._removeRow(row);
     }
 
     close(animate = true) {
-        if (this._closed)
+        if (!this.opened)
             return;
-        this._closed = true;
+        this.opened = false;
 
         this._cancelPendingPress();
         if (this._switchId) {
@@ -189,6 +262,7 @@ class TrayFanView {
             this._switchId = 0;
         }
         this._closeRowMenu();
+        this._pendingIcons = null;
         for (const [source, id] of this._signals)
             source.disconnect(id);
         this._signals = [];
@@ -196,97 +270,211 @@ class TrayFanView {
             Main.popModal(this._grab);
             this._grab = null;
         }
-        this._button?.remove_style_pseudo_class('active');
+        this._getButton()?.remove_style_pseudo_class('active');
 
-        const actor = this.actor;
-        this.actor = null;
-        if (actor) {
-            actor.reactive = false;
-            for (const row of this._rows)
-                row.reactive = false;
-            if (animate) {
-                actor.ease({
-                    opacity: 0,
-                    duration: CLOSE_MS,
-                    mode: Clutter.AnimationMode.EASE_OUT_QUAD,
-                    onStopped: () => actor.destroy(),
-                });
-            } else {
-                actor.destroy();
-            }
+        if (!this.actor)
+            return;
+        this.actor.reactive = false;
+        for (const row of this._rows) {
+            row.reactive = false;
+            row.hover = false;
         }
-        this._rows = [];
-        this._icons = [];
-        this._onClosed?.();
+        if (!animate || !this._rows.length) {
+            this._settle();
+            return;
+        }
+
+        // back into the button, the far end first
+        this._closing = true;
+        const run = ++this._run;
+        const last = this._rows.length - 1;
+        const step = staggerStep(this._rows.length, CLOSE_STAGGER_MS, CLOSE_STAGGER_TOTAL_MS);
+        this._rows.forEach((row, i) => {
+            row.ease({
+                translation_x: row._fromX,
+                translation_y: row._fromY,
+                scale_x: 0.6,
+                scale_y: 0.6,
+                opacity: 0,
+                rotation_angle_z: 0,
+                duration: Math.round(CLOSE_MS + (last - i) * step),
+                mode: Clutter.AnimationMode.EASE_IN_QUAD,
+                // the first row is the last to arrive
+                onStopped: i === 0 ? () => {
+                    if (run === this._run)
+                        this._settle();
+                } : undefined,
+            });
+        });
+    }
+
+    /** Close and destroy: this view will not be opened again. */
+    dispose(animate = false) {
+        this._disposed = true;
+        if (this.opened)
+            this.close(animate);
+        else if (!animate || !this._closing)
+            this.actor?.destroy();
+    }
+
+    _settle() {
+        this._closing = false;
+        if (this._disposed)
+            this.actor?.destroy();
+        else
+            this.actor?.hide();
     }
 
     // ── rows ────────────────────────────────────────────────────────────
 
-    _build(icons, animate) {
-        const [x, y] = this._button.get_transformed_position();
-        const [width, height] = this._button.get_transformed_size();
-        const anchor = {x, y, width, height};
-        const monitor = Main.layoutManager.findMonitorForActor(this._button) ??
-            Main.layoutManager.primaryMonitor;
-        // decided before the rows: their label and icon swap sides
-        this._labelSide = computeTrayFanLayout(
-            {count: 0, anchor, monitor}).labelSide;
+    // One row per icon, in that order: kept where there is one already.
+    // Returns the rows that are new.
+    _syncRows(icons) {
+        const have = new Map(this._rows.map(row => [row._icon, row]));
+        const added = [];
+        this._rows = icons.map(icon => {
+            let row = have.get(icon);
+            have.delete(icon);
+            if (!row) {
+                row = this._buildRow(icon);
+                this.actor.add_child(row);
+                added.push(row);
+            }
+            row.visible = true;
+            row.reactive = true;
+            return row;
+        });
+        for (const row of have.values())
+            row.destroy();
+        // children in row order, which is also the order assistive tools read
+        this._rows.forEach((row, i) => {
+            if (this.actor.get_child_at_index(i) !== row)
+                this.actor.set_child_at_index(row, i);
+        });
+        return added;
+    }
 
-        this._icons = [...icons];
-        this._rows = this._icons.map(icon => this._buildRow(icon));
+    _removeRow(row) {
+        this._rows.splice(this._rows.indexOf(row), 1);
+        row.destroy();
+    }
+
+    _rebuild(icons, mode) {
+        if (this._pressedIcon && !icons.includes(this._pressedIcon))
+            this._cancelPendingPress();
+        this._pendingIcons = null;
+        const focused = this._rows.find(row => row.has_key_focus())?._icon;
+        const added = this._syncRows(icons);
+        this._arrange(mode, added);
+        if (focused)
+            (this._rows.find(row => row._icon === focused) ?? this.actor).grab_key_focus();
+    }
+
+    // Changes that waited for the row menu to go.
+    _applyPending(mode) {
+        if (this._pendingIcons)
+            this._rebuild(this._pendingIcons, mode);
+    }
+
+    // Puts the rows along the arc: 'open' fans them out of the button, 'move'
+    // glides them to their new places, otherwise they are simply there.
+    _arrange(mode, added = []) {
+        const button = this._getButton();
+        const [x, y] = button.get_transformed_position();
+        const [width, height] = button.get_transformed_size();
+        const anchor = {x, y, width, height};
+        const monitor = Main.layoutManager.findMonitorForActor(button) ??
+            Main.layoutManager.primaryMonitor;
+        this._monitor = monitor;
+        // decided before measuring: the label and the icon swap sides
+        this._labelSide = computeTrayFanLayout({count: 0, anchor, monitor}).labelSide;
+
         let rowWidth = 0;
         let rowHeight = 0;
         let iconBoxSize = 0;
-        const sizes = this._rows.map(row => {
-            this.actor.add_child(row);
+        for (const row of this._rows) {
+            this._turnRow(row, this._labelSide);
             row.ensure_style();
             const [, , w, h] = row.get_preferred_size();
-            const [, , contentWidth] = row._content.get_preferred_size();
             const [, , boxWidth] = row._iconBox.get_preferred_size();
             rowWidth = Math.max(rowWidth, w);
             rowHeight = Math.max(rowHeight, h);
             iconBoxSize = Math.max(iconBoxSize, boxWidth);
-            return {w, h, contentWidth, boxWidth};
-        });
+        }
 
+        const count = this._rows.length;
         const layout = computeTrayFanLayout(
-            {count: this._rows.length, anchor, monitor, rowHeight, iconBoxSize, rowWidth});
+            {count, anchor, monitor, rowHeight, iconBoxSize, rowWidth});
         this._dirY = layout.dirY;
+        const step = staggerStep(count, STAGGER_MS, STAGGER_TOTAL_MS);
 
         layout.rows.forEach((slot, i) => {
             const row = this._rows[i];
-            const {w, h, contentWidth, boxWidth} = sizes[i];
-            const side = Math.max(0, (w - contentWidth) / 2);
-            const iconCentre = this._labelSide === 'left'
-                ? w - side - boxWidth / 2
-                : side + boxWidth / 2;
-            const left = Math.round(Math.max(monitor.x, Math.min(
-                monitor.x + monitor.width - w, slot.x - iconCentre)));
-            const top = Math.round(Math.max(monitor.y, Math.min(
-                monitor.y + monitor.height - h, slot.y - h / 2)));
+            // where it is drawn now, before it moves
+            const wasX = row._left + row.translation_x;
+            const wasY = row._top + row.translation_y;
+            row._slot = slot;
+            this._placeRow(row);
+            row._fromX = Math.round(anchor.x + anchor.width / 2 - row._iconCentre) - row._left;
+            row._fromY = Math.round(anchor.y + anchor.height / 2 - row._height / 2) - row._top;
 
-            row.set_pivot_point(iconCentre / Math.max(1, w), 0.5);
-            row.set_position(left, top);
-            if (!animate) {
-                row.rotation_angle_z = slot.angle;
-                return;
+            const shown = {scale_x: 1, scale_y: 1, opacity: 255, rotation_angle_z: slot.angle};
+            const fanOut = mode === 'open';
+            if (fanOut || (mode === 'move' && added.includes(row))) {
+                row.translation_x = fanOut ? row._fromX : 0;
+                row.translation_y = fanOut ? row._fromY : 0;
+                row.opacity = 0;
+                row.set_scale(0.6, 0.6);
+                row.rotation_angle_z = fanOut ? 0 : slot.angle;
+                row.ease({
+                    ...shown,
+                    translation_x: 0,
+                    translation_y: 0,
+                    duration: fanOut ? Math.round(OPEN_MS + i * step) : OPEN_MS,
+                    mode: Clutter.AnimationMode.EASE_OUT_CUBIC,
+                });
+            } else if (mode === 'move') {
+                row.translation_x = wasX - row._left;
+                row.translation_y = wasY - row._top;
+                row.ease({
+                    ...shown,
+                    translation_x: 0,
+                    translation_y: 0,
+                    duration: MOVE_MS,
+                    mode: Clutter.AnimationMode.EASE_OUT_CUBIC,
+                });
+            } else {
+                Object.assign(row, shown, {translation_x: 0, translation_y: 0});
             }
-            row.translation_x = Math.round(anchor.x + anchor.width / 2 - iconCentre) - left;
-            row.translation_y = Math.round(anchor.y + anchor.height / 2 - h / 2) - top;
-            row.opacity = 0;
-            row.set_scale(0.6, 0.6);
-            row.ease({
-                translation_x: 0,
-                translation_y: 0,
-                scale_x: 1,
-                scale_y: 1,
-                opacity: 255,
-                rotation_angle_z: slot.angle,
-                delay: i * STAGGER_MS,
-                duration: OPEN_MS,
-                mode: Clutter.AnimationMode.EASE_OUT_CUBIC,
-            });
         });
+    }
+
+    // Puts a row so that its icon sits on its slot, however long its label is.
+    _placeRow(row) {
+        const monitor = this._monitor;
+        const [, , w, h] = row.get_preferred_size();
+        const [, , contentWidth] = row._content.get_preferred_size();
+        const [, , boxWidth] = row._iconBox.get_preferred_size();
+        const side = Math.max(0, (w - contentWidth) / 2);
+        const iconCentre = this._labelSide === 'left'
+            ? w - side - boxWidth / 2
+            : side + boxWidth / 2;
+        row._left = Math.round(Math.max(monitor.x, Math.min(
+            monitor.x + monitor.width - w, row._slot.x - iconCentre)));
+        row._top = Math.round(Math.max(monitor.y, Math.min(
+            monitor.y + monitor.height - h, row._slot.y - h / 2)));
+        row._iconCentre = iconCentre;
+        row._height = h;
+        row.set_pivot_point(iconCentre / Math.max(1, w), 0.5);
+        row.set_position(row._left, row._top);
+    }
+
+    // The label goes towards the middle of the screen.
+    _turnRow(row, side) {
+        if (row._side === side)
+            return;
+        row._side = side;
+        row._content.set_child_at_index(row._iconBox, side === 'left' ? 1 : 0);
     }
 
     _buildRow(icon) {
@@ -312,27 +500,35 @@ class TrayFanView {
         label.clutter_text.ellipsize = Pango.EllipsizeMode.END;
 
         const content = new St.BoxLayout({style_class: 'appindicator-fan-row-box', x_expand: true});
-        content.add_child(this._labelSide === 'left' ? label : iconBox);
-        content.add_child(this._labelSide === 'left' ? iconBox : label);
+        content.add_child(label);
+        content.add_child(iconBox);
         row.add_child(content);
         row._icon = icon;
         row._content = content;
         row._iconBox = iconBox;
+        row._side = 'left';
+        row._slot = null;
+        row._left = row._top = 0;
 
         let appName = '';
         const refresh = () => {
+            if (indicator.status === AppIndicator.SNIStatus.NEEDS_ATTENTION)
+                row.add_style_class_name('appindicator-fan-urgent');
+            else
+                row.remove_style_class_name('appindicator-fan-urgent');
             const text = trayFanLabel({
                 title: indicator.title,
                 id: indicator.id,
                 appName,
                 label: indicator.label,
             });
+            if (label.text === text)
+                return;
             label.text = text;
             row.accessible_name = text;
-            if (indicator.status === AppIndicator.SNIStatus.NEEDS_ATTENTION)
-                row.add_style_class_name('appindicator-fan-urgent');
-            else
-                row.remove_style_class_name('appindicator-fan-urgent');
+            // the row grew or shrank under its label: keep the icon where it is
+            if (this.opened && row._slot)
+                this._placeRow(row);
         };
         refresh();
         const ids = ['label', 'status', 'accessible-name'].map(signal =>
@@ -364,14 +560,6 @@ class TrayFanView {
         return row;
     }
 
-    _clearRows() {
-        this._cancelPendingPress();
-        for (const row of this._rows)
-            row.destroy();
-        this._rows = [];
-        this._icons = [];
-    }
-
     // ── input ───────────────────────────────────────────────────────────
 
     _onOutsidePress() {
@@ -381,7 +569,7 @@ class TrayFanView {
 
     _cancelPendingPress() {
         // the icon may be gone by now; its timer died with it
-        if (this._pressedIcon && this._icons.includes(this._pressedIcon))
+        if (this._rows.some(row => row._icon === this._pressedIcon))
             this._pressedIcon.cancelPendingPress?.();
         this._pressedIcon = null;
     }
@@ -424,20 +612,21 @@ class TrayFanView {
             return Clutter.EVENT_STOP;
         }
 
-        const focused = this._rows.findIndex(row => row.has_key_focus());
+        const rows = this._rows.filter(row => row.visible);
+        const focused = rows.findIndex(row => row.has_key_focus());
         const forward = this._dirY > 0 ? Clutter.KEY_Down : Clutter.KEY_Up;
         const back = this._dirY > 0 ? Clutter.KEY_Up : Clutter.KEY_Down;
         let next = null;
         if (symbol === forward || symbol === Clutter.KEY_Tab)
             next = focused + 1;
         else if (symbol === back || symbol === Clutter.KEY_ISO_Left_Tab)
-            next = focused < 0 ? this._rows.length - 1 : focused - 1;
+            next = focused < 0 ? rows.length - 1 : focused - 1;
         if (next !== null) {
-            this._rows[(next + this._rows.length) % this._rows.length]?.grab_key_focus();
+            rows[(next + rows.length) % rows.length]?.grab_key_focus();
             return Clutter.EVENT_STOP;
         }
 
-        const row = this._rows[focused];
+        const row = rows[focused];
         if (!row)
             return Clutter.EVENT_PROPAGATE;
         if (symbol === Clutter.KEY_Return || symbol === Clutter.KEY_KP_Enter ||
@@ -457,15 +646,18 @@ class TrayFanView {
     // ── the app's own menu, shown beside its row ────────────────────────
 
     _toggleRowMenu(row) {
-        if (this._closed || !this._rows.includes(row))
+        if (!this.opened || !this._rows.includes(row))
             return;
-        const icon = row._icon;
-        const {menu} = icon;
-        if (this._rowMenu?.menu === menu) {
-            menu.close(BoxPointer.PopupAnimation.FULL);
+        if (this._rowMenu?.row === row) {
+            this._rowMenu.menu.close(BoxPointer.PopupAnimation.FULL);
             return;
         }
         this._closeRowMenu();
+        // no menu is open now: let the rows that waited move first
+        this._applyPending(null);
+        if (!this._rows.includes(row))
+            return;
+        const {menu} = row._icon;
         if (!menu.numMenuItems)
             return;
 
@@ -559,6 +751,8 @@ class TrayFanView {
         if (next) {
             const time = event.get_time();
             // after this press is over: the menu manager is still handling it
+            if (this._switchId)
+                GLib.source_remove(this._switchId);
             this._switchId = GLib.idle_add(GLib.PRIORITY_DEFAULT, () => {
                 this._switchId = 0;
                 if (secondary)
@@ -567,10 +761,8 @@ class TrayFanView {
                     this._activateRow(next, time);
                 return GLib.SOURCE_REMOVE;
             });
-        } else if (this._pendingIcons) {
-            const icons = this._pendingIcons;
-            this._pendingIcons = null;
-            this.update(icons);
+        } else {
+            this._applyPending('move');
         }
     }
 }
@@ -590,7 +782,7 @@ export class TrayFanController {
         this._settingsIds = SETTINGS_KEYS.map(key =>
             settings.connect(`changed::${key}`, () => {
                 if (key === 'tray-fan-icon-size')
-                    this.close();
+                    this._dropView();
                 this._queueSync();
             }));
         activeFan = this;
@@ -599,7 +791,7 @@ export class TrayFanController {
     destroy() {
         if (activeFan === this)
             activeFan = null;
-        this.close(false);
+        this._dropView();
         if (this._laterId) {
             global.compositor.get_laters().remove(this._laterId);
             this._laterId = 0;
@@ -636,23 +828,30 @@ export class TrayFanController {
     }
 
     toggle(keyboard = false) {
-        if (this._view) {
+        if (this._view?.opened) {
             this.close();
             return;
         }
         if (!this._button || !this._hidden.length)
             return;
-        this._view = new TrayFanView({
-            button: this._button,
-            iconSize: this._settings.get_int('tray-fan-icon-size'),
-            onClosed: () => (this._view = null),
-        });
+        if (!this._view?.actor) {
+            this._view = new TrayFanView({
+                getButton: () => this._button,
+                iconSize: this._settings.get_int('tray-fan-icon-size'),
+            });
+        }
         this._view.open(this._hidden, keyboard);
     }
 
     close(animate = true) {
         this._view?.close(animate);
+    }
+
+    // The rows built for the fan go with it.
+    _dropView(animate = false) {
+        const view = this._view;
         this._view = null;
+        view?.dispose(animate);
     }
 
     _untrack(icon, destroyed = false) {
@@ -665,6 +864,8 @@ export class TrayFanController {
             } catch {}
         }
         this._icons.delete(icon);
+        if (destroyed)
+            this._view?.forget(icon);
         const index = this._hidden.indexOf(icon);
         if (index >= 0) {
             this._hidden.splice(index, 1);
@@ -724,13 +925,13 @@ export class TrayFanController {
         this._hidden = plan.hidden.map(i => icons[i]);
         const hidden = new Set(this._hidden);
         for (const icon of this._icons.keys()) {
-            if (hidden.has(icon) && icon.menu?.isOpen && !this._view)
+            if (hidden.has(icon) && icon.menu?.isOpen && !this._view?.opened)
                 icon.menu.close();
             this._showInBar(icon, !hidden.has(icon));
         }
 
         if (!hidden.size) {
-            this.close();
+            this._dropView(true);
             this._removeButton();
             return;
         }
@@ -745,7 +946,7 @@ export class TrayFanController {
             const button = new TrayFanButton(keyboard => this.toggle(keyboard));
             button.connect('destroy', () => {
                 if (this._button === button) {
-                    this.close(false);
+                    this._dropView();
                     this._button = null;
                 }
             });

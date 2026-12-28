@@ -593,10 +593,7 @@ export const TaskbarActor = GObject.registerClass(
         panel._taskbarAvailableVarSize > 0
           ? panel._taskbarAvailableVarSize
           : availVarSize
-      if (
-        this._delegate._overflowDirty ||
-        Math.abs(effectiveAvail - (this._delegate._lastLayoutAvail ?? -1)) > 1
-      ) {
+      if (this._delegate._needsLayoutFor(effectiveAvail)) {
         this._delegate._scheduleOverflowLayout()
       } else if (
         this._delegate._getOverflowMode() === OverflowMode.PAGE_SNAP &&
@@ -753,6 +750,7 @@ export const Taskbar = class extends EventEmitter {
     this._cloneSyncLaterId = 0
     this._overflowDirty = true
     this._lastLayoutAvail = -1
+    this._stableAvail = null
     this._lastPageSnapUpper = -1
     this._lastPageSnapPage = -1
     this._squeezeState = null
@@ -2903,6 +2901,17 @@ export const Taskbar = class extends EventEmitter {
     }
   }
 
+  // Whether laying out again with this much room could change anything. The
+  // stacked fan only depends on how many icons fit, so its last answer holds
+  // while the room stays within the same step (a neighbor in the panel that
+  // changes width would otherwise cost a full layout every time).
+  _needsLayoutFor(available) {
+    if (this._overflowDirty) return true
+    if (Math.abs(available - this._lastLayoutAvail) <= 1) return false
+    const stable = this._stableAvail
+    return !stable || available < stable.from || available >= stable.below
+  }
+
   _scheduleOverflowLayout() {
     if (this._destroyed || this._overflowLaterId) return
     this._overflowLaterId = global.compositor.get_laters().add(
@@ -3217,6 +3226,7 @@ export const Taskbar = class extends EventEmitter {
       this._box.queue_relayout()
       this._container.queue_relayout()
     }
+    return part
   }
 
   _measureBoxItems(descriptors) {
@@ -3425,6 +3435,7 @@ export const Taskbar = class extends EventEmitter {
         : this._container._lastAvailVarSize || 0
     if (availableSize <= 0) return
     this._lastLayoutAvail = availableSize
+    this._stableAvail = null
 
     const descriptors = this._buildItemDescriptors()
     if (this._mruSeq.size > 0) {
@@ -3465,12 +3476,15 @@ export const Taskbar = class extends EventEmitter {
       this._prevChevronBtn.visible = false
       this._nextChevronBtn.visible = false
       this._railActor.visible = false
-      this._applyStackedFanPartition(
+      const part = this._applyStackedFanPartition(
         descriptors,
         availableSize,
         this._getBaseSlotSize(),
         dividerWidth,
       )
+      // window titles change item widths, which only a new layout picks up
+      if (this.isGroupApps || this.dtpPanel.geom.vertical)
+        this._stableAvail = part.stable
       this._maybeUpdateScrollviewFade()
       return
     }

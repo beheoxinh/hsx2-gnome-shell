@@ -600,6 +600,61 @@ export function run({ assert, assertEqual }) {
             assertEqual(tight.hiddenIds.join(','), 'u1,p2,p1,p3', 'hidden orders running by MRU then idle pinned');
         }],
 
+        ['partitionStackedFanItems: stable range only holds sizes with the same split', () => {
+            const items = [
+                {id: 'a', isPinned: true, isRunning: false, width: 60},
+                {id: 'b', isPinned: true, isRunning: true, width: 40, lastActiveSeq: 3},
+                {id: 'c', isPinned: false, isRunning: true, width: 70, lastActiveSeq: 99},
+                {id: 'd', isPinned: false, isRunning: true, width: 50, lastActiveSeq: 1},
+                {id: 'e', isPinned: false, isRunning: true, width: 30, isFocused: true},
+            ];
+            for (const preferMru of [true, false]) {
+                const splits = [];
+                for (let size = 0; size <= 320; size++) {
+                    splits.push(partitionStackedFanItems({
+                        items, availableSize: size, slotSize: 50, triggerSize: 40,
+                        dividerSize: 10, preferMru,
+                    }));
+                }
+                const key = r => `${r.visibleIds}|${r.hiddenIds}|${r.dividerBeforeId}`;
+                splits.forEach((r, size) => {
+                    const {from, below} = r.stable;
+                    assert(from <= size && size < below, `size ${size} lies in its own range`);
+                    for (let other = from; other < Math.min(below, splits.length); other++)
+                        assertEqual(key(splits[other]), key(r), `${preferMru}: ${other} splits like ${size}`);
+                });
+            }
+        }],
+
+        // A delayed ease removed before it starts emits no 'stopped', and GNOME
+        // Shell would keep its handlers for the rest of the session.
+        ['stopAnimations: says stopped for delayed transitions that never started', () => {
+            const src = readModuleText('modules/alienware-dash-to-panel@hsx2coder/utils.js');
+            const from = src.indexOf('const EASED_PROPERTIES');
+            const to = src.indexOf('export const getIndicators');
+            assert(from >= 0 && to > from, 'stopAnimations found');
+            const stop = new Function(
+                `${src.slice(from, to).replace('export const', 'const')}\nreturn stopAnimations`)();
+            const said = [];
+            const transition = (name, delay, playing) => ({
+                delay,
+                is_playing: () => playing,
+                emit: (signal, finished) => said.push(`${name} ${signal} ${finished}`),
+            });
+            const transitions = {
+                'opacity': transition('opacity', 40, false),
+                'translation-x': transition('translation-x', 40, true),
+                'scale-x': transition('scale-x', 0, false),
+            };
+            let removed = false;
+            stop({
+                get_transition: property => transitions[property] ?? null,
+                remove_all_transitions: () => (removed = true),
+            });
+            assertEqual(said.join(), 'opacity stopped false', 'only the one still waiting');
+            assert(removed, 'all removed');
+        }],
+
         ['partitionStackedFanItems: preferMru=false keeps prefix, handles variable widths and oversized single item', () => {
             const items = [
                 { id: 'a', isPinned: true, isRunning: false, width: 60 },

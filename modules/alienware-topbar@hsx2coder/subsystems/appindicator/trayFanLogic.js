@@ -129,6 +129,14 @@ export function computeTrayFanLayout({count, anchor, monitor, rowHeight, iconBox
     return {dirY, labelSide, rows};
 }
 
+/**
+ * How much later one fan row lands than the one before: `step`, less when there
+ * are so many rows that the last would land more than `total` after the first.
+ */
+export function staggerStep(count, step, total) {
+    return count > 1 ? Math.min(step, total / (count - 1)) : 0;
+}
+
 // Titles apps put on their tray item that say nothing to a person.
 const MACHINE_TITLE = /[_-]status[_-]icon|^chrome[_ ]status|^tray-icon tray app|main-tray$/i;
 

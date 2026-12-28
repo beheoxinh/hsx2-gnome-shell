@@ -1325,10 +1325,9 @@ export const Panel = GObject.registerClass(
             // The taskbar's own box can stay the same while its budget grows
             // (a neighbor shrank and the hidden icons would fit again), and
             // then its vfunc_allocate is not called: ask for the layout here.
-            const lastAvail = this.taskbar._lastLayoutAvail
             if (
-              lastAvail !== undefined &&
-              Math.abs(this._taskbarAvailableVarSize - lastAvail) > 1
+              this._taskbarAvailableVarSize > 0 &&
+              this.taskbar._needsLayoutFor(this._taskbarAvailableVarSize)
             )
               this.taskbar._scheduleOverflowLayout()
           }
