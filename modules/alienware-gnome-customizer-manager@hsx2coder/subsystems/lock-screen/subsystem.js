@@ -1103,6 +1103,9 @@ class LockScreenStyle {
         this._shake(prompt);
         const id = GLib.timeout_add(GLib.PRIORITY_DEFAULT, 1100, () => {
             this._timeouts.delete(id);
+            // closed meanwhile (unlocked, or back to the clock): nothing to reset
+            if (!this._prompts.has(prompt))
+                return GLib.SOURCE_REMOVE;
             try {
                 prompt._hsx2Error = false;
                 prompt._userWell?.child?._hsx2Frame?.remove_style_class_name('hsx2-error');
