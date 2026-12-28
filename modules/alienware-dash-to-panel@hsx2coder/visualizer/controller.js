@@ -9,6 +9,7 @@ import Clutter from 'gi://Clutter'
 import Gio from 'gi://Gio'
 import GLib from 'gi://GLib'
 import Meta from 'gi://Meta'
+import Shell from 'gi://Shell'
 import St from 'gi://St'
 
 import * as Main from 'resource:///org/gnome/shell/ui/main.js'
@@ -274,10 +275,12 @@ export class AudioVisualizer {
     const entry = { index, view, panel: null, box: null, opacity: 255 }
     view.setLook(this._look)
     if (this._options.hideSilent) view.opacity = entry.opacity = 0
+    // not reactive is enough for clicks, but the Shell looks for drop targets
+    // among all actors: keep the view out of every pick
+    Shell.util_set_hidden_from_pick(view, true)
 
     if (this._options.above) {
-      // above every window, below the overview, the panels and their menus;
-      // not reactive, so every click goes through
+      // above every window, below the overview, the panels and their menus
       Main.uiGroup.insert_child_above(view, global.window_group)
       entry.panel = this._bottomPanel(index) ?? null
       if (entry.panel) {
