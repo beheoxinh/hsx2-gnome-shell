@@ -14,6 +14,7 @@ import {
     SAMPLE_RATE,
     SILENCE_DB,
     Spectrum,
+    touches,
 } from '../modules/alienware-dash-to-panel@hsx2coder/visualizer/analyzer.js';
 import {LOOK_KEYS, PRESETS} from '../modules/alienware-dash-to-panel@hsx2coder/visualizer/presets.js';
 import {
@@ -237,6 +238,16 @@ export function run() {
             ok(!isCovered([window(0, 1000, 920, 80)], area), 'starts below the top');
             ok(!isCovered([window(100, 900)], area), 'left edge free');
             ok(!isCovered([], area), 'nothing');
+        }],
+        ['a menu counts as soon as it reaches into the area', () => {
+            const area = {left: 100, right: 900, top: 800, bottom: 1000};
+            const menu = (x, y, width = 200, height = 300) => ({x, y, width, height});
+            ok(touches([menu(300, 600)], area), 'from above');
+            ok(touches([menu(0, 850)], area), 'from the side');
+            ok(touches([menu(0, 0), menu(300, 850, 10, 10)], area), 'one of several');
+            ok(!touches([menu(300, 500)], area), 'ends at the top edge');
+            ok(!touches([menu(900, 850)], area), 'starts at the right edge');
+            ok(!touches([], area), 'nothing');
         }],
     ];
 }

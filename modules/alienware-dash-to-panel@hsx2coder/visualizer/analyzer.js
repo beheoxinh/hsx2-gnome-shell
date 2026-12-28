@@ -330,3 +330,13 @@ export function isCovered(windows, { left, right, top, bottom }) {
   }
   return reached >= right
 }
+
+/**
+ * Does any of these windows reach into [left, right] x [top, bottom]?
+ * @param {{x: number, y: number, width: number, height: number}[]} windows
+ */
+export function touches(windows, { left, right, top, bottom }) {
+  return windows.some(
+    (w) => w.x < right && w.x + w.width > left && w.y < bottom && w.y + w.height > top,
+  )
+}

@@ -225,6 +225,12 @@ function generalPage(b) {
   b.watch(['width'], () => (alignment.visible = b.get('width') < 100))
   b.spin('offset', _('Raise by (px)'), 4, _('Distance from the panel or the bottom edge'))
   const maximized = b.toggle('hide-maximized', _('Hide while a window is maximized'))
+  const menus = b.spin(
+    'menu-opacity',
+    _('Opacity under app menus (%)'),
+    5,
+    _('While a menu or tooltip of an app is over it: 0 hides it, 100 changes nothing'),
+  )
   const covered = b.toggle(
     'pause-covered',
     _('Pause when covered'),
@@ -236,7 +242,7 @@ function generalPage(b) {
       ? _('Bottom of the screen, behind windows and the panel')
       : _('Over windows, clicks go through; hidden in fullscreen')
     covered.visible = desktop
-    maximized.visible = !desktop
+    maximized.visible = menus.visible = !desktop
   })
 
   b.group(_('Performance'))

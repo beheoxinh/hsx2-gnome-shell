@@ -23,6 +23,7 @@ import {
   peakOf,
   SILENCE_DB,
   Spectrum,
+  touches,
 } from './analyzer.js'
 import { AudioCapture, missingPrograms } from './capture.js'
 import { STYLES } from './shaders.js'
@@ -41,6 +42,15 @@ const COVER_CHECK_US = 400000
 // an audible chunk, of 32767 (about -60 dB)
 const LOUD = 33
 const FADE_MS = 250
+const MENU_FADE_MS = 120
+// what the menus and tooltips of Wayland apps are: mutter keeps them among the
+// windows, so under a view that lies above those
+const MENUS = [
+  Meta.WindowType.DROPDOWN_MENU,
+  Meta.WindowType.POPUP_MENU,
+  Meta.WindowType.COMBO,
+  Meta.WindowType.TOOLTIP,
+]
 
 const rgb = (text) => {
   const hex = /^#?([0-9a-f]{6})/i.exec(text)?.[1] ?? 'ffffff'
@@ -63,6 +73,7 @@ export class AudioVisualizer {
     this._loudAt = 0
     this._coverAt = 0
     this._demoUntil = 0
+    this._silent = false
     this._phase = 0
     this._scopeGain = 1
   }
@@ -122,6 +133,11 @@ export class AudioVisualizer {
       'unminimize',
       () => this._sync(),
       'size-changed',
+      () => this._sync(),
+      // a menu has its place once mapped, and is gone with its actor
+      'map',
+      () => this._sync(),
+      'destroy',
       () => this._sync(),
       this,
     )
@@ -195,6 +211,8 @@ export class AudioVisualizer {
       hideMaximized: bool('hide-maximized'),
       pauseCovered: bool('pause-covered'),
       saveBattery: bool('save-battery'),
+      // as an actor opacity
+      menuOpacity: Math.round(part('menu-opacity') * 255),
     }
 
     let colorMode = text('color-mode')
@@ -255,6 +273,7 @@ export class AudioVisualizer {
     this._heights = new Array(bars).fill(0)
     this._marks = new Array(bars).fill(0)
     this._flat = true
+    this._silent = this._options.hideSilent
 
     const monitors = Main.layoutManager.monitors
     const primary = Main.layoutManager.primaryIndex
@@ -272,9 +291,9 @@ export class AudioVisualizer {
 
   _addView(index) {
     const view = new VisualizerView()
-    const entry = { index, view, panel: null, box: null, opacity: 255 }
+    const entry = { index, view, panel: null, box: null, opacity: 255, underMenu: false }
     view.setLook(this._look)
-    if (this._options.hideSilent) view.opacity = entry.opacity = 0
+    if (this._silent) view.opacity = entry.opacity = 0
     // not reactive is enough for clicks, but the Shell looks for drop targets
     // among all actors: keep the view out of every pick
     Shell.util_set_hidden_from_pick(view, true)
@@ -351,27 +370,46 @@ export class AudioVisualizer {
       )
   }
 
+  // where a view is on the stage, lifted by the panel under it
+  _area(view) {
+    const top = view.y + view.translation_y
+    return { left: view.x, right: view.x + view.width, top, bottom: top + view.height }
+  }
+
   // only what an opaque bottom panel does not already hide counts
   _covered({ index, view }) {
-    const top = view.y + view.translation_y
-    let bottom = top + view.height
+    const area = this._area(view)
     const panel = this._bottomPanel(index)
     if (
       panel?.panelBox.visible &&
       !panel.panelBox.translation_y &&
       (panel.dynamicTransparency?.alpha ?? 1) >= 0.99
     )
-      bottom = Math.min(bottom, panel.geom.y)
+      area.bottom = Math.min(area.bottom, panel.geom.y)
     const windows = this._shownWindows()
       .filter((w) => (w.get_compositor_private()?.opacity ?? 0) === 255)
       .map((w) => w.get_frame_rect())
-    return isCovered(windows, { left: view.x, right: view.x + view.width, top, bottom })
+    return isCovered(windows, area)
+  }
+
+  // frames of the app menus that are drawn under the views
+  _menuFrames() {
+    return global
+      .get_window_actors()
+      .filter(
+        (a) =>
+          a.visible &&
+          a.get_parent() === global.window_group &&
+          MENUS.includes(a.meta_window?.get_window_type()),
+      )
+      .map((a) => a.meta_window.get_frame_rect())
   }
 
   /** what is shown, and whether the recorder and the clock are needed */
   _sync() {
     if (!this._capture) return
-    const { above, pauseCovered, hideMaximized } = this._options
+    const { above, pauseCovered, hideMaximized, menuOpacity } = this._options
+    const menus = above && menuOpacity < 255 ? this._menuFrames() : []
     const maximized =
       above && hideMaximized
         ? this._shownWindows()
@@ -390,7 +428,9 @@ export class AudioVisualizer {
       const visible = possible && !(!above && pauseCovered && this._covered(entry))
       appeared ||= visible && !entry.view.visible
       entry.view.visible = visible
+      entry.underMenu = touches(menus, this._area(entry.view))
     }
+    this._fade(MENU_FADE_MS)
 
     if (wanted) {
       if (this._stopId) GLib.source_remove(this._stopId)
@@ -476,15 +516,13 @@ export class AudioVisualizer {
   }
 
   // called every frame: only a new target starts a transition
-  _fade(opacity) {
+  _fade(duration = FADE_MS) {
+    const { menuOpacity } = this._options
     for (const entry of this._views) {
+      const opacity = this._silent ? 0 : entry.underMenu ? menuOpacity : 255
       if (entry.opacity === opacity) continue
       entry.opacity = opacity
-      entry.view.ease({
-        opacity,
-        duration: FADE_MS,
-        mode: Clutter.AnimationMode.EASE_OUT_QUAD,
-      })
+      entry.view.ease({ opacity, duration, mode: Clutter.AnimationMode.EASE_OUT_QUAD })
     }
   }
 
@@ -542,12 +580,18 @@ export class AudioVisualizer {
       for (const { view } of this._views)
         if (view.visible) view.setLevels(this._heights, this._marks, this._phase)
       this._flat = quiet
-      if (!quiet && hideSilent) this._fade(255)
+      if (!quiet && hideSilent) {
+        this._silent = false
+        this._fade()
+      }
     }
 
     if (quiet && !demo && now - this._loudAt > QUIET_US) {
       this._stopClock()
-      if (this._options.hideSilent) this._fade(0)
+      if (this._options.hideSilent) {
+        this._silent = true
+        this._fade()
+      }
     }
   }
 

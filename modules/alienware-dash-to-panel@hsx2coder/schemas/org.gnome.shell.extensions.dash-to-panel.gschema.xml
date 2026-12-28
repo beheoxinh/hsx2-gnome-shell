@@ -1567,6 +1567,12 @@
       <default>true</default>
       <summary>Fade out when nothing plays</summary>
     </key>
+    <key type="i" name="audio-visualizer-menu-opacity">
+      <default>15</default>
+      <range min="0" max="100"/>
+      <summary>Opacity under app menus (%)</summary>
+      <description>Share of the visualizer left while the menu or tooltip of an app lies under it: 0 hides it, 100 changes nothing. Only above the panel.</description>
+    </key>
     <key type="i" name="audio-visualizer-fps">
       <default>60</default>
       <range min="0" max="240"/>
