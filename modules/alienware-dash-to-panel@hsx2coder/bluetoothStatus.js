@@ -11,6 +11,7 @@ import * as Main from 'resource:///org/gnome/shell/ui/main.js'
 import { SETTINGS } from './extension.js'
 import { isRelevantSignal, parseManagedObjects } from './bluezObjects.js'
 import { isSuiteBuilding } from '../../lib/shieldFx.js'
+import { easeDelayed } from '../../lib/delayedEase.js'
 
 const TAG = '[BT]'
 const BLUEZ_SERVICE = 'org.bluez'
@@ -637,9 +638,10 @@ export const BluetoothStatus = GObject.registerClass(
       }
       this._devices.forEach((device, i) => {
         const isHidden = hidden.indexOf(device.objPath) !== -1
-        const ref = this._mkDeviceRow(device, isHidden, i)
+        const ref = this._mkDeviceRow(device, isHidden)
         this._rowRefs.set(device.objPath, ref)
         this._deviceSection.addMenuItem(ref.item)
+        this._enterRow(ref.card, i)
       })
     }
 
@@ -665,7 +667,7 @@ export const BluetoothStatus = GObject.registerClass(
       })
     }
 
-    _mkDeviceRow(device, isHidden, index) {
+    _mkDeviceRow(device, isHidden) {
       const item = new PopupMenu.PopupBaseMenuItem({ reactive: false, can_focus: false })
 
       const card = new St.BoxLayout({
@@ -745,19 +747,22 @@ export const BluetoothStatus = GObject.registerClass(
         return Clutter.EVENT_STOP
       })
 
-      // entrance: rows fade up one after another when the menu opens
+      item.add_child(card)
+      return ref
+    }
+
+    // Rows fade up one after another when the menu opens. Only for a row that
+    // is already on stage: before that an ease jumps straight to its end.
+    _enterRow(card, index) {
       card.opacity = 0
       card.translation_y = 10
-      card.ease({
+      easeDelayed(card, {
         opacity: 255,
         translation_y: 0,
         duration: 280,
         delay: index * 50,
         mode: Clutter.AnimationMode.EASE_OUT_CUBIC,
       })
-
-      item.add_child(card)
-      return ref
     }
 
     _cleanup() {

@@ -9,6 +9,7 @@ import St from 'gi://St'
 import * as PopupMenu from 'resource:///org/gnome/shell/ui/popupMenu.js'
 import * as Main from 'resource:///org/gnome/shell/ui/main.js'
 import { isSuiteBuilding } from '../../lib/shieldFx.js'
+import { easeDelayed } from '../../lib/delayedEase.js'
 
 const TAG = '[WX]'
 const WX_POLL_SEC = 1800
@@ -470,12 +471,28 @@ export const WeatherStatus = GObject.registerClass(
       const hi = Math.max(...temps)
       hours.forEach((h, i) => {
         const item = new PopupMenu.PopupBaseMenuItem({ reactive: false, can_focus: false })
-        item.add_child(this._mkRow(h, i === 0, i, lo, hi))
+        const row = this._mkRow(h, i === 0, lo, hi)
+        item.add_child(row)
         this._hourSection.addMenuItem(item)
+        this._enterRow(row, i)
       })
     }
 
-    _mkRow(h, isNow, index, lo, hi) {
+    // Staggered entrance each time the popup opens. Only for a row that is
+    // already on stage: before that an ease jumps straight to its end.
+    _enterRow(row, index) {
+      row.opacity = 0
+      row.translation_y = 8
+      easeDelayed(row, {
+        opacity: 255,
+        translation_y: 0,
+        duration: 280,
+        delay: index * 40,
+        mode: Clutter.AnimationMode.EASE_OUT_CUBIC,
+      })
+    }
+
+    _mkRow(h, isNow, lo, hi) {
       const row = new St.BoxLayout({
         x_expand: true,
         y_align: Clutter.ActorAlign.CENTER,
@@ -530,17 +547,6 @@ export const WeatherStatus = GObject.registerClass(
         y_align: Clutter.ActorAlign.CENTER,
         style: 'width: 46px; font-size: 17px; font-weight: 700; color: #ffffff;',
       }))
-
-      // staggered entrance each time the popup opens
-      row.opacity = 0
-      row.translation_y = 8
-      row.ease({
-        opacity: 255,
-        translation_y: 0,
-        duration: 280,
-        delay: index * 40,
-        mode: Clutter.AnimationMode.EASE_OUT_CUBIC,
-      })
       return row
     }
 

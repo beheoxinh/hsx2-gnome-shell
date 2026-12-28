@@ -177,6 +177,22 @@ function enter(actor, {delay = 0, dy = 12, scale = 1, duration = 500} = {}) {
     easeDelayed(actor, {translation_y: y0, scale_x: 1, scale_y: 1, delay, duration, mode: M.EASE_OUT_CUBIC});
 }
 
+// Run now, or as soon as the actor is on stage.
+function whenMapped(actor, run) {
+    if (!actor)
+        return;
+    if (actor.mapped) {
+        run();
+        return;
+    }
+    const id = actor.connect('notify::mapped', () => {
+        if (!actor.mapped)
+            return;
+        actor.disconnect(id);
+        run();
+    });
+}
+
 // The shell calls the overrides below on the way into and out of the lock
 // screen. A failure in the style must never keep the screen from locking or
 // the password prompt from working: log it and let GNOME's part go on.
@@ -971,16 +987,22 @@ class LockScreenStyle {
         prompt.connectObject('destroy', () => this._prompts.delete(prompt), this);
     }
 
+    // setUser() runs while the password page is still hidden, where an ease
+    // jumps straight to its end: each part rises in once it is on stage.
     _promptIntro(prompt) {
+        const rise = (actor, opts) => whenMapped(actor, () => guarded('prompt', () => {
+            if (!this._destroyed)
+                enter(actor, opts);
+        }));
         const w = prompt._userWell?.child;
         // GNOME already grows the whole prompt from 0.3 over 300ms: keep these subtle
         if (w) {
-            enter(w._hsx2Frame ?? w._avatar ?? w, {dy: 0, scale: 0.94, duration: 550});
-            enter(w._label, {delay: 60, dy: 8, duration: 500});
+            rise(w._hsx2Frame ?? w._avatar ?? w, {dy: 0, scale: 0.94, duration: 550});
+            rise(w._label, {delay: 60, dy: 8, duration: 500});
         }
-        enter(prompt._inputWell, {delay: 120, dy: 10, duration: 500});
+        rise(prompt._inputWell, {delay: 120, dy: 10, duration: 500});
         if (prompt._hsx2Back?.visible)
-            enter(prompt._hsx2Back, {delay: 170, dy: 8, duration: 500});
+            rise(prompt._hsx2Back, {delay: 170, dy: 8, duration: 500});
     }
 
     // Move the cancel button out of the [cancel][entry][spinner] row onto its own row.
