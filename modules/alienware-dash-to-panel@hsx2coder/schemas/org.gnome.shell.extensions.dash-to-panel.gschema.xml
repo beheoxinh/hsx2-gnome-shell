@@ -1517,5 +1517,237 @@
       <summary>Open Curved Fan on hover</summary>
       <description>Open the Curved Fan Tree overlay when hovering the overflow stack or chevron pills.</description>
     </key>
+    <key type="b" name="audio-visualizer-enabled">
+      <default>false</default>
+      <summary>Audio visualizer</summary>
+      <description>Draw what the speakers play. Only the monitor of the default output is read, never a microphone.</description>
+    </key>
+    <key type="s" name="audio-visualizer-placement">
+      <default>'above-panel'</default>
+      <choices><choice value="above-panel"/><choice value="desktop"/></choices>
+      <summary>Where the visualizer is drawn</summary>
+      <description>above-panel: on top of every window, click-through, hidden over fullscreen windows. desktop: on the wallpaper, behind windows and panels.</description>
+    </key>
+    <key type="s" name="audio-visualizer-monitors">
+      <default>'primary'</default>
+      <choices><choice value="primary"/><choice value="all"/></choices>
+      <summary>Monitors that show the visualizer</summary>
+    </key>
+    <key type="i" name="audio-visualizer-height">
+      <default>120</default>
+      <range min="16" max="600"/>
+      <summary>Visualizer height (px)</summary>
+    </key>
+    <key type="i" name="audio-visualizer-width">
+      <default>100</default>
+      <range min="10" max="100"/>
+      <summary>Visualizer width (percent of the monitor)</summary>
+    </key>
+    <key type="s" name="audio-visualizer-alignment">
+      <default>'center'</default>
+      <choices><choice value="start"/><choice value="center"/><choice value="end"/></choices>
+      <summary>Horizontal alignment</summary>
+    </key>
+    <key type="i" name="audio-visualizer-offset">
+      <default>0</default>
+      <range min="0" max="600"/>
+      <summary>Distance from the panel or the bottom edge (px)</summary>
+    </key>
+    <key type="b" name="audio-visualizer-hide-maximized">
+      <default>false</default>
+      <summary>Hide while a window is maximized</summary>
+      <description>Only above the panel.</description>
+    </key>
+    <key type="b" name="audio-visualizer-pause-covered">
+      <default>true</default>
+      <summary>Pause when windows cover it</summary>
+      <description>Only for the desktop placement.</description>
+    </key>
+    <key type="b" name="audio-visualizer-hide-silent">
+      <default>true</default>
+      <summary>Fade out when nothing plays</summary>
+    </key>
+    <key type="i" name="audio-visualizer-fps">
+      <default>60</default>
+      <range min="0" max="240"/>
+      <summary>Frames per second</summary>
+      <description>0 follows the refresh rate of the monitor.</description>
+    </key>
+    <key type="b" name="audio-visualizer-save-battery">
+      <default>true</default>
+      <summary>At most 30 frames per second on battery</summary>
+    </key>
+    <key type="s" name="audio-visualizer-style">
+      <default>'bars'</default>
+      <choices><choice value="bars"/><choice value="capsules"/><choice value="outline"/><choice value="spikes"/><choice value="needles"/><choice value="blocks"/><choice value="dots"/><choice value="diamonds"/><choice value="beads"/><choice value="wave"/><choice value="line"/><choice value="mountain"/><choice value="layers"/><choice value="strings"/><choice value="scope"/></choices>
+      <summary>Drawing style</summary>
+    </key>
+    <key type="s" name="audio-visualizer-layout">
+      <default>'bottom'</default>
+      <choices><choice value="bottom"/><choice value="center"/><choice value="reflection"/><choice value="arc"/><choice value="top"/></choices>
+      <summary>Layout</summary>
+    </key>
+    <key type="i" name="audio-visualizer-bars">
+      <default>96</default>
+      <range min="8" max="192"/>
+      <summary>Number of bars</summary>
+    </key>
+    <key type="i" name="audio-visualizer-gap">
+      <default>30</default>
+      <range min="0" max="90"/>
+      <summary>Space between bars (percent of a bar slot)</summary>
+    </key>
+    <key type="i" name="audio-visualizer-roundness">
+      <default>0</default>
+      <range min="0" max="100"/>
+      <summary>Rounded corners (percent)</summary>
+    </key>
+    <key type="i" name="audio-visualizer-thickness">
+      <default>3</default>
+      <range min="1" max="16"/>
+      <summary>Line width (px)</summary>
+    </key>
+    <key type="i" name="audio-visualizer-block-height">
+      <default>6</default>
+      <range min="2" max="32"/>
+      <summary>Block height (px)</summary>
+    </key>
+    <key type="i" name="audio-visualizer-min-height">
+      <default>2</default>
+      <range min="0" max="32"/>
+      <summary>Minimum bar height (px)</summary>
+    </key>
+    <key type="b" name="audio-visualizer-mirrored">
+      <default>false</default>
+      <summary>Mirror the spectrum around the centre</summary>
+    </key>
+    <key type="b" name="audio-visualizer-reverse">
+      <default>false</default>
+      <summary>Low notes on the right</summary>
+    </key>
+    <key type="s" name="audio-visualizer-peak-style">
+      <default>'line'</default>
+      <choices><choice value="none"/><choice value="line"/><choice value="dot"/></choices>
+      <summary>Falling peak marks</summary>
+    </key>
+    <key type="i" name="audio-visualizer-peak-hold">
+      <default>400</default>
+      <range min="0" max="2000"/>
+      <summary>Time a peak mark stays (ms)</summary>
+    </key>
+    <key type="i" name="audio-visualizer-peak-fall">
+      <default>100</default>
+      <range min="10" max="400"/>
+      <summary>Speed of a falling peak mark (percent)</summary>
+    </key>
+    <key type="i" name="audio-visualizer-reflection">
+      <default>45</default>
+      <range min="0" max="100"/>
+      <summary>Strength of the reflection (percent)</summary>
+    </key>
+    <key type="s" name="audio-visualizer-color-mode">
+      <default>'rainbow'</default>
+      <choices><choice value="solid"/><choice value="gradient-vertical"/><choice value="gradient-horizontal"/><choice value="rainbow"/><choice value="level"/><choice value="accent"/></choices>
+      <summary>Colouring</summary>
+    </key>
+    <key type="s" name="audio-visualizer-color">
+      <default>'#3daee9'</default>
+      <summary>First colour</summary>
+    </key>
+    <key type="s" name="audio-visualizer-color-2">
+      <default>'#e93d9c'</default>
+      <summary>Second colour</summary>
+    </key>
+    <key type="s" name="audio-visualizer-color-3">
+      <default>'#f6c945'</default>
+      <summary>Third colour</summary>
+    </key>
+    <key type="b" name="audio-visualizer-color-three">
+      <default>false</default>
+      <summary>Gradients use three colours</summary>
+    </key>
+    <key type="i" name="audio-visualizer-hue-start">
+      <default>187</default>
+      <range min="0" max="360"/>
+      <summary>First hue of the spectrum (degrees)</summary>
+    </key>
+    <key type="i" name="audio-visualizer-hue-span">
+      <default>200</default>
+      <range min="-360" max="360"/>
+      <summary>Hues covered by the spectrum (degrees)</summary>
+    </key>
+    <key type="i" name="audio-visualizer-color-cycle">
+      <default>0</default>
+      <range min="0" max="100"/>
+      <summary>Speed of moving colours</summary>
+    </key>
+    <key type="b" name="audio-visualizer-peak-color-custom">
+      <default>false</default>
+      <summary>Peak marks have their own colour</summary>
+    </key>
+    <key type="s" name="audio-visualizer-peak-color">
+      <default>'#ffffff'</default>
+      <summary>Peak mark colour</summary>
+    </key>
+    <key type="i" name="audio-visualizer-opacity">
+      <default>85</default>
+      <range min="10" max="100"/>
+      <summary>Opacity (percent)</summary>
+    </key>
+    <key type="i" name="audio-visualizer-glow">
+      <default>0</default>
+      <range min="0" max="100"/>
+      <summary>Glow (percent)</summary>
+    </key>
+    <key type="i" name="audio-visualizer-fade">
+      <default>0</default>
+      <range min="-100" max="100"/>
+      <summary>Fade (percent)</summary>
+      <description>Positive fades towards the baseline, negative towards the tips.</description>
+    </key>
+    <key type="b" name="audio-visualizer-auto-gain">
+      <default>true</default>
+      <summary>Follow the loudness</summary>
+      <description>Keep the bars tall at low volume and unclipped at high volume.</description>
+    </key>
+    <key type="i" name="audio-visualizer-sensitivity">
+      <default>100</default>
+      <range min="25" max="400"/>
+      <summary>Sensitivity (percent)</summary>
+    </key>
+    <key type="i" name="audio-visualizer-rise">
+      <default>40</default>
+      <range min="0" max="100"/>
+      <summary>Rise time of the bars (percent)</summary>
+    </key>
+    <key type="i" name="audio-visualizer-fall">
+      <default>35</default>
+      <range min="0" max="100"/>
+      <summary>Fall time of the bars (percent)</summary>
+    </key>
+    <key type="i" name="audio-visualizer-freq-min">
+      <default>40</default>
+      <range min="20" max="1000"/>
+      <summary>Lowest frequency (Hz)</summary>
+    </key>
+    <key type="i" name="audio-visualizer-freq-max">
+      <default>16000</default>
+      <range min="2000" max="20000"/>
+      <summary>Highest frequency (Hz)</summary>
+    </key>
+    <key type="i" name="audio-visualizer-tilt">
+      <default>3</default>
+      <range min="0" max="6"/>
+      <summary>Lift of the high notes (dB per octave)</summary>
+    </key>
+    <key type="i" name="audio-visualizer-preview">
+      <default>0</default>
+      <range min="0" max="1000000000"/>
+      <summary>Changing this plays a short demonstration</summary>
+    </key>
+    <key type="s" name="audio-visualizer-user-preset">
+      <default>''</default>
+      <summary>The saved look</summary>
+    </key>
   </schema>
 </schemalist>

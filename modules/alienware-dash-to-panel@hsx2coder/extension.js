@@ -38,6 +38,7 @@ import * as AppIcons from './appIcons.js'
 import * as Taskbar from './taskbar.js'
 import * as Utils from './utils.js'
 import MediaControllerExtension from './media/MediaController.js'
+import { AudioVisualizer } from './visualizer/controller.js'
 import { DashApi } from './lib/api.js'
 import { isUnlocking, isSuiteBuilding } from '../../lib/shieldFx.js'
 import { Turns } from '../../lib/turns.js'
@@ -202,6 +203,8 @@ export default class DashToPanelExtension extends Extension {
       if (this._mcSettings && SETTINGS.get_boolean('show-media-player'))
         this._enableMediaController()
 
+      this._syncVisualizer()
+
       return GLib.SOURCE_REMOVE
     }
 
@@ -242,6 +245,11 @@ export default class DashToPanelExtension extends Extension {
       },
       this
     )
+    SETTINGS.connectObject(
+      'changed::audio-visualizer-enabled',
+      () => this._syncVisualizer(),
+      this,
+    )
   }
 
   /**
@@ -262,6 +270,11 @@ export default class DashToPanelExtension extends Extension {
       this._enableMediaController()
     }
 
+    if (SETTINGS.get_boolean('audio-visualizer-enabled')) {
+      if (!(await turns.next())) return false
+      this._syncVisualizer()
+    }
+
     return turns.next()
   }
 
@@ -275,6 +288,10 @@ export default class DashToPanelExtension extends Extension {
       GLib.Source.remove(ubuntuDockDelayId)
       ubuntuDockDelayId = 0
     }
+
+    // reads the panels, so it goes before them
+    this._visualizer?.disable()
+    this._visualizer = null
 
     // Tear the media controller down FIRST. panelManager.disable() destroys
     // the panel and disposes the indicator actor behind its back; running
@@ -350,6 +367,23 @@ export default class DashToPanelExtension extends Extension {
     if (!this._mediaController) return
     this._mediaController.disable()
     this._mediaController = null
+  }
+
+  _syncVisualizer() {
+    const wanted = SETTINGS.get_boolean('audio-visualizer-enabled')
+    if (wanted === !!this._visualizer) return
+    try {
+      if (wanted) {
+        this._visualizer = new AudioVisualizer(SETTINGS)
+        this._visualizer.enable()
+      } else {
+        this._visualizer.disable()
+        this._visualizer = null
+      }
+    } catch (e) {
+      // the panels work without it
+      logError(e, '[dash-to-panel] audio visualizer')
+    }
   }
 
   openPreferences() {

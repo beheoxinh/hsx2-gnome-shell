@@ -1,0 +1,180 @@
+/**
+ * Ready-made looks. Applying one resets every look key to its default and then
+ * sets what the preset names; where and when the visualizer shows stays as it
+ * is. Key names without the `audio-visualizer-` prefix. No GI imports.
+ */
+
+/** the keys that make up a look */
+export const LOOK_KEYS = [
+  'style',
+  'layout',
+  'bars',
+  'gap',
+  'roundness',
+  'thickness',
+  'block-height',
+  'min-height',
+  'mirrored',
+  'reverse',
+  'peak-style',
+  'peak-hold',
+  'peak-fall',
+  'reflection',
+  'color-mode',
+  'color',
+  'color-2',
+  'color-3',
+  'color-three',
+  'hue-start',
+  'hue-span',
+  'color-cycle',
+  'peak-color-custom',
+  'peak-color',
+  'opacity',
+  'glow',
+  'fade',
+  'height',
+  'width',
+  'alignment',
+  'offset',
+  'rise',
+  'fall',
+]
+
+const gradient = (mode, first, middle, last) => ({
+  'color-mode': mode,
+  color: first,
+  'color-2': middle,
+  'color-3': last,
+  'color-three': true,
+})
+
+export const PRESETS = [
+  { id: 'spectrum', name: 'Spectrum (default)', values: {} },
+  {
+    id: 'thin',
+    name: 'Thin bars',
+    values: {
+      roundness: 100,
+      bars: 64,
+      gap: 60,
+      width: 40,
+      height: 64,
+      'min-height': 3,
+      'peak-style': 'none',
+      'color-mode': 'accent',
+      opacity: 95,
+    },
+  },
+  {
+    id: 'neon',
+    name: 'Neon line',
+    values: {
+      style: 'line',
+      bars: 64,
+      thickness: 3,
+      glow: 70,
+      opacity: 100,
+      ...gradient('gradient-horizontal', '#00f5ff', '#7b5cff', '#ff2bd6'),
+    },
+  },
+  {
+    id: 'led',
+    name: 'Retro LEDs',
+    values: {
+      style: 'blocks',
+      bars: 48,
+      gap: 25,
+      height: 140,
+      'block-height': 5,
+      ...gradient('gradient-vertical', '#2ec27e', '#f5c211', '#e01b24'),
+    },
+  },
+  {
+    id: 'ocean',
+    name: 'Ocean waves',
+    values: {
+      style: 'layers',
+      bars: 40,
+      height: 180,
+      rise: 60,
+      fall: 70,
+      opacity: 90,
+      ...gradient('gradient-vertical', '#0a3d91', '#1c71d8', '#8ff0f4'),
+    },
+  },
+  {
+    id: 'oscilloscope',
+    name: 'Oscilloscope',
+    values: {
+      style: 'scope',
+      bars: 192,
+      thickness: 2,
+      height: 160,
+      glow: 45,
+      'color-mode': 'solid',
+      color: '#39ff6a',
+    },
+  },
+  {
+    id: 'sunburst',
+    name: 'Sunburst',
+    values: {
+      style: 'capsules',
+      layout: 'arc',
+      bars: 96,
+      gap: 45,
+      width: 50,
+      height: 360,
+      'hue-span': 360,
+    },
+  },
+  {
+    id: 'mirror',
+    name: 'Mirrored capsules',
+    values: {
+      style: 'capsules',
+      layout: 'center',
+      mirrored: true,
+      gap: 40,
+      height: 140,
+      'peak-style': 'none',
+      ...gradient('gradient-horizontal', '#f66151', '#c061cb', '#62a0ea'),
+    },
+  },
+  {
+    id: 'fire',
+    name: 'Fire',
+    values: {
+      style: 'mountain',
+      bars: 64,
+      glow: 35,
+      opacity: 80,
+      fall: 55,
+      ...gradient('gradient-vertical', '#e01b24', '#ff7800', '#f9f06b'),
+    },
+  },
+  {
+    id: 'dots',
+    name: 'Dot matrix',
+    values: { style: 'dots', bars: 80, gap: 35, height: 140 },
+  },
+  {
+    id: 'aurora',
+    name: 'Aurora strings',
+    values: {
+      style: 'strings',
+      bars: 40,
+      thickness: 2,
+      glow: 30,
+      height: 180,
+      'color-cycle': 25,
+      ...gradient('gradient-horizontal', '#33ffaa', '#3daee9', '#b66dff'),
+    },
+  },
+  {
+    id: 'reflection',
+    name: 'Glass reflection',
+    values: { layout: 'reflection', roundness: 60, bars: 72, height: 180 },
+  },
+]

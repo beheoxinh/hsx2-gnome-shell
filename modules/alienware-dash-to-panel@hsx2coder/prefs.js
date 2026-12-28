@@ -35,6 +35,10 @@ import * as Pos from './panelPositions.js'
 import {buildGeneralPage} from './media/ui/generalPage.js'
 import {buildPopupPage} from './media/ui/popupPage.js'
 import {buildPlayerFilterPage} from './media/ui/playerFilterPage.js'
+import {
+  buildAudioVisualizerPages,
+  buildAudioVisualizerWidget,
+} from './visualizer/prefs.js'
 
 import {
   ExtensionPreferences,
@@ -333,6 +337,12 @@ const Preferences = class {
         page: pageHiddenApps,
       })
     }
+    dtpPages.push({
+      id: 'audio_visualizer',
+      title: _('Audio Visualizer'),
+      iconName: 'audio-speakers-symbolic',
+      buildContent: () => buildAudioVisualizerWidget(this._settings),
+    })
     if (mcSettings) {
       dtpPages.push({
         id: 'media_controller',
@@ -357,6 +367,7 @@ const Preferences = class {
       window.add(pageAction)
       window.add(pageFineTune)
       if (pageHiddenApps) window.add(pageHiddenApps)
+      buildAudioVisualizerPages(this._settings).forEach((p) => window.add(p))
       if (mcSettings) {
         window.add(buildGeneralPage(mcSettings))
         window.add(buildPopupPage(mcSettings))
