@@ -281,15 +281,32 @@ export default [
     }],
     ['cells follow the size of the icons', () => {
         let iconSize = 48;
-        const members = ['getCellSize', '_getTextSize', '_heightWith'].map(name => member(CAPTIONS, name));
+        const members = ['getCellSize', 'getWideCellSize', '_getTextSize']
+            .map(name => member(CAPTIONS, name));
         const captions = new Function('Prefs', 'WIDTH_FRAME', 'FRAME', `return {${members.join(',\n')}};`)(
             {get_icon_size: () => iconSize, get_desired_width: () => 90, get_desired_height: () => 90}, 10, 14);
         captions._textSize = null;
-        captions._measure = () => ({labelWidth: iconSize + 36, nameHeight: 38, captionHeight: 48});
-        equal(captions.getCellSize(true), [94, 148], 'small');
+        captions._types = ['size', 'date_modified'];
+        captions._measure = () => ({labelWidth: iconSize + 36, nameHeight: 57, wideNameHeight: 38,
+            captionHeight: 48, dateWidth: 125, lineHeight: 15});
+        equal(captions.getCellSize(true), [94, 153], 'small: the frame is not reserved');
+        equal(captions.getWideCellSize(), [139, 130], 'the wider cells had two lines of a name');
         iconSize = 96;
-        equal(captions.getCellSize(true), [142, 196], 'large, measured again');
+        equal(captions.getCellSize(true), [142, 201], 'large, measured again');
         equal(captions.getCellSize(false), [90, 90], 'without captions');
+    }],
+    ['a name has a third line only next to captions', () => {
+        const item = new Function('Captions', `return {${member(`${APP}/desktopIconItem.js`, '_setCaptions')}};`)(
+            {Captions: {newLabel: () => ({set_text() {}, destroy() {}})}});
+        let lines = null;
+        item._label = {set_lines: count => (lines = count)};
+        item._labelContainer = {pack_start() {}};
+        item._captionLabels = [];
+        item._desktopManager = {darkText: false};
+        item._setCaptions(['46 items', '11:08']);
+        equal(lines, 3, 'with captions');
+        item._setCaptions([]);
+        equal(lines, 2, 'without captions');
     }],
     ['a name does not break right after its first characters', () => {
         const item = new Function(`return {${member(`${APP}/desktopIconItem.js`, '_setLabelName')}};`)();

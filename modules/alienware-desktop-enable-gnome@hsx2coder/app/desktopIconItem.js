@@ -157,6 +157,10 @@ var desktopIconItem = class desktopIconItem extends SignalManager.SignalManager 
         this._label.set_ellipsize(Pango.EllipsizeMode.MIDDLE);
         this._label.set_line_wrap(true);
         this._label.set_line_wrap_mode(Pango.WrapMode.WORD_CHAR);
+        // as Nautilus: no hyphen where a long name is broken
+        const attributes = new Pango.AttrList();
+        attributes.insert(Pango.attr_insert_hyphens_new(false));
+        this._label.set_attributes(attributes);
         this._label.set_yalign(0.0);
         this._label.set_justify(Gtk.Justification.CENTER);
         this._label.set_lines(2);
@@ -317,6 +321,8 @@ var desktopIconItem = class desktopIconItem extends SignalManager.SignalManager 
 
     /* One line below the name for each text, see captions.js */
     _setCaptions(texts) {
+        // only a cell with captions has room for a third line of the name
+        this._label.set_lines(texts.length ? 3 : 2);
         while (this._captionLabels.length > texts.length) {
             this._captionLabels.pop().destroy();
         }

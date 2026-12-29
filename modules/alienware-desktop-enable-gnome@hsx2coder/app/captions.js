@@ -108,16 +108,20 @@ var Captions = class extends SignalManager.SignalManager {
         if (!shown)
             return [Prefs.get_desired_width(), Prefs.get_desired_height()];
         const {labelWidth, nameHeight, captionHeight} = this._getTextSize();
-        return [labelWidth + WIDTH_FRAME, this._heightWith(nameHeight, captionHeight)];
+        // The frame around an icon is not reserved: it is empty, and with the
+        // room the grid adds between rows it takes the third line of a name, so
+        // that this line does not cost the desktop a row of icons.
+        return [labelWidth + WIDTH_FRAME, Prefs.get_icon_size() + nameHeight + captionHeight];
     }
 
     /* The cells of the time when a date had to fit on one line. Places saved then
      * are counted in these, see DesktopGrid.addFileItemsInOrder(). */
     getWideCellSize() {
-        const {dateWidth, nameHeight, lineHeight} = this._getTextSize();
+        const {dateWidth, wideNameHeight, lineHeight} = this._getTextSize();
         return [
             Math.max(Prefs.get_desired_width(), dateWidth + FRAME),
-            this._heightWith(nameHeight, lineHeight * this._types.length),
+            Math.max(Prefs.get_desired_height(), Prefs.get_icon_size() + wideNameHeight + FRAME) +
+                lineHeight * this._types.length,
         ];
     }
 
@@ -127,11 +131,6 @@ var Captions = class extends SignalManager.SignalManager {
         if (this._textSize?.iconSize !== iconSize)
             this._textSize = {iconSize, ...this._measure()};
         return this._textSize;
-    }
-
-    _heightWith(nameHeight, captionHeight) {
-        return Math.max(Prefs.get_desired_height(), Prefs.get_icon_size() + nameHeight + FRAME) +
-            captionHeight;
     }
 
     /* One text for each line. A line without text stays, like in Nautilus, so
@@ -195,7 +194,7 @@ var Captions = class extends SignalManager.SignalManager {
         });
     }
 
-    /* The room for a name of two lines and for the captions */
+    /* The room for a name of three lines, as in Nautilus, and for the captions */
     _measure() {
         // Each style has a label of its own: a label keeps the font it was
         // measured with, and a hidden one has no size at all.
@@ -207,9 +206,14 @@ var Captions = class extends SignalManager.SignalManager {
             label.destroy();
             return Math.max(0, ...sizes);
         };
-        const nameLabel = new Gtk.Label({visible: true});
-        nameLabel.get_style_context().add_class('file-label');
-        const nameHeight = measure(nameLabel, ['X\nX'], label => label.get_preferred_height()[1]);
+        const heightOfName = text => {
+            const label = new Gtk.Label({visible: true});
+            label.get_style_context().add_class('file-label');
+            return measure(label, [text], shown => shown.get_preferred_height()[1]);
+        };
+        const nameHeight = heightOfName('X\nX\nX');
+        // the wider cells reserved two lines, see getWideCellSize()
+        const wideNameHeight = heightOfName('X\nX');
 
         const singleLine = () => {
             const label = new Gtk.Label({visible: true});
@@ -233,7 +237,7 @@ var Captions = class extends SignalManager.SignalManager {
                 return sum + dateHeight;
             return sum + lineHeight * (TWO_LINE_TYPES.includes(type) ? 2 : 1);
         }, 0);
-        return {labelWidth, nameHeight, captionHeight, dateWidth, lineHeight};
+        return {labelWidth, nameHeight, wideNameHeight, captionHeight, dateWidth, lineHeight};
     }
 
     /* "Yesterday" is only right until midnight. The clock behind the timer
