@@ -30,9 +30,11 @@ import * as PromiseUtils from './promiseUtils.js';
 import * as SettingsManager from './settingsManager.js';
 import * as Util from './util.js';
 import * as DBusMenu from './dbusMenu.js';
-import {isHiddenIndicator} from './customIconMatch.js';
+import {findCustomIconRule, isHiddenIndicator} from './customIconMatch.js';
 import {applyBrightnessContrast, applySaturation} from './iconEffects.js';
 import {getTrayFan} from './trayFan.js';
+import {trayFanLabel} from './trayFanLogic.js';
+import {TrayTooltip} from './trayTooltip.js';
 import { PanelHost } from '../../../alienware-topbar@hsx2coder/subsystems/panel/host.js';
 
 const DEFAULT_ICON_SIZE = Panel.PANEL_ICON_SIZE || 16;
@@ -98,6 +100,22 @@ class IndicatorBaseStatusIcon extends PanelMenu.Button {
         this._showIfReady();
 
         this.set_style(IndicatorBaseStatusIcon.DEFAULT_STYLE);
+
+        this._tooltip = new TrayTooltip(this, () =>
+            settings.get_boolean('tray-hover-name') ? this.hoverName : '');
+    }
+
+    /** What the tooltip says; '' for none. */
+    get hoverName() {
+        return '';
+    }
+
+    // The same name as in the tray fan.
+    _nameFor(item) {
+        const rules = SettingsManager.getDefaultGSettings()
+            .get_value('custom-names').deep_unpack();
+        const customName = findCustomIconRule(rules, item.id ?? '', item.title ?? '')?.[1];
+        return trayFanLabel({...item, customName});
     }
 
     _setIconActor(icon) {
@@ -322,6 +340,23 @@ class IndicatorStatusIcon extends BaseStatusIcon {
 
     get matchTarget() {
         return {id: this._indicator?.id ?? '', title: this._indicator?.title ?? ''};
+    }
+
+    get hoverName() {
+        if (!this._indicator)
+            return '';
+        // the app is looked up once, on the first hover
+        if (this._appName === undefined) {
+            this._appName = '';
+            this._indicator.lookupApp().then(app => {
+                if (!app)
+                    return;
+                this._appName = app.get_name();
+                this._tooltip.refresh();
+            }).catch(logError);
+        }
+        const {id, title} = this._indicator;
+        return this._nameFor({id, title, appName: this._appName});
     }
 
     _onHiddenIconsChanged() {
@@ -602,6 +637,12 @@ class IndicatorTrayIcon extends BaseStatusIcon {
 
     get matchTarget() {
         return {wmClass: this._icon?.wm_class ?? '', title: this._icon?.title ?? ''};
+    }
+
+    get hoverName() {
+        const id = this._icon?.wm_class ?? '';
+        const title = this._icon?.title ?? '';
+        return id || title ? this._nameFor({id, title}) : '';
     }
 
     get uniqueId() {

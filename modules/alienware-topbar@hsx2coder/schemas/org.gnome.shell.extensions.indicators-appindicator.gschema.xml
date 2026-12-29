@@ -85,8 +85,13 @@
       <summary>Icon size in the tray fan</summary>
       <description>0: the size of the tray icons in the bar (icon-size).</description>
     </key>
+    <key name="tray-hover-name" type="b">
+      <default>true</default>
+      <summary>Show a tray icon's name on hover</summary>
+      <description>A small label under the icon in the bar, with the name the tray fan shows.</description>
+    </key>
     <key name="tray-fan-show-names" type="b">
-      <default>false</default>
+      <default>true</default>
       <summary>Show icon names in the tray fan</summary>
       <description>Off: a fan row is the icon alone, plus the text the app puts beside it.</description>
     </key>

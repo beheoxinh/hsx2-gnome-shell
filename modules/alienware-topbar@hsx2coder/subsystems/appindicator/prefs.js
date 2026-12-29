@@ -31,6 +31,7 @@ const SettingsKey = {
     FAN_ICON_SIZE: 'tray-fan-icon-size',
     FAN_SHOW_ALERTS: 'tray-fan-show-alerts',
     FAN_SHOW_NAMES: 'tray-fan-show-names',
+    HOVER_NAME: 'tray-hover-name',
     ICON_ORDER: 'tray-icon-order',
 };
 

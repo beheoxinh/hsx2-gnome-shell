@@ -94,6 +94,14 @@ class AppIndicatorGeneralPage extends Adw.PreferencesPage {
             round: true,
         });
 
+        const hoverName = new Adw.SwitchRow({
+            title: _('Show the name on hover'),
+            subtitle: _('Names can be changed under Custom Icons'),
+        });
+        this._settings.bind(this._settingsKey.HOVER_NAME, hoverName, 'active',
+            Gio.SettingsBindFlags.DEFAULT);
+        this.group.add(hoverName);
+
         const alignmentList = new Gtk.StringList();
         const comboItems = [
             {pos: 'center', label: _('Center')},

@@ -31,7 +31,7 @@ Module này cung cấp khả năng hiển thị các indicator icon từ ứng d
 
 ## 2. GSchema Keys
 
-Schema: `org.gnome.shell.extensions.indicators-appindicator` (11 keys)
+Schema: `org.gnome.shell.extensions.indicators-appindicator` (12 keys)
 
 | Key | Type | Default | Mô tả |
 |-----|------|---------|-------|
@@ -46,7 +46,8 @@ Schema: `org.gnome.shell.extensions.indicators-appindicator` (11 keys)
 | `compact-mode-enabled` | b | false | Compact mode (icon only, no label) |
 | `custom-icons` | a(sss) | [] | Rule thay icon: [indicator ID hoặc Title, icon, attention icon]. Nhận wildcard `*`. Thứ tự khớp: ID chính xác → Title chính xác → pattern trên ID → pattern trên Title. Icon là tên icon theme, đường dẫn tuyệt đối, `~/…` hoặc `file://…` |
 | `custom-names` | a(ss) | [] | Tên tự đặt cho tray icon: [indicator ID hoặc Title, tên]. Khớp như `custom-icons`. Hiện trên tray fan và trang prefs |
-| `tray-fan-show-names` | b | false | Hiện tên cạnh icon trong tray fan. Tắt: chỉ còn icon và chữ app tự gắn (ví dụ phần trăm) |
+| `tray-fan-show-names` | b | true | Hiện tên cạnh icon trong tray fan. Tắt: chỉ còn icon và chữ app tự gắn (ví dụ phần trăm) |
+| `tray-hover-name` | b | true | Rê chuột vào tray icon trên thanh thì hiện tên (cùng tên với tray fan) |
 | `hidden-icons` | as | [] | Tray icon bị ẩn khỏi top bar, khớp theo indicator ID, Title hoặc (legacy X11) window class. Nhận wildcard `*` |
 
 ---
