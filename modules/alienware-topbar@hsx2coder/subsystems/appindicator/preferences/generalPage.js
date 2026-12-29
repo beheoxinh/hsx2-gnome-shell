@@ -149,6 +149,15 @@ class AppIndicatorGeneralPage extends Adw.PreferencesPage {
         spin(keys.FAN_ICON_SIZE, _('Icon size in the fan'),
             _('In pixels; 0 is the same as "Icon Size" above'), 0, 48);
 
+        const names = new Adw.SwitchRow({
+            title: _('Show icon names in the fan'),
+            subtitle: _('Names can be changed under Custom Icons'),
+        });
+        this._settings.bind(keys.FAN_SHOW_NAMES, names, 'active',
+            Gio.SettingsBindFlags.DEFAULT);
+        this._settings.bind(keys.FAN_ENABLED, names, 'sensitive', Gio.SettingsBindFlags.GET);
+        group.add(names);
+
         const alerts = new Adw.SwitchRow({
             title: _('Show a notifying icon in the bar'),
             subtitle: _('While it asks for attention or draws a red badge. ' +

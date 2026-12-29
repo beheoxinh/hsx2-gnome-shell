@@ -22,6 +22,7 @@ const SettingsKey = {
     ICON_CONTRAST: 'icon-contrast',
     TRAY_POS: 'tray-pos',
     CUSTOM_ICONS: 'custom-icons',
+    CUSTOM_NAMES: 'custom-names',
     HIDDEN_ICONS: 'hidden-icons',
     FAN_ENABLED: 'tray-fan-enabled',
     FAN_THRESHOLD: 'tray-fan-threshold',
@@ -29,6 +30,7 @@ const SettingsKey = {
     FAN_PINNED: 'tray-fan-pinned',
     FAN_ICON_SIZE: 'tray-fan-icon-size',
     FAN_SHOW_ALERTS: 'tray-fan-show-alerts',
+    FAN_SHOW_NAMES: 'tray-fan-show-names',
     ICON_ORDER: 'tray-icon-order',
 };
 

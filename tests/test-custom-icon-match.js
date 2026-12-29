@@ -3,6 +3,7 @@ import {
     customIconPatternMatches,
     findCustomIconRule,
     isHiddenIndicator,
+    replaceRule,
     ruleKeyFor,
 } from '../modules/alienware-topbar@hsx2coder/subsystems/appindicator/customIconMatch.js';
 
@@ -11,6 +12,26 @@ const fail = msg => {
 };
 
 export default [
+    ['an edited rule keeps its place', () => {
+        const out = replaceRule([['a', '1'], ['b', '2'], ['c', '3']], 'b', 'd', ['d', '4']);
+        if (JSON.stringify(out) !== '[["a","1"],["d","4"],["c","3"]]')
+            fail(JSON.stringify(out));
+    }],
+    ['taking the ID of another rule replaces that rule', () => {
+        const out = replaceRule([['a', '1'], ['b', '2'], ['c', '3']], 'c', 'a', ['a', '4']);
+        if (JSON.stringify(out) !== '[["b","2"],["a","4"]]')
+            fail(JSON.stringify(out));
+    }],
+    ['without a new value both IDs are dropped', () => {
+        const out = replaceRule([['a', '1'], ['b', '2'], ['c', '3']], 'a', 'c');
+        if (JSON.stringify(out) !== '[["b","2"]]')
+            fail(JSON.stringify(out));
+    }],
+    ['a new rule goes last', () => {
+        const out = replaceRule([['a', '1']], null, 'b', ['b', '2']);
+        if (JSON.stringify(out) !== '[["a","1"],["b","2"]]')
+            fail(JSON.stringify(out));
+    }],
     ['exact ID matches', () => {
         if (!customIconPatternMatches('smart-ai', 'smart-ai'))
             fail('exact');

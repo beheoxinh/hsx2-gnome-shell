@@ -302,20 +302,21 @@ export function staggerStep(count, step, total) {
 const MACHINE_TITLE = /[_-]status[_-]icon|^chrome[_ ]status|^tray-icon tray app|main-tray$/i;
 
 /**
- * The name of a fan row: the item's Title when it reads like a name, else the
- * app's name, else the cleaned up ID; the item's label (a percentage, a count)
- * follows it.
+ * The name of a fan row: the name the user gave it, else the item's Title when
+ * it reads like a name, else the app's name, else the cleaned up ID; the item's
+ * label (a percentage, a count) follows it.
  *
- * @param {{title?: string, id?: string, appName?: string, label?: string}} item
+ * @param {{customName?: string, title?: string, id?: string, appName?: string,
+ *     label?: string}} item
  */
-export function trayFanLabel({title = '', id = '', appName = '', label = ''} = {}) {
+export function trayFanLabel({customName = '', title = '', id = '', appName = '', label = ''} = {}) {
     const flat = value => String(value ?? '').replace(/\s+/g, ' ').trim();
     const cleaned = value => flat(value)
         .replace(/[_-]?status[_-]icon[_-]?\d*$/i, '')
         .replace(/_/g, ' ')
         .trim();
     const text = flat(title);
-    const name = (text && !MACHINE_TITLE.test(text) ? text : '') ||
+    const name = flat(customName) || (text && !MACHINE_TITLE.test(text) ? text : '') ||
         flat(appName) || cleaned(title) || cleaned(id) || flat(id) || 'Tray icon';
     const extra = flat(label);
     return extra && extra !== name ? `${name} · ${extra}` : name;

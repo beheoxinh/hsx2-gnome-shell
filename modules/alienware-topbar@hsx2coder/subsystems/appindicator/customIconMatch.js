@@ -66,3 +66,21 @@ export function ruleKeyFor(item, running = []) {
         other.title !== item.title);
     return shared && item.title ? item.title : item.id;
 }
+
+/**
+ * "custom-icons" or "custom-names" after an edit: the rules of `previousId` and
+ * `id` go, `next` takes the place `previousId` had (the end when it had none).
+ *
+ * @param {Array<string[]>} rules - each starts with its ID or Title
+ * @param {?string} previousId - ID of the edited rule, null for a new one
+ * @param {string} id
+ * @param {?string[]} [next] - null removes
+ */
+export function replaceRule(rules, previousId, id, next = null) {
+    const at = rules.findIndex(rule => rule[0] === previousId);
+    const keep = rule => rule[0] !== previousId && rule[0] !== id;
+    const out = rules.filter(keep);
+    if (next)
+        out.splice(at < 0 ? out.length : rules.slice(0, at).filter(keep).length, 0, next);
+    return out;
+}

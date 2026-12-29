@@ -237,5 +237,7 @@ export default [
         same(trayFanLabel({title: 'Battery', label: '42%'}), 'Battery · 42%', 'label');
         same(trayFanLabel({title: 'Two\n lines'}), 'Two lines', 'whitespace');
         same(trayFanLabel({}), 'Tray icon', 'nothing');
+        same(trayFanLabel({customName: 'Work chat', title: 'Telegram', label: '3'}),
+            'Work chat · 3', 'custom name');
     }],
 ];

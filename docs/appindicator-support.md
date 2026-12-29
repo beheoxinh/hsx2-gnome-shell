@@ -45,6 +45,8 @@ Schema: `org.gnome.shell.extensions.indicators-appindicator` (11 keys)
 | `legacy-tray-enabled` | b | true | Enable legacy XEmbed tray icons |
 | `compact-mode-enabled` | b | false | Compact mode (icon only, no label) |
 | `custom-icons` | a(sss) | [] | Rule thay icon: [indicator ID hoặc Title, icon, attention icon]. Nhận wildcard `*`. Thứ tự khớp: ID chính xác → Title chính xác → pattern trên ID → pattern trên Title. Icon là tên icon theme, đường dẫn tuyệt đối, `~/…` hoặc `file://…` |
+| `custom-names` | a(ss) | [] | Tên tự đặt cho tray icon: [indicator ID hoặc Title, tên]. Khớp như `custom-icons`. Hiện trên tray fan và trang prefs |
+| `tray-fan-show-names` | b | false | Hiện tên cạnh icon trong tray fan. Tắt: chỉ còn icon và chữ app tự gắn (ví dụ phần trăm) |
 | `hidden-icons` | as | [] | Tray icon bị ẩn khỏi top bar, khớp theo indicator ID, Title hoặc (legacy X11) window class. Nhận wildcard `*` |
 
 ---
@@ -99,7 +101,7 @@ X11 app creates tray window (XEmbed)
 ## 5. Lưu ý kỹ thuật
 
 - **Icon processing:** Dùng GdkPixbuf để xử lý custom icon data
-- **Custom Icons (prefs):** Trang `preferences/customIconPage.js` đọc trực tiếp `RegisteredStatusNotifierItems` của watcher qua D-Bus phiên để liệt kê tray icon đang chạy (icon thật, Title, Indicator ID), tự cập nhật khi có `StatusNotifierItemRegistered/Unregistered`. Mỗi rule dùng icon picker dùng chung `lib/ui/iconPicker.js`. Logic khớp rule nằm ở `customIconMatch.js`, dùng chung cho shell và prefs
+- **Custom Icons (prefs):** Trang `preferences/customIconPage.js` đọc trực tiếp `RegisteredStatusNotifierItems` của watcher qua D-Bus phiên để liệt kê tray icon đang chạy (icon thật, Title, Indicator ID), tự cập nhật khi có `StatusNotifierItemRegistered/Unregistered`. Mỗi rule dùng icon picker dùng chung `lib/ui/iconPicker.js`. Logic khớp rule nằm ở `customIconMatch.js`, dùng chung cho shell và prefs. Tên và icon của một app sửa chung trong một popup (nút Customize/Edit, dòng ở nhóm Custom Names and Icons, hoặc nút +); Save mới ghi, cần ID và ít nhất tên hoặc icon
 - **Custom icon tra trong theme mặc định:** Icon custom được tra trong theme hệ thống (+ thư mục `icons/` của extension), **không** dùng `IconThemePath` của app. Electron (Antigravity, VS Code…) gửi `IconThemePath` là thư mục tạm `/tmp/org.chromium.Chromium.*` chỉ chứa icon của chính nó; trước đây custom icon bị tra trong thư mục đó nên không bao giờ thấy và tray giữ icon gốc. Nếu icon custom không tồn tại (tên theme sai, file bị xoá), shell giữ icon của app và log một lần `custom icon '…' not found; keeping the app's icon`
 - **ID trùng nhau (Tauri):** Mọi app Tauri đăng ký cùng Id `tray-icon tray app main-tray`, chỉ khác Title. Rule và mục ẩn tạo từ prefs tự dùng Title khi Id bị trùng (`ruleKeyFor`), nên mỗi app Tauri có rule riêng. Prefs gộp dòng theo cặp Id+Title nên không còn hiện trùng
 - **Ẩn tray icon:** Trong `Tray Icons › Custom Icons`, mỗi dòng ở nhóm Running có nút con mắt để ẩn/hiện. Nhóm **Hidden Tray Icons** liệt kê các pattern đang ẩn, cho nhập tay ID/Title/pattern hoặc chọn từ icon đang chạy. Shell áp dụng ngay khi `hidden-icons` đổi (không cần restart). Icon ẩn vẫn đăng ký với watcher, chỉ không hiển thị

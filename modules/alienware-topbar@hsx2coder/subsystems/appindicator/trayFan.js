@@ -25,7 +25,7 @@ import {Extension} from 'resource:///org/gnome/shell/extensions/extension.js';
 import {sharpenText} from '../../../../lib/sharpText.js';
 import {PanelHost} from '../panel/host.js';
 import * as AppIndicator from './appIndicator.js';
-import {isHiddenIndicator, ruleKeyFor} from './customIconMatch.js';
+import {findCustomIconRule, isHiddenIndicator, ruleKeyFor} from './customIconMatch.js';
 import {applyBrightnessContrast, applySaturation, ICON_LOOK_KEYS} from './iconEffects.js';
 import {TrayAlerts} from './trayAlerts.js';
 import {
@@ -58,7 +58,8 @@ const DROP_SLACK_Y = 10;
 const DRAGGED_OPACITY = 90;
 
 // the rows are built with these: they are built again when one changes
-const ROW_KEYS = ['tray-fan-icon-size', 'icon-size', ...ICON_LOOK_KEYS];
+const ROW_KEYS = ['tray-fan-icon-size', 'tray-fan-show-names', 'custom-names',
+    'icon-size', ...ICON_LOOK_KEYS];
 
 const SETTINGS_KEYS = [
     ...ROW_KEYS,
@@ -593,16 +594,22 @@ class TrayFanView {
                 row.add_style_class_name('appindicator-fan-urgent');
             else
                 row.remove_style_class_name('appindicator-fan-urgent');
-            const text = trayFanLabel({
+            const name = trayFanLabel({
+                customName: findCustomIconRule(this._settings.get_value('custom-names')
+                    .deep_unpack(), indicator.id ?? '', indicator.title ?? '')?.[1],
                 title: indicator.title,
                 id: indicator.id,
                 appName,
                 label: indicator.label,
             });
+            row.accessible_name = name;
+            // without names only the app's own text is left beside the icon
+            const text = this._settings.get_boolean('tray-fan-show-names')
+                ? name : (indicator.label ?? '').trim();
+            label.visible = text !== '';
             if (label.text === text)
                 return;
             label.text = text;
-            row.accessible_name = text;
             // the row grew or shrank under its label: keep the icon where it is
             if (this.opened && row._slot)
                 this._placeRow(row);
