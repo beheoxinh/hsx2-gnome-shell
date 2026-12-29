@@ -699,9 +699,9 @@
     border-radius: 14px;
     padding: 5px 12px;
     color: rgba(255, 255, 255, 0.95);
-    font-size: 14px;
+    font-size: 12px;
     font-weight: 600;
-    max-width: 240px;
+    max-width: 210px;
     box-shadow: 0 4px 14px rgba(0, 0, 0, 0.40);
     transition-duration: 120ms;
 }
