@@ -79,7 +79,7 @@
     </key>
 
     <key name="search-entry" type="b">
-      <default>true</default>
+      <default>false</default>
       <summary>Show the search entry</summary>
     </key>
 

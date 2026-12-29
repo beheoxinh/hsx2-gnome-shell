@@ -13,8 +13,12 @@ Rules:
   - panel-element-positions (per-monitor layout JSON) is SKIPPED: a fresh
     machine generates its own layout for its own monitors.
   - migration-* guard keys are SKIPPED: fresh installs must re-run migrations.
+  - State, secrets and paths of this machine are SKIPPED (see SKIP_KEYS):
+    they are not settings, and the repository is shared.
+  - Values that only differ in how they are written are left alone.
   - Keys with no live value keep their existing <default>.
 """
+import ast
 import glob
 import re
 import subprocess
@@ -31,11 +35,49 @@ SKIP_KEYS = {
     ('org.gnome.shell.extensions.dash-to-panel', 'primary-monitor'),
     ('org.gnome.shell.extensions.dash-to-panel', 'panel-visible'),
 }
+GCM = 'org.gnome.shell.extensions.gnome-customizer-manager'
+DING = 'org.gnome.shell.extensions.ding'
+SKIP_KEYS |= {
+    # servers and accounts
+    (GCM, 'proxy-profiles'),
+    (GCM, 'proxy-active-profile'),
+    # what the features wrote down to undo or report their own work
+    (GCM, 'keyboard-snapshot'),
+    (GCM, 'keyboard-status'),
+    (GCM, 'optimize-snapshot'),
+    (GCM, 'frame-probe-request'),
+    (GCM, 'frame-probe-state'),
+    ('org.gnome.shell.extensions.commandmenu2', 'restart-counter'),
+    ('org.gnome.shell.extensions.dash-to-panel', 'audio-visualizer-preview'),
+    # Super+V is added here by the Keyboard Shortcut option while it is on
+    ('org.gnome.shell.extensions.clipboard-indicator', 'toggle-menu'),
+    # files and programs in this home
+    (GCM, 'lock-screen-background'),
+    (DING, 'background-folder'),
+    (DING, 'open-with-label'),
+    (DING, 'open-with-command'),
+}
 SKIP_PREFIX = ('migration-',)
 
 files = sorted(glob.glob('schemas/*.xml')
                + glob.glob('modules/*/schemas/*.xml')
                + glob.glob('modules/*/*/schemas/*.xml'))
+
+def meaning(value):
+    """A GVariant text reduced to what it says, for comparing."""
+    value = re.sub(r'^<!\[CDATA\[(.*)\]\]>$', r'\1', value.strip())
+    value = re.sub(r'^@\S+\s+', '', value).replace('<Ctrl>', '<Control>')
+    if value in ('true', 'false'):
+        return value
+    try:
+        return repr(ast.literal_eval(value))
+    except (ValueError, SyntaxError):
+        return value
+
+
+def as_xml(value):
+    return f'<![CDATA[{value}]]>' if '<' in value or '&' in value else value
+
 
 total_changed = 0
 for f in files:
@@ -98,12 +140,12 @@ for f in files:
             if cur_key not in live:
                 continue
             cur_val, new_val = dm.group(2).strip(), live[cur_key]
-            if cur_val == new_val:
+            if meaning(cur_val) == meaning(new_val):
                 continue
             changed.append((cur_key, cur_val, new_val))
             if APPLY:
                 lines[i] = line.replace(dm.group(1) + dm.group(2) + dm.group(3),
-                                        dm.group(1) + new_val + dm.group(3), 1)
+                                        dm.group(1) + as_xml(new_val) + dm.group(3), 1)
     if changed:
         print(f"{f}: {len(changed)} keys")
         for name, cur_val, new_val in changed:

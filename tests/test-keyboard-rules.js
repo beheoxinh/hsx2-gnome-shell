@@ -206,8 +206,9 @@ export default [
         eq(def(KEYS.clipboardKey), ['<Super>v'], 'clipboard key');
         eq(def(KEYS.taskManagerKey), ['<Control><Shift>Escape'], 'task manager key');
         eq(def(KEYS.alwaysOnTopKey), ['<Shift><Super>t'], 'on top key');
-        for (const k of [KEYS.clipboard, KEYS.taskManager, KEYS.alwaysOnTop])
-            eq(def(k), false, k);
+        for (const k of [KEYS.clipboard, KEYS.taskManager])
+            eq(def(k), true, k);
+        eq(def(KEYS.alwaysOnTop), false, KEYS.alwaysOnTop);
     }],
     ['optsFrom', () => {
         const strv = {[KEYS.arm]: ['a'], [KEYS.screenshotKey]: ['<Super>s'], [KEYS.taskManagerKey]: ['<Control><Shift>Escape']};

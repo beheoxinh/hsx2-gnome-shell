@@ -43,7 +43,7 @@
       <description>Set where the Icon tray should appear among other trays</description>
     </key>
     <key name="custom-icons" type="a(sss)">
-      <default>[]</default>
+      <default>[('Antigravity_status_icon_1', 'am-cpu-symbolic', '')]</default>
       <summary>Custom icons</summary>
       <description>Replace tray icons: (indicator ID or Title, icon, attention icon). The ID may use "*" as a wildcard; an exact ID wins over a pattern. Icons are theme icon names or absolute file paths.</description>
     </key>
@@ -69,13 +69,13 @@
       <description>The fan is used when there are more tray icons than this.</description>
     </key>
     <key name="tray-fan-keep" type="i">
-      <default>4</default>
+      <default>5</default>
       <range min="0" max="29"/>
       <summary>Tray icons kept in the bar beside the fan button</summary>
       <description>At most one less than the threshold. Pinned and legacy X11 icons always stay.</description>
     </key>
     <key name="tray-fan-pinned" type="as">
-      <default>[]</default>
+      <default>['Message_status_icon_1']</default>
       <summary>Tray icons always kept in the bar</summary>
       <description>By indicator ID or Title. "*" is a wildcard.</description>
     </key>

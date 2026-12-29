@@ -2,7 +2,7 @@
 <schemalist>
   <schema id="org.gnome.shell.extensions.windows-fx" path="/org/gnome/shell/extensions/windows-fx/">
     <key name="fx-enabled" type="b">
-      <default>false</default>
+      <default>true</default>
       <summary>Windows FX</summary>
       <description>Main switch of all window effects.</description>
     </key>
@@ -12,12 +12,12 @@
       <description>Off leaves this action to GNOME.</description>
     </key>
     <key name="fx-open-effect" type="s">
-      <default>'zoom'</default>
+      <default>'glitch'</default>
       <summary>Which effect opening windows uses</summary>
       <description>An id from src/windowFx/catalog.js. An unknown id leaves the action to GNOME.</description>
     </key>
     <key name="fx-open-time" type="i">
-      <default>0</default>
+      <default>500</default>
       <range min="0" max="3000"/>
       <summary>Duration for opening windows, ms</summary>
       <description>0 uses the duration that suits the effect.</description>
@@ -28,12 +28,12 @@
       <description>Off leaves this action to GNOME.</description>
     </key>
     <key name="fx-close-effect" type="s">
-      <default>'zoom'</default>
+      <default>'scatter'</default>
       <summary>Which effect closing windows uses</summary>
       <description>An id from src/windowFx/catalog.js. An unknown id leaves the action to GNOME.</description>
     </key>
     <key name="fx-close-time" type="i">
-      <default>0</default>
+      <default>600</default>
       <range min="0" max="3000"/>
       <summary>Duration for closing windows, ms</summary>
       <description>0 uses the duration that suits the effect.</description>
@@ -44,7 +44,7 @@
       <description>Off leaves this action to GNOME.</description>
     </key>
     <key name="fx-minimize-effect" type="s">
-      <default>'lamp'</default>
+      <default>'melt'</default>
       <summary>Which effect minimizing windows uses</summary>
       <description>An id from src/windowFx/catalog.js. An unknown id leaves the action to GNOME.</description>
     </key>
@@ -60,7 +60,7 @@
       <description>Off leaves this action to GNOME.</description>
     </key>
     <key name="fx-restore-effect" type="s">
-      <default>'lamp'</default>
+      <default>'melt'</default>
       <summary>Which effect restoring windows uses</summary>
       <description>An id from src/windowFx/catalog.js. An unknown id leaves the action to GNOME.</description>
     </key>
@@ -76,12 +76,12 @@
       <description>Off leaves this action to GNOME.</description>
     </key>
     <key name="fx-maximize-effect" type="s">
-      <default>'smooth'</default>
+      <default>'stretch'</default>
       <summary>Which effect maximizing and unmaximizing windows uses</summary>
       <description>An id from src/windowFx/catalog.js. An unknown id leaves the action to GNOME.</description>
     </key>
     <key name="fx-maximize-time" type="i">
-      <default>0</default>
+      <default>800</default>
       <range min="0" max="3000"/>
       <summary>Duration for maximizing and unmaximizing windows, ms</summary>
       <description>0 uses the duration that suits the effect.</description>
@@ -92,12 +92,12 @@
       <description>Plays while a window is dragged.</description>
     </key>
     <key name="fx-move-effect" type="s">
-      <default>'wobbly'</default>
+      <default>'trail'</default>
       <summary>Which effect moving windows uses</summary>
       <description>An id from src/windowFx/catalog.js. An unknown id leaves the action to GNOME.</description>
     </key>
     <key name="fx-move-strength" type="i">
-      <default>5</default>
+      <default>10</default>
       <range min="1" max="10"/>
       <summary>Strength of the move effect</summary>
       <description>1 is barely there, 10 is wild.</description>
@@ -108,43 +108,43 @@
       <description>A line and a soft light around the window that has the focus, unless it is maximized or fullscreen.</description>
     </key>
     <key name="fx-focus-color" type="s">
-      <default>'accent'</default>
+      <default>'#36374c'</default>
       <summary>Color of the focus glow and of the effects made of light</summary>
       <description>'accent' for the system accent color, or #rrggbb.</description>
     </key>
     <key name="fx-focus-size" type="i">
-      <default>28</default>
+      <default>18</default>
       <range min="0" max="60"/>
       <summary>How far the light of the focus glow reaches, px</summary>
     </key>
     <key name="fx-focus-strength" type="i">
-      <default>65</default>
+      <default>80</default>
       <range min="10" max="100"/>
       <summary>Brightness of the light, percent</summary>
     </key>
     <key name="fx-focus-line" type="i">
-      <default>2</default>
+      <default>1</default>
       <range min="0" max="6"/>
       <summary>Width of the line along the edge, px</summary>
     </key>
     <key name="fx-options" type="a{si}">
-      <default>{}</default>
+      <default>{'move/trail/delay': 180, 'move/trail/opacity': 50, 'move/trail/count': 4, 'maximize/stretch/first': 0, 'maximize/stretch/overlap': 50}</default>
       <summary>Options of single effects</summary>
       <description>'component/effect/option' to a number, for example 'move/trail/delay': 120. Names, units and ranges are in src/windowFx/options.js. What is missing is automatic, a value out of range is brought back into it.</description>
     </key>
     <key name="fx-dialogs" type="b">
-      <default>false</default>
+      <default>true</default>
       <summary>Also animate dialogs</summary>
       <description>Use the open and close effects for dialogs too.</description>
     </key>
     <key name="fx-particle-size" type="i">
-      <default>6</default>
+      <default>28</default>
       <range min="2" max="64"/>
       <summary>Particle size, px</summary>
       <description>Grain of the effects that take the window apart, and size of the sparks of a dragged window.</description>
     </key>
     <key name="fx-particle-shape" type="s">
-      <default>'circle'</default>
+      <default>'square'</default>
       <summary>Particle shape</summary>
       <description>circle or square. Any other value is read as circle.</description>
     </key>

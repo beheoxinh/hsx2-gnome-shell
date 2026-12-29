@@ -66,8 +66,8 @@ export function run({assert, assertEqual}) {
                 }
             }
         }],
-        ['off by default; a switched off or unknown effect is left to GNOME', () => {
-            assertEqual(defaultOf('fx-enabled'), false);
+        ['on by default; a switched off or unknown effect is left to GNOME', () => {
+            assertEqual(defaultOf('fx-enabled'), true);
             assertEqual(pickEffect(fakeSettings({'fx-close': false}), 'close'), null);
             assertEqual(pickEffect(fakeSettings({'fx-close-effect': 'gone'}), 'close'), null);
             assertEqual(pickEffect(fakeSettings({'fx-close-effect': 'smooth'}), 'close'), null);
@@ -130,7 +130,8 @@ export function run({assert, assertEqual}) {
             }
         }],
         ['an option is kept per action, within its range, and can be automatic again', () => {
-            const values = {'fx-move-strength': 10};
+            // no option set yet (the schema default sets some)
+            const values = {'fx-move-strength': 10, [OPTIONS_KEY]: pack({})};
             const settings = fakeSettings(values);
             const delay = () => chosenEffect(fakeSettings({...values, 'fx-move-effect': 'trail'}), 'move').options.delay;
             assertEqual(delay(), 84);
@@ -433,7 +434,7 @@ export function run({assert, assertEqual}) {
         }],
         ['focus glow: the settings give a look, a bad color falls back to the accent', () => {
             const accent = [0.1, 0.2, 0.3];
-            assertEqual(readLook(fakeSettings({}), accent).color, accent);
+            assertEqual(readLook(fakeSettings({'fx-focus-color': 'accent'}), accent).color, accent);
             assertEqual(readLook(fakeSettings({'fx-focus-color': '#12'}), accent).color, accent);
             assertEqual(readLook(fakeSettings({'fx-focus-color': '#ff0033'}), accent).color.join(), '1,0,0.2');
             assertEqual(parseColor('accent'), null);

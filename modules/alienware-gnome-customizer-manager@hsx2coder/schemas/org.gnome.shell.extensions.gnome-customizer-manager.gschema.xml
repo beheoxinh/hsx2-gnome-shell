@@ -11,7 +11,7 @@
 
     <!-- Animation -->
     <key type="i" name="animation">
-      <default>1</default>
+      <default>4</default>
       <range min="0" max="8"/>
       <summary>Animation speed</summary>
       <description>0 off, 1 GNOME default, 2 almost none, 3 fastest, 4 faster, 5 fast, 6 slow, 7 slower, 8 slowest. Off is session-only: org.gnome.desktop.interface enable-animations is left alone.</description>
@@ -63,33 +63,33 @@
     </key>
 
     <key name="quick-settings-dark-mode" type="b">
-      <default>true</default>
+      <default>false</default>
       <summary>Dark mode toggle in quick settings</summary>
     </key>
 
     <key name="quick-settings-night-light" type="b">
-      <default>true</default>
+      <default>false</default>
       <summary>Night light toggle in quick settings</summary>
     </key>
 
     <key name="quick-settings-do-not-disturb" type="b">
-      <default>true</default>
+      <default>false</default>
       <summary>Do not disturb toggle in quick settings</summary>
     </key>
 
     <key name="quick-settings-backlight" type="b">
-      <default>true</default>
+      <default>false</default>
       <summary>Backlight slider in quick settings</summary>
     </key>
 
     <key name="quick-settings-airplane-mode" type="b">
-      <default>true</default>
+      <default>false</default>
       <summary>Airplane mode toggle in quick settings</summary>
     </key>
 
     <!-- System proxy (sing-box TUN), see subsystems/proxy -->
     <key name="quick-settings-proxy" type="b">
-      <default>false</default>
+      <default>true</default>
       <summary>Proxy toggle in quick settings</summary>
       <description>Routes all traffic of the machine through an HTTP or SOCKS5 proxy with sing-box. Needs sing-box and the proxy service installed.</description>
     </key>
@@ -196,14 +196,14 @@
     </key>
 
     <key name="clock-position-offset" type="i">
-      <default>0</default>
+      <default>7</default>
       <range min="0" max="64"/>
       <summary>Clock offset</summary>
       <description>Index of the clock inside its top bar section (0 = first). Clamped to the number of items in that section.</description>
     </key>
 
     <key name="world-clock" type="b">
-      <default>true</default>
+      <default>false</default>
       <summary>World clocks in the calendar</summary>
     </key>
 
@@ -259,7 +259,7 @@
         <description>Workspace Peek Status</description>
     </key>
     <key type="b" name="workspaces-in-app-grid">
-        <default>true</default>
+        <default>false</default>
         <summary>Workspaces Visiblity in App Grid</summary>
         <description>Workspaces Visiblity in App Grid Status</description>
     </key>
@@ -323,7 +323,7 @@
         <description>Ripple Box Status</description>
     </key>
     <key type="i" name="startup-status">
-        <default>1</default>
+        <default>0</default>
         <range min="0" max="1" />
         <summary>0 means desktop, 1 means overview</summary>
         <description>Startup Status</description>
@@ -359,11 +359,11 @@
         <description>Written by the preferences before the first change of each item, read by Restore. JSON.</description>
     </key>
     <key type="b" name="keyboard-caps-switch">
-        <default>false</default>
+        <default>true</default>
         <summary>Caps Lock switches input source; Shift+Caps Lock toggles Caps Lock</summary>
     </key>
     <key type="b" name="keyboard-ctrl-shift-switch">
-        <default>false</default>
+        <default>true</default>
         <summary>Tapping Ctrl+Shift switches input source, like Unikey</summary>
     </key>
     <key type="as" name="keyboard-ctrl-shift-arm">
@@ -383,7 +383,7 @@
         <summary>Super opens the app grid instead of the overview</summary>
     </key>
     <key type="b" name="keyboard-clipboard-history">
-        <default>false</default>
+        <default>true</default>
         <summary>A key opens the clipboard history of the top bar</summary>
     </key>
     <key type="as" name="keyboard-clipboard-history-key">
@@ -391,7 +391,7 @@
         <summary>The key that opens the clipboard history</summary>
     </key>
     <key type="b" name="keyboard-task-manager">
-        <default>false</default>
+        <default>true</default>
         <summary>A key opens Mission Center, or System Monitor without it</summary>
     </key>
     <key type="as" name="keyboard-task-manager-key">

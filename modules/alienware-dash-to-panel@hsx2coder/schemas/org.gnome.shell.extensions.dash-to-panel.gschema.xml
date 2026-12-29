@@ -1445,24 +1445,24 @@
 
     <!-- Taskbar width -->
     <key name="taskbar-width-limit" enum="org.gnome.shell.extensions.dash-to-panel.taskbarWidthLimit">
-      <default>'NONE'</default>
+      <default>'PERCENT'</default>
       <summary>Taskbar width limit</summary>
       <description>Limit the taskbar to a number of icons or a share of the panel; icons beyond it go to the overflow. The free space on the panel always limits it too.</description>
     </key>
     <key type="i" name="taskbar-width-limit-icons">
-      <default>16</default>
+      <default>15</default>
       <range min="3" max="60"/>
       <summary>Widest taskbar, in icons</summary>
       <description>Used when the taskbar width limit is ICONS.</description>
     </key>
     <key type="i" name="taskbar-width-limit-percent">
-      <default>60</default>
+      <default>55</default>
       <range min="20" max="100"/>
       <summary>Widest taskbar, in percent of the panel length</summary>
       <description>Used when the taskbar width limit is PERCENT.</description>
     </key>
     <key type="i" name="taskbar-side-gap">
-      <default>8</default>
+      <default>36</default>
       <range min="0" max="200"/>
       <summary>Space kept free on each side of the taskbar (px)</summary>
       <description>Smallest distance between the taskbar and the panel elements next to it.</description>
@@ -1518,7 +1518,7 @@
       <description>Open the Curved Fan Tree overlay when hovering the overflow stack or chevron pills.</description>
     </key>
     <key type="b" name="audio-visualizer-enabled">
-      <default>false</default>
+      <default>true</default>
       <summary>Audio visualizer</summary>
       <description>Draw what the speakers play. Only the monitor of the default output is read, never a microphone.</description>
     </key>
@@ -1529,12 +1529,12 @@
       <description>above-panel: on top of every window, click-through, hidden over fullscreen windows. desktop: on the wallpaper, behind windows and panels.</description>
     </key>
     <key type="s" name="audio-visualizer-monitors">
-      <default>'primary'</default>
+      <default>'all'</default>
       <choices><choice value="primary"/><choice value="all"/></choices>
       <summary>Monitors that show the visualizer</summary>
     </key>
     <key type="i" name="audio-visualizer-height">
-      <default>120</default>
+      <default>30</default>
       <range min="16" max="600"/>
       <summary>Visualizer height (px)</summary>
     </key>
@@ -1568,7 +1568,7 @@
       <summary>Fade out when nothing plays</summary>
     </key>
     <key type="i" name="audio-visualizer-menu-opacity">
-      <default>15</default>
+      <default>25</default>
       <range min="0" max="100"/>
       <summary>Opacity under app menus (%)</summary>
       <description>Share of the visualizer left while the menu or tooltip of an app lies under it: 0 hides it, 100 changes nothing. Only above the panel.</description>
@@ -1584,7 +1584,7 @@
       <summary>At most 30 frames per second on battery</summary>
     </key>
     <key type="s" name="audio-visualizer-style">
-      <default>'bars'</default>
+      <default>'blocks'</default>
       <choices><choice value="bars"/><choice value="capsules"/><choice value="outline"/><choice value="spikes"/><choice value="needles"/><choice value="blocks"/><choice value="dots"/><choice value="diamonds"/><choice value="beads"/><choice value="wave"/><choice value="line"/><choice value="mountain"/><choice value="layers"/><choice value="strings"/><choice value="scope"/></choices>
       <summary>Drawing style</summary>
     </key>
@@ -1669,21 +1669,21 @@
       <summary>Third colour</summary>
     </key>
     <key type="b" name="audio-visualizer-color-three">
-      <default>false</default>
+      <default>true</default>
       <summary>Gradients use three colours</summary>
     </key>
     <key type="i" name="audio-visualizer-hue-start">
-      <default>187</default>
+      <default>165</default>
       <range min="0" max="360"/>
       <summary>First hue of the spectrum (degrees)</summary>
     </key>
     <key type="i" name="audio-visualizer-hue-span">
-      <default>200</default>
+      <default>180</default>
       <range min="-360" max="360"/>
       <summary>Hues covered by the spectrum (degrees)</summary>
     </key>
     <key type="i" name="audio-visualizer-color-cycle">
-      <default>0</default>
+      <default>20</default>
       <range min="0" max="100"/>
       <summary>Speed of moving colours</summary>
     </key>
@@ -1696,7 +1696,7 @@
       <summary>Peak mark colour</summary>
     </key>
     <key type="i" name="audio-visualizer-opacity">
-      <default>85</default>
+      <default>75</default>
       <range min="10" max="100"/>
       <summary>Opacity (percent)</summary>
     </key>
@@ -1752,7 +1752,7 @@
       <summary>Changing this plays a short demonstration</summary>
     </key>
     <key type="s" name="audio-visualizer-user-preset">
-      <default>''</default>
+      <default>'{"style":"bars","layout":"bottom","bars":96,"gap":30,"roundness":0,"thickness":3,"block-height":6,"min-height":2,"mirrored":false,"reverse":false,"peak-style":"line","peak-hold":400,"peak-fall":100,"reflection":45,"color-mode":"rainbow","color":"#3daee9","color-2":"#e93d9c","color-3":"#f6c945","color-three":false,"hue-start":187,"hue-span":200,"color-cycle":0,"peak-color-custom":false,"peak-color":"#ffffff","opacity":85,"glow":0,"fade":0,"height":30,"width":100,"alignment":"center","offset":0,"rise":40,"fall":35}'</default>
       <summary>The saved look</summary>
     </key>
   </schema>

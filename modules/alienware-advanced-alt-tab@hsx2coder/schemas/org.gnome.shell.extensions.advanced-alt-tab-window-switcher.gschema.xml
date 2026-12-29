@@ -251,7 +251,7 @@
       <default>true</default>
     </key>
     <key name="ws-switch-popup" type="b">
-      <default>false</default>
+      <default>true</default>
     </key>
 
     <key name="hotkey-switch-filter" type="s">

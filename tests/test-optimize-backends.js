@@ -29,11 +29,11 @@ export default [
         const s = backends().settings.open(GCM, 'gcm');
         assert(s, 'opened');
         assert(s.has('animation') && !s.has('no-such-key'), 'has');
-        eq([s.get('animation'), s.isUserSet('animation')], [1, false], 'default');
-        s.set('animation', 'i', 4);
-        eq([s.get('animation'), s.isUserSet('animation')], [4, true], 'set');
+        eq([s.get('animation'), s.isUserSet('animation')], [4, false], 'default');
+        s.set('animation', 'i', 2);
+        eq([s.get('animation'), s.isUserSet('animation')], [2, true], 'set');
         s.reset('animation');
-        eq([s.get('animation'), s.isUserSet('animation')], [1, false], 'reset');
+        eq([s.get('animation'), s.isUserSet('animation')], [4, false], 'reset');
     }],
     ['settings.open reads the top bar module schemas from its own dir', () => {
         const s = backends().settings.open('org.gnome.shell.extensions.alienware-topbar', 'topbar');

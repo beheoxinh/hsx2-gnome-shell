@@ -61,7 +61,7 @@
         <description>When doing a Drag'n'Drop operation, marks the place in the grid where the icon will be put with a semitransparent rectangle.</description>
     </key>
     <key type="b" name="desktop-search">
-        <default>true</default>
+        <default>false</default>
         <summary>Find files on the desktop from the keyboard</summary>
         <description>Ctrl+F, or typing while the desktop has focus, opens the "Find Files on Desktop" dialog and selects matching icons. When off, neither opens it.</description>
     </key>
@@ -181,7 +181,7 @@
         <description>If true, transfer cards slide in. If false, they appear instantly.</description>
     </key>
     <key type="b" name="nautilus-integration">
-        <default>false</default>
+        <default>true</default>
         <summary>Install the context menu entries into Nautilus</summary>
         <description>If true, the bundled nautilus-python snapshot is synced into ~/.local/share/nautilus-python/extensions so Nautilus shows the same entries as the desktop menu. If false, the synced files are removed. Requires nautilus-python.</description>
     </key>
@@ -240,7 +240,7 @@
         <description>"builtin" opens the suite's launcher editor. "text-editor" opens the .desktop file in the default text editor; system launchers are first copied to ~/.local/share/applications so the editor can save them.</description>
     </key>
     <key type="b" name="background-enabled">
-        <default>false</default>
+        <default>true</default>
         <summary>Enable Custom Background Manager</summary>
         <description>Use the built-in multi-monitor and auto-slideshow background manager instead of the static GNOME wallpaper.</description>
     </key>
@@ -250,12 +250,12 @@
         <description>Folder containing background images used for automatic slideshow or fallback when a monitor has no custom folder.</description>
     </key>
     <key type="b" name="background-include-subfolders">
-        <default>false</default>
+        <default>true</default>
         <summary>Include subfolders</summary>
         <description>Scan nested subdirectories inside configured background folders.</description>
     </key>
     <key type="b" name="background-multi-monitor">
-        <default>false</default>
+        <default>true</default>
         <summary>Different background per monitor</summary>
         <description>Display an independent wallpaper on each connected monitor.</description>
     </key>
@@ -314,7 +314,7 @@
         <description>Defer automatic background changes while any monitor has a fullscreen window.</description>
     </key>
     <key type="b" name="background-change-on-startup">
-        <default>false</default>
+        <default>true</default>
         <summary>Change background on startup</summary>
         <description>Pick a new wallpaper on session startup instead of restoring the last displayed one.</description>
     </key>
