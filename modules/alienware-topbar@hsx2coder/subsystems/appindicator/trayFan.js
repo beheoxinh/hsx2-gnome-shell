@@ -588,15 +588,25 @@ class TrayFanView {
         row._slot = null;
         row._left = row._top = 0;
 
+        // Apps may change their label every second: the settings are read
+        // here only, the rows being built again when one of them changes.
+        const showNames = this._settings.get_boolean('tray-fan-show-names');
+        const nameRules = this._settings.get_value('custom-names').deep_unpack();
+        let customName, namedTitle = false;
         let appName = '';
         const refresh = () => {
             if (this._isAlerted(icon))
                 row.add_style_class_name('appindicator-fan-urgent');
             else
                 row.remove_style_class_name('appindicator-fan-urgent');
+            // a rule may name the Title, which can change
+            if (indicator.title !== namedTitle) {
+                namedTitle = indicator.title;
+                customName = findCustomIconRule(nameRules, indicator.id ?? '',
+                    namedTitle ?? '')?.[1];
+            }
             const name = trayFanLabel({
-                customName: findCustomIconRule(this._settings.get_value('custom-names')
-                    .deep_unpack(), indicator.id ?? '', indicator.title ?? '')?.[1],
+                customName,
                 title: indicator.title,
                 id: indicator.id,
                 appName,
@@ -604,8 +614,7 @@ class TrayFanView {
             });
             row.accessible_name = name;
             // without names only the app's own text is left beside the icon
-            const text = this._settings.get_boolean('tray-fan-show-names')
-                ? name : (indicator.label ?? '').trim();
+            const text = showNames ? name : (indicator.label ?? '').trim();
             label.visible = text !== '';
             if (label.text === text)
                 return;

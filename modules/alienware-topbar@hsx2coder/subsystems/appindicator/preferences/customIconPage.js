@@ -168,40 +168,58 @@ class AppIndicatorCustomIconPage extends Adw.PreferencesPage {
         this._namesKey = settingsKey.CUSTOM_NAMES;
         this._hiddenKey = settingsKey.HIDDEN_ICONS;
         this._pinnedKey = settingsKey.FAN_PINNED;
-        this._ruleRows = [];
-        this._running = null;
         this._dialog = null;
         this._rescanId = 0;
+        this._fillId = 0;
         this._signalIds = [];
+        this._settingIds = [];
+        this._groups = null;
 
+        // Everything is built while the page is on screen and dropped with
+        // its window. A widget whose handler names the page keeps it, and with
+        // it every subscription, alive for as long as the widget is its child.
+        this.connect('realize', () => this._attach());
+        this.connect('unrealize', () => this._detach());
+    }
+
+    _attach() {
+        if (this._groups)
+            return;
+        this._ruleRows = [];
+        this._running = null;
         this._buildRunningGroup();
         this._buildHiddenGroup();
         this._buildRulesGroup();
+        this._groups = [this._runningGroup, this._hiddenGroup, this._rulesGroup];
         this._fillHidden();
-
         this._fillRules();
 
-        this._ruleIds = [this._key, this._namesKey].map(key =>
-            this._settings.connect(`changed::${key}`, () => {
-                this._fillRules();
-                this._fillRunning();
-                this._fillHidden();
-            }));
-        this._hiddenId = this._settings.connect(`changed::${this._hiddenKey}`, () => {
-            this._fillHidden();
-            this._fillRunning();
-        });
-
-        this._pinnedId = this._settings.connect(`changed::${this._pinnedKey}`, () =>
-            this._fillRunning());
+        this._settingIds = [this._key, this._namesKey, this._hiddenKey, this._pinnedKey].map(key =>
+            this._settings.connect(`changed::${key}`, () => this._queueFill()));
 
         const bus = Gio.DBus.session;
         for (const signal of ['StatusNotifierItemRegistered', 'StatusNotifierItemUnregistered']) {
             this._signalIds.push(bus.signal_subscribe(null, WATCHER_NAME, signal, WATCHER_PATH, null,
                 Gio.DBusSignalFlags.NONE, () => this._queueRescan()));
         }
-        this.connect('destroy', () => this._cleanup());
         this._rescan();
+    }
+
+    // One refill however many keys changed: a save writes two of them.
+    _queueFill() {
+        if (this._fillId)
+            return;
+        this._fillId = GLib.idle_add(GLib.PRIORITY_DEFAULT_IDLE, () => {
+            this._fillId = 0;
+            this._fillAll();
+            return GLib.SOURCE_REMOVE;
+        });
+    }
+
+    _fillAll() {
+        this._fillRunning();
+        this._fillHidden();
+        this._fillRules();
     }
 
     // ── Running indicators ──
@@ -238,12 +256,10 @@ class AppIndicatorCustomIconPage extends Adw.PreferencesPage {
     async _rescan() {
         const serial = (this._scanSerial = (this._scanSerial ?? 0) + 1);
         const items = await scanIndicators();
-        if (this._destroyed || serial !== this._scanSerial)
+        if (!this._groups || serial !== this._scanSerial)
             return;
         this._running = items;
-        this._fillRunning();
-        this._fillHidden();
-        this._fillRules();
+        this._fillAll();
     }
 
     _fillRunning() {
@@ -356,6 +372,7 @@ class AppIndicatorCustomIconPage extends Adw.PreferencesPage {
             css_classes: ['flat'],
         });
         const popover = new Gtk.Popover();
+        this._hiddenPopover = popover;
         popover.connect('show', () => this._fillRunningPopover(popover, item => {
             this._hiddenEntry.text = ruleKeyFor(item, this._running ?? []);
             this._hiddenEntry.grab_focus();
@@ -476,11 +493,15 @@ class AppIndicatorCustomIconPage extends Adw.PreferencesPage {
     // `previousId` (null: a new one). Without `next` that rule is removed.
     _saveRule(previousId, next) {
         const id = next?.id ?? previousId;
-        this._settings.set_value(this._key, new GLib.Variant('a(sss)', replaceRule(
-            this._storedRules(), previousId, id,
-            next?.icon ? [id, next.icon, next.atIcon] : null)));
-        this._settings.set_value(this._namesKey, new GLib.Variant('a(ss)', replaceRule(
-            this._storedNames(), previousId, id, next?.name ? [id, next.name] : null)));
+        const write = (key, type, rules) => {
+            const value = new GLib.Variant(type, rules);
+            if (!value.equal(this._settings.get_value(key)))
+                this._settings.set_value(key, value);
+        };
+        write(this._key, 'a(sss)', replaceRule(this._storedRules(), previousId, id,
+            next?.icon ? [id, next.icon, next.atIcon] : null));
+        write(this._namesKey, 'a(ss)', replaceRule(this._storedNames(), previousId, id,
+            next?.name ? [id, next.name] : null));
     }
 
     _fillRules() {
@@ -548,7 +569,6 @@ class AppIndicatorCustomIconPage extends Adw.PreferencesPage {
             content_width: 520,
         });
         this._dialog = dialog;
-        dialog.connect('closed', () => (this._dialog = null));
 
         const cancel = new Gtk.Button({label: _('Cancel')});
         cancel.connect('clicked', () => dialog.close());
@@ -639,6 +659,14 @@ class AppIndicatorCustomIconPage extends Adw.PreferencesPage {
         const view = new Adw.ToolbarView({content: page});
         view.add_top_bar(header);
         dialog.child = view;
+        dialog.connect('closed', () => (this._dialog = null));
+        // Once it is off screen, take it apart: the handlers above name the
+        // dialog from inside it, which the garbage collector cannot break.
+        dialog.connect('unrealize', () => {
+            popover.child = null;
+            idMenu.popover = null;
+            dialog.child = null;
+        });
         dialog.present(this.get_root());
         (id ? nameRow : idRow).grab_focus();
     }
@@ -676,25 +704,29 @@ class AppIndicatorCustomIconPage extends Adw.PreferencesPage {
         });
     }
 
-    _cleanup() {
-        this._destroyed = true;
-        if (this._rescanId) {
-            GLib.source_remove(this._rescanId);
-            this._rescanId = 0;
+    _detach() {
+        if (!this._groups)
+            return;
+        this._dialog?.force_close();
+        for (const source of ['_rescanId', '_fillId']) {
+            if (this[source]) {
+                GLib.source_remove(this[source]);
+                this[source] = 0;
+            }
         }
         for (const id of this._signalIds)
             Gio.DBus.session.signal_unsubscribe(id);
         this._signalIds = [];
-        for (const id of this._ruleIds)
+        for (const id of this._settingIds)
             this._settings.disconnect(id);
-        this._ruleIds = [];
-        if (this._hiddenId) {
-            this._settings.disconnect(this._hiddenId);
-            this._hiddenId = 0;
-        }
-        if (this._pinnedId) {
-            this._settings.disconnect(this._pinnedId);
-            this._pinnedId = 0;
-        }
+        this._settingIds = [];
+        // the picker rows name their popover, as in the dialog
+        this._hiddenPopover.child = null;
+        for (const group of this._groups)
+            this.remove(group);
+        this._groups = null;
+        this._runningGroup = this._hiddenGroup = this._rulesGroup = null;
+        this._hiddenEntry = this._hiddenPopover = null;
+        this._runningRows = this._hiddenRows = this._ruleRows = null;
     }
 });
