@@ -1,0 +1,26 @@
+/* Tiles and cards of the glass popups (subsystems/glass): a veil of white
+ * instead of the theme's solid plate. An extension stylesheet beats the theme
+ * whatever the selectors, so checked toggles never get the class (logic.js). */
+
+.hsx2-glass-chip {
+    background-color: rgba(255, 255, 255, 0.08);
+}
+
+.hsx2-glass-chip:hover,
+.hsx2-glass-chip:focus {
+    background-color: rgba(255, 255, 255, 0.14);
+}
+
+.hsx2-glass-chip:active {
+    background-color: rgba(255, 255, 255, 0.22);
+}
+
+/* the cards under the top one of a stack stay solid enough not to read
+ * through each other */
+.message.hsx2-glass-chip:second-in-stack {
+    background-color: rgba(40, 40, 52, 0.75);
+}
+
+.message.hsx2-glass-chip:lower-in-stack {
+    background-color: rgba(28, 28, 38, 0.75);
+}

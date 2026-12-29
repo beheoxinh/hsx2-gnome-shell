@@ -204,8 +204,8 @@ export const PAGES = [
                 ],
             },
             {
-                title: 'Glass popups (prototype)',
-                description: 'Translucent, blurred Quick Settings and calendar popups, in the shell theme\'s own colour',
+                title: 'Glass popups',
+                description: 'Translucent, blurred Quick Settings and calendar popups, tiles and cards, in the shell theme\'s own colour',
                 rows: [
                     ['glass-menus', 'Glass effect', null, 'b'],
                     ['glass-opacity', 'Opacity', 'Percent; lower shows more of what is behind', 'spin:20:100', 'glass-menus'],

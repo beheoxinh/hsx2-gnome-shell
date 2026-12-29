@@ -10,13 +10,18 @@
  * nothing behind, so that is switched off while the glass is on. So is the
  * Quick Settings dim behind an open submenu (an effect on the BoxPointer,
  * another buffer of its own): the toggles fade instead.
+ *
+ * Tiles and cards get a class of their own (logic.js, ../../stylesheet.css).
  */
 
 import Clutter from 'gi://Clutter';
+import GLib from 'gi://GLib';
 import Shell from 'gi://Shell';
 import St from 'gi://St';
 
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
+
+import {dropChip, eachChipTarget, popupMenus, syncChip, tintedStyle} from './logic.js';
 
 const KEY_ENABLED = 'glass-menus';
 const KEY_OPACITY = 'glass-opacity';
@@ -31,8 +36,10 @@ const DIM_TIME = 150;
 export class GlassSubsystem {
     #settings = null;
     #menus = new Map(); // popup menu → what it was like before
-    #dock = null;
-    #dockId = 0;
+    #adoptId = 0;
+    #chipsId = 0;
+    #stale = new Set(); // open menus whose content changed
+    #chips = new Set(); // tiles and cards being followed
 
     constructor(settings) {
         this.#settings = settings;
@@ -44,29 +51,23 @@ export class GlassSubsystem {
             this.#settings.connectObject(`changed::${key}`, sync, this);
         // a theme (re)load changes the colour the alpha is applied to
         St.ThemeContext.get_for_stage(global.stage).connectObject('changed', sync, this);
-        // the dock builds its own menus on every other monitor
-        this.#dock = global.dashToPanel ?? null;
-        this.#dockId = this.#dock?.connect('panels-created', sync) ?? 0;
+        // every popup menu lands in uiGroup: that is how the menus of a dock
+        // built (or rebuilt) after this are found
+        Main.uiGroup.connectObject('child-added', () => this.#queueAdopt(), this);
         this.#sync();
     }
 
     stop() {
         this.#settings?.disconnectObject(this);
         St.ThemeContext.get_for_stage(global.stage).disconnectObject(this);
-        if (this.#dockId)
-            this.#dock.disconnect(this.#dockId);
-        this.#dockId = 0;
-        this.#dock = null;
+        Main.uiGroup.disconnectObject(this);
         this.#release();
         this.#settings = null;
     }
 
     #popupMenus() {
-        const areas = [Main.panel.statusArea,
-            ...global.dashToPanel?.panels?.map(p => p.statusArea) ?? []];
-        return new Set(areas
-            .flatMap(area => MENUS.map(name => area?.[name]?.menu))
-            .filter(menu => menu?.box && menu._boxPointer));
+        return popupMenus([Main.panel.statusArea,
+            ...global.dashToPanel?.panels?.map(p => p.statusArea) ?? []], MENUS);
     }
 
     #sync() {
@@ -78,13 +79,63 @@ export class GlassSubsystem {
             this.#apply(menu);
     }
 
+    // the dock enters a menu in its status area only after adding it to uiGroup
+    #queueAdopt() {
+        if (this.#adoptId || !this.#settings.get_boolean(KEY_ENABLED))
+            return;
+        this.#adoptId = GLib.idle_add(GLib.PRIORITY_DEFAULT_IDLE, () => {
+            this.#adoptId = 0;
+            for (const menu of this.#popupMenus()) {
+                if (!this.#menus.has(menu))
+                    this.#apply(menu);
+            }
+            return GLib.SOURCE_REMOVE;
+        });
+    }
+
+    // a notification arriving in an open popup is a new card to mark
+    #queueChips(menu) {
+        if (!menu.isOpen)
+            return;
+        this.#stale.add(menu);
+        this.#chipsId ||= GLib.idle_add(GLib.PRIORITY_DEFAULT_IDLE, () => {
+            this.#chipsId = 0;
+            for (const stale of this.#stale)
+                this.#markChips(stale.box);
+            this.#stale.clear();
+            return GLib.SOURCE_REMOVE;
+        });
+    }
+
+    #markChips(box) {
+        eachChipTarget(box, actor => {
+            if (this.#chips.has(actor))
+                return;
+            this.#chips.add(actor);
+            // a toggle switched on or off gains or loses its own colour
+            actor.connectObject(
+                'notify::pseudo-class', () => syncChip(actor),
+                'destroy', () => this.#chips.delete(actor),
+                this);
+            syncChip(actor);
+        });
+    }
+
     #prepare(menu) {
         // not menu.actor: Quick Settings wraps its BoxPointer in another widget
         const {box, _boxPointer: pointer} = menu;
         const before = {style: box.get_style(), redirect: pointer.offscreen_redirect};
         this.#menus.set(menu, before);
-        pointer.connectObject('destroy', () => this.#menus.delete(menu), this);
+        pointer.connectObject('destroy', () => {
+            this.#menus.delete(menu);
+            this.#stale.delete(menu);
+        }, this);
         pointer.offscreen_redirect = 0;
+        menu.connectObject('open-state-changed', (_menu, open) => {
+            if (open)
+                this.#markChips(box);
+        }, this);
+        box.connectObject('queue-relayout', () => this.#queueChips(menu), this);
         if (menu._setDimmed && menu._grid) {
             menu._setDimmed = dim => menu._grid.ease({
                 opacity: dim ? DIMMED_OPACITY : 255,
@@ -102,9 +153,8 @@ export class GlassSubsystem {
         // read the theme's own colour, without the alpha applied last time
         box.set_style(style);
         const {red, green, blue} = box.get_theme_node().get_background_color();
-        const alpha = this.#settings.get_int(KEY_OPACITY) / 100;
-        box.set_style([style, `background-color: rgba(${red}, ${green}, ${blue}, ${alpha}) !important;`]
-            .filter(Boolean).join('; '));
+        box.set_style(tintedStyle(style, {red, green, blue}, this.#settings.get_int(KEY_OPACITY)));
+        this.#markChips(box);
 
         let effect = box.get_effect(EFFECT);
         if (!effect) {
@@ -116,9 +166,23 @@ export class GlassSubsystem {
     }
 
     #release() {
+        if (this.#adoptId)
+            GLib.source_remove(this.#adoptId);
+        if (this.#chipsId)
+            GLib.source_remove(this.#chipsId);
+        this.#adoptId = 0;
+        this.#chipsId = 0;
+        this.#stale.clear();
+        for (const actor of this.#chips) {
+            actor.disconnectObject(this);
+            dropChip(actor);
+        }
+        this.#chips.clear();
         for (const [menu, {style, redirect}] of this.#menus) {
             const {box, _boxPointer: pointer} = menu;
             pointer.disconnectObject(this);
+            menu.disconnectObject(this);
+            box.disconnectObject(this);
             pointer.offscreen_redirect = redirect;
             box.remove_effect_by_name(EFFECT);
             box.set_style(style);
