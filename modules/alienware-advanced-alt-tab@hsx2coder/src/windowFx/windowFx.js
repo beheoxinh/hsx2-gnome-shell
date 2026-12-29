@@ -30,9 +30,14 @@ export class WindowFx {
         this._sync();
         // also while the effects are off: look first, then switch them on
         this._preview.start();
+        // The Shell quits without disabling extensions, drops its JS engine and
+        // only then destroys the window actors. An effect written in JS that is
+        // still on one of them is called then, and the Shell crashes.
+        global.connectObject('shutdown', () => this.stop(), this);
     }
 
     stop() {
+        global.disconnectObject(this);
         this._settings.disconnectObject(this);
         this._preview.stop();
         this._apply(false, false, false);
