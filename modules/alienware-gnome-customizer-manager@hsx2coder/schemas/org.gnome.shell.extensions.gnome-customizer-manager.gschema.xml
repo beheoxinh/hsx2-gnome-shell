@@ -284,6 +284,27 @@
         <summary>Double Super To App Grid</summary>
         <description>Double Super To App Grid Status</description>
     </key>
+    <!-- Glass popups (subsystems/glass) -->
+    <key name="glass-menus" type="b">
+      <default>false</default>
+      <summary>Glass popups</summary>
+      <description>Translucent Quick Settings and date menu popups with the content behind them blurred. Keeps the shell theme's colour; blur corners stay square.</description>
+    </key>
+
+    <key name="glass-opacity" type="i">
+      <default>60</default>
+      <range min="20" max="100"/>
+      <summary>Glass popup opacity</summary>
+      <description>Opacity of the popup background in percent.</description>
+    </key>
+
+    <key name="glass-blur" type="i">
+      <default>30</default>
+      <range min="0" max="100"/>
+      <summary>Glass popup blur</summary>
+      <description>Blur radius behind the popup, in logical pixels.</description>
+    </key>
+
     <!-- Lock screen (subsystems/lock-screen) -->
     <key name="lock-screen-style" type="b">
       <default>true</default>

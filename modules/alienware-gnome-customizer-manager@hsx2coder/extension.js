@@ -43,6 +43,7 @@ import {LockScreenSubsystem} from './subsystems/lock-screen/subsystem.js';
 import {ProxyController} from './subsystems/proxy/indicator.js';
 import {FrameProbeSubsystem} from './subsystems/frame-probe/subsystem.js';
 import {KeyboardSubsystem} from './subsystems/keyboard/subsystem.js';
+import {GlassSubsystem} from './subsystems/glass/subsystem.js';
 
 /**
  * slow_down_factor for animation values 2..8 (0 = off, 1 = GNOME default).
@@ -76,6 +77,7 @@ export default class GnomeCustomizerManagerExtension extends Extension {
     #lockScreen = null;
     #frameProbe = null;
     #keyboard = null;
+    #glass = null;
     #enabled = false;
     #enableGen = 0;
     #turns = null;
@@ -198,6 +200,14 @@ export default class GnomeCustomizerManagerExtension extends Extension {
             logError(e, '[GCM] shell theme subsystem start failed');
         }
 
+        try {
+            // after the shell theme: the glass keeps that theme's colour
+            this.#glass = new GlassSubsystem(settings);
+            this.#glass.start();
+        } catch (e) {
+            logError(e, '[GCM] glass popups start failed');
+        }
+
         // classes kept through the lock that this enable did not re-add
         try {
             this.#api.UIStyleClassFlushDeferred();
@@ -218,6 +228,7 @@ export default class GnomeCustomizerManagerExtension extends Extension {
             // first: a running measurement is saved before anything else goes
             ['frame probe', this.#frameProbe],
             ['keyboard shortcut', this.#keyboard],
+            ['glass popups', this.#glass],
             ['notification subsystem', this.#notifications],
             ['shell theme', this.#shellTheme],
             ['lock screen', this.#lockScreen],
@@ -234,6 +245,7 @@ export default class GnomeCustomizerManagerExtension extends Extension {
         }
         this.#frameProbe = null;
         this.#keyboard = null;
+        this.#glass = null;
         this.#notifications = null;
         this.#shellTheme = null;
         this.#lockScreen = null;

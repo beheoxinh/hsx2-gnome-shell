@@ -204,6 +204,15 @@ export const PAGES = [
                 ],
             },
             {
+                title: 'Glass popups (prototype)',
+                description: 'Translucent, blurred Quick Settings and calendar popups, in the shell theme\'s own colour',
+                rows: [
+                    ['glass-menus', 'Glass effect', null, 'b'],
+                    ['glass-opacity', 'Opacity', 'Percent; lower shows more of what is behind', 'spin:20:100', 'glass-menus'],
+                    ['glass-blur', 'Blur', 'Radius in pixels (0 = none)', 'spin:0:100', 'glass-menus'],
+                ],
+            },
+            {
                 title: 'Animation',
                 rows: [
                     ['animation', 'Animation speed', 'Off lasts for this session only; the system "Animations" setting is not changed', 'combo:animation'],
