@@ -34,6 +34,7 @@ const DesktopIconsUtil = imports.desktopIconsUtil;
 const Prefs = imports.preferences;
 const Enums = imports.enums;
 const SignalManager = imports.signalManager;
+const Captions = imports.captions;
 
 const ByteArray = imports.byteArray;
 const Signals = imports.signals;
@@ -61,6 +62,7 @@ var desktopIconItem = class desktopIconItem extends SignalManager.SignalManager 
         this._destroyed = false;
         this._relativeX = 0.5;
         this._cutHandler = null;
+        this._captionLabels = [];
     }
 
     /** *********************
@@ -102,6 +104,7 @@ var desktopIconItem = class desktopIconItem extends SignalManager.SignalManager 
         this._iconContainer = null;
         this._label = null;
         this._labelContainer = null;
+        this._captionLabels = [];
         this.iconRectangle = null;
         if (this._grid) {
             this._grid.removeItem(this);
@@ -303,6 +306,23 @@ var desktopIconItem = class desktopIconItem extends SignalManager.SignalManager 
             }
         }
         this._label.label = newText;
+    }
+
+    updateCaptions() {
+    }
+
+    /* One line below the name for each text, see captions.js */
+    _setCaptions(texts) {
+        while (this._captionLabels.length > texts.length) {
+            this._captionLabels.pop().destroy();
+        }
+        while (this._captionLabels.length < texts.length) {
+            const label = new Gtk.Label({ellipsize: Pango.EllipsizeMode.END, visible: true});
+            Captions.Captions.addStyle(label, this._desktopManager.darkText);
+            this._labelContainer.pack_start(label, false, true, 0);
+            this._captionLabels.push(label);
+        }
+        texts.forEach((text, i) => this._captionLabels[i].set_text(text));
     }
 
     /** *********************

@@ -46,6 +46,7 @@ const FileUtils = imports.fileUtils;
 const FileProgressManager = imports.fileProgressManager;
 const LocalFileOps = imports.localFileOps;
 const CutIcon = imports.cutIcon;
+const Captions = imports.captions;
 
 const Gettext = imports.gettext.domain('ding');
 
@@ -162,12 +163,8 @@ var DesktopManager = class {
                 return;
             }
             if (key == 'icon-size') {
-                this._fileList.forEach(x => x.removeFromGrid(false));
-                for (let desktop of this._desktops) {
-                    desktop.resizeGrid();
-                }
                 this._fileList.forEach(x => x.updateIcon());
-                this._placeAllFilesOnGrids(true);
+                this._relayoutIcons();
                 return;
             }
             if (key == Enums.SortOrder.ORDER) {
@@ -208,6 +205,7 @@ var DesktopManager = class {
                 key == 'open-with-label' || key == 'open-with-command' ||
                 key == 'check-x11wayland' || key == 'use-native-progress' ||
                 key == 'desktop-search' ||
+                key == 'show-captions' || // followed by captions.js
                 (key && (key.startsWith('transfer-') ||
                     key.startsWith('background-') ||
                     key.startsWith('context-'))))
@@ -265,6 +263,24 @@ var DesktopManager = class {
         cssProvider = undefined;
         this._configureSelectionColor();
         this._createDesktopBackgroundMenu();
+        this._captionPlacesId = 0;
+        this.captions = new Captions.Captions({
+            onLayoutChanged: () => {
+                this._relayoutIcons();
+                this._updateCaptions();
+            },
+            onTextsChanged: () => this._updateCaptions(),
+            onFolderChanged: (uri, contentsChanged) => {
+                for (const item of this._everyItem()) {
+                    if (item.uri !== uri)
+                        continue;
+                    if (contentsChanged)
+                        item.onFolderContentsChanged();
+                    else
+                        item.updateCaptions();
+                }
+            },
+        });
         this._createGridWindows();
 
         DBusUtils.NautilusFileOperations2.connectToProxy('g-properties-changed', this._undoStatusChanged.bind(this));
@@ -292,6 +308,8 @@ var DesktopManager = class {
             const signalAdd = GLibUnix.signal_add ?? GLibUnix.signal_add_full;
             this._sigtermID = signalAdd(GLib.PRIORITY_DEFAULT, 15, () => {
                 GLib.source_remove(this._sigtermID);
+                this.captions.destroy();
+                this._keepCaptionPlaces([]);
                 for (let desktop of this._desktops) {
                     desktop.destroy();
                 }
@@ -389,9 +407,81 @@ var DesktopManager = class {
     }
 
     _showCutFiles() {
-        // files folded into a stack are only in _allFileList
-        for (const item of [...this._fileList, ...this._allFileList ?? []])
+        for (const item of this._everyItem())
             item.setCut(this._cutFiles.has(item.uri));
+    }
+
+    _everyItem() {
+        // files folded into a stack are only in _allFileList
+        return [...new Set([...this._fileList, ...this._allFileList ?? []])];
+    }
+
+    _updateCaptions() {
+        for (const item of this._everyItem())
+            item.updateCaptions();
+        this._followFolders();
+    }
+
+    _followFolders() {
+        this.captions.followFolders(this._everyItem()
+            .filter(item => item.isDirectory)
+            .map(item => ({uri: item.uri, file: item.file, id: item.folderId})));
+    }
+
+    // For when the size of the cells changes
+    _relayoutIcons() {
+        this._fileList.forEach(x => x.removeFromGrid(false));
+        for (let desktop of this._desktops) {
+            desktop.resizeGrid();
+        }
+        this._placeAllFilesOnGrids(true);
+    }
+
+    /* Captions need larger cells. A desktop with more icons than that keeps the
+     * plain cells: its icons would end up on another monitor, or nowhere. */
+    _checkCaptionRoom() {
+        const wasShown = this.captions.shown;
+        this.captions.haveRoom = this._haveRoomForCaptions();
+        if (this.captions.shown === wasShown)
+            return;
+        for (const desktop of this._desktops)
+            desktop.resizeGrid();
+        this._updateCaptions();
+    }
+
+    _haveRoomForCaptions() {
+        if (!this.captions.wanted || this._desktops.length === 0)
+            return true;
+        const cellSize = this.captions.getCellSize(true);
+        const items = this._everyItem();
+        const places = items.map(item => item.savedCoordinatesFor?.(true)).filter(place => place);
+        let total = 0;
+        for (const desktop of this._desktops) {
+            const [columns, rows] = desktop.countCells(cellSize);
+            if (places.filter(([x, y]) => desktop.containsPoint(x, y)).length > columns * rows)
+                return false;
+            total += columns * rows;
+        }
+        return items.length <= total;
+    }
+
+    /* Icons that had no place among the captions keep the one they got, but only
+     * once the desktop has settled: at login its size still changes when the
+     * panels appear. */
+    _keepCaptionPlaces(fileItems) {
+        if (this._captionPlacesId)
+            GLib.source_remove(this._captionPlacesId);
+        this._captionPlacesId = 0;
+        if (fileItems.length === 0)
+            return;
+        this._captionPlacesId = GLib.timeout_add(GLib.PRIORITY_LOW, 5000, () => {
+            this._captionPlacesId = 0;
+            for (const fileItem of fileItems) {
+                if (this._fileList.includes(fileItem) && !fileItem.hasCaptionCoordinates)
+                    fileItem.savedCoordinates = fileItem.getCoordinates();
+            }
+            return GLib.SOURCE_REMOVE;
+        });
     }
 
     updateGridWindows(newdesktoplist) {
@@ -535,7 +625,8 @@ var DesktopManager = class {
                 continue;
             }
             let info = new Gio.FileInfo();
-            info.set_attribute_string('metadata::nautilus-icon-position', '');
+            info.set_attribute_string(Enums.POSITION_ATTRIBUTE, '');
+            info.set_attribute_string(Enums.CAPTION_POSITION_ATTRIBUTE, '');
             if (dropCoordinates != null) {
                 info.set_attribute_string('metadata::nautilus-drop-position', `${dropCoordinates[0]},${dropCoordinates[1]}`);
             }
@@ -1903,10 +1994,12 @@ var DesktopManager = class {
                                        Its saved coordinates are still dropped, so that if the user
                                        enables showing hidden files they won't fight with other
                                        icons for the same place. */
-                                    if (info.get_attribute_string('metadata::nautilus-icon-position')) {
+                                    const positions = [Enums.POSITION_ATTRIBUTE, Enums.CAPTION_POSITION_ATTRIBUTE]
+                                        .filter(name => info.get_attribute_string(name));
+                                    if (positions.length) {
                                         try {
                                             const clear = new Gio.FileInfo();
-                                            clear.set_attribute_string('metadata::nautilus-icon-position', '');
+                                            positions.forEach(name => clear.set_attribute_string(name, ''));
                                             fileEnum.get_child(info).set_attributes_from_info(clear,
                                                 Gio.FileQueryInfoFlags.NONE, null);
                                         } catch (e) {
@@ -2005,6 +2098,7 @@ var DesktopManager = class {
             }
         }
         this._placeAllFilesOnGrids();
+        this._followFolders();
         this.fileItemMenu.refreshedIcons();
         this._selectedFiles = null;
     }
@@ -2013,6 +2107,7 @@ var DesktopManager = class {
         this.keepStacked = Prefs.desktopSettings.get_boolean('keep-stacked');
         this.keepArranged = Prefs.desktopSettings.get_boolean('keep-arranged');
         this.sortSpecialFolders = Prefs.desktopSettings.get_boolean('sort-special-folders');
+        this._checkCaptionRoom();
         if (this.keepStacked) {
             this.doStacks(redisplay);
         } else if (this.keepArranged) {
@@ -2028,6 +2123,8 @@ var DesktopManager = class {
         }
         let outOfDesktops = [];
         let notAssignedYet = [];
+        const moved = storeMode === Enums.StoredCoordinates.OVERWRITE;
+        const inOrder = new Map();
 
         // First, add those icons that fit in the current desktops
         for (let fileItem of fileList) {
@@ -2042,14 +2139,29 @@ var DesktopManager = class {
             let addedToDesktop = false;
             for (let desktop of this._desktops) {
                 if (desktop.getDistance(itemX, itemY) == 0) {
+                    if (this.captions.shown && !moved) {
+                        const others = inOrder.get(desktop) ?? [];
+                        if (others.length >= desktop.freeCells) {
+                            break;
+                        }
+                        others.push(fileItem);
+                        inOrder.set(desktop, others);
+                    } else {
+                        desktop.addFileItemCloseTo(fileItem, itemX, itemY, storeMode);
+                    }
                     addedToDesktop = true;
-                    desktop.addFileItemCloseTo(fileItem, itemX, itemY, storeMode);
                     break;
                 }
             }
             if (!addedToDesktop) {
                 outOfDesktops.push(fileItem);
             }
+        }
+        for (const [desktop, fileItems] of inOrder) {
+            desktop.addFileItemsInOrder(fileItems);
+        }
+        if (!moved) {
+            this._keepCaptionPlaces([...inOrder.values()].flat().filter(fileItem => fileItem.hasCaptionCoordinates === false));
         }
         // Now, assign those icons that are outside the current desktops,
         // but have assigned coordinates
@@ -2150,7 +2262,8 @@ var DesktopManager = class {
                  */
             try {
                 let info = new Gio.FileInfo();
-                info.set_attribute_string('metadata::nautilus-icon-position', '');
+                info.set_attribute_string(Enums.POSITION_ATTRIBUTE, '');
+                info.set_attribute_string(Enums.CAPTION_POSITION_ATTRIBUTE, '');
                 this.noteOwnMetadataWrite();
                 file.set_attributes_from_info(info, Gio.FileQueryInfoFlags.NONE, null);
             } catch (e) {} // can happen if a file is created and deleted very fast
@@ -2608,7 +2721,8 @@ var DesktopManager = class {
                 }
                 const info = new Gio.FileInfo();
                 info.set_attribute_string('metadata::nautilus-drop-position', `${position.join(',')}`);
-                info.set_attribute_string('metadata::nautilus-icon-position', '');
+                info.set_attribute_string(Enums.POSITION_ATTRIBUTE, '');
+                info.set_attribute_string(Enums.CAPTION_POSITION_ATTRIBUTE, '');
                 dir.set_attributes_from_info(info, Gio.FileQueryInfoFlags.NONE, null);
             } catch (e) {
                 console.error(e, 'Failed to create folder');
@@ -2675,7 +2789,8 @@ var DesktopManager = class {
                     try {
                         const info = new Gio.FileInfo();
                         info.set_attribute_string('metadata::nautilus-drop-position', dropPosition);
-                        info.set_attribute_string('metadata::nautilus-icon-position', '');
+                        info.set_attribute_string(Enums.POSITION_ATTRIBUTE, '');
+                        info.set_attribute_string(Enums.CAPTION_POSITION_ATTRIBUTE, '');
                         destination.set_attributes_from_info(info, Gio.FileQueryInfoFlags.NONE, null);
                     } catch (e) {
                         notifyFailure(e);
@@ -2808,7 +2923,7 @@ var DesktopManager = class {
     _saveStackInitialCoordinates() {
         this.stackInitialCoordinates = [];
         for (let fileItem of this._fileList) {
-            this.stackInitialCoordinates.push([fileItem.fileName, fileItem.savedCoordinates]);
+            this.stackInitialCoordinates.push([fileItem.fileName, fileItem.places]);
         }
     }
 
@@ -2816,9 +2931,9 @@ var DesktopManager = class {
         if (this.stackInitialCoordinates && this.stackInitialCoordinates.length != 0) {
             const coordMap = new Map(this.stackInitialCoordinates);
             for (const fileItem of this._allFileList) {
-                const coords = coordMap.get(fileItem.fileName);
-                if (coords !== undefined) {
-                    fileItem.savedCoordinates = coords;
+                const places = coordMap.get(fileItem.fileName);
+                if (places !== undefined) {
+                    fileItem.places = places;
                 }
             }
         }

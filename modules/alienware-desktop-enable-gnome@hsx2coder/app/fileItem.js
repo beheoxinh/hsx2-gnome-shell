@@ -47,7 +47,9 @@ var FileItem = class extends desktopIconItem.desktopIconItem {
         this.stackUnique = false;
         this._realizeId = 0;
 
-        this._savedCoordinates = this._readCoordinatesFromAttribute(fileInfo, 'metadata::nautilus-icon-position');
+        this._savedCoordinates = this._readCoordinatesFromAttribute(fileInfo, Enums.POSITION_ATTRIBUTE);
+        // undefined: this icon has no place yet in the layout with captions
+        this._captionCoordinates = this._readCoordinatesFromAttribute(fileInfo, Enums.CAPTION_POSITION_ATTRIBUTE) ?? undefined;
         this._dropCoordinates = this._readCoordinatesFromAttribute(fileInfo, 'metadata::nautilus-drop-position');
 
         this._createIconActor();
@@ -386,6 +388,15 @@ var FileItem = class extends desktopIconItem.desktopIconItem {
          * https://developer.gnome.org/gio/stable/GFile.html#g-file-query-info
          */
         this._isBrokenSymlink = this._isSymlink && this._fileType == Gio.FileType.SYMBOLIC_LINK;
+        this.updateCaptions();
+    }
+
+    updateCaptions() {
+        this._setCaptions(this._desktopManager.captions.getTexts(this.uri, this._fileInfo));
+    }
+
+    onFolderContentsChanged() {
+        this._refreshMetadataAsync(false);
     }
 
     _logAndPopupError(title, error, logError) {
@@ -615,6 +626,7 @@ var FileItem = class extends desktopIconItem.desktopIconItem {
                 try {
                     this._queryTrashInfoCancellable = null;
                     this._fileInfo = source.query_info_finish(result);
+                    this.updateCaptions();
                     this._updateIcon().catch(e => {
                         print(`Exception while updating the trash icon: ${e.message}\n${e.stack}`);
                     });
@@ -834,6 +846,11 @@ var FileItem = class extends desktopIconItem.desktopIconItem {
         return this._isDirectory;
     }
 
+    get folderId() {
+        const number = name => this._fileInfo.get_attribute_as_string(name) ?? '';
+        return `${number('unix::device')}:${number('unix::inode')}`;
+    }
+
     get isHidden() {
         return this._isHidden;
     }
@@ -884,20 +901,38 @@ var FileItem = class extends desktopIconItem.desktopIconItem {
         return this._file.get_path();
     }
 
+    /* The cells are larger with captions, so the icons have places of their own
+     * in that layout, and the other places are still there when the captions go.
+     * An icon without a place among the captions starts from its other one. */
     get savedCoordinates() {
-        return this._savedCoordinates;
+        return this.savedCoordinatesFor(this._desktopManager.captions.shown);
+    }
+
+    savedCoordinatesFor(captionsShown) {
+        return captionsShown && this.hasCaptionCoordinates ? this._captionCoordinates : this._savedCoordinates;
+    }
+
+    get hasCaptionCoordinates() {
+        return this._captionCoordinates !== undefined;
     }
 
     set savedCoordinates(pos) {
+        const layout = this._desktopManager.captions.shown ? 'captions' : 'plain';
+        this.places = {...this.places, [layout]: pos != null ? [pos[0], pos[1]] : null};
+    }
+
+    /* The coordinates in both layouts, to put them back later */
+    get places() {
+        return {plain: this._savedCoordinates, captions: this._captionCoordinates};
+    }
+
+    set places({plain, captions}) {
+        this._savedCoordinates = plain;
+        this._captionCoordinates = captions;
         try {
             let info = new Gio.FileInfo();
-            if (pos != null) {
-                this._savedCoordinates = [pos[0], pos[1]];
-                info.set_attribute_string('metadata::nautilus-icon-position', `${pos[0]},${pos[1]}`);
-            } else {
-                this._savedCoordinates = null;
-                info.set_attribute_string('metadata::nautilus-icon-position', '');
-            }
+            info.set_attribute_string(Enums.POSITION_ATTRIBUTE, plain?.join(',') ?? '');
+            info.set_attribute_string(Enums.CAPTION_POSITION_ATTRIBUTE, captions?.join(',') ?? '');
             this._desktopManager.noteOwnMetadataWrite();
             this.file.set_attributes_from_info(info, Gio.FileQueryInfoFlags.NONE, null);
         } catch (e) {

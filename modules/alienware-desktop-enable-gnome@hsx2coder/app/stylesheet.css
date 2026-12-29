@@ -9,6 +9,13 @@
     color: black;
 }
 
+/* 82 % is the caption size of Nautilus; it dims the text to 55 %, which is too
+ * faint for small letters on a wallpaper */
+.file-caption {
+    font-size: 82%;
+    opacity: 0.8;
+}
+
 .file-item {
     padding: 2px;
     border-radius: 0;

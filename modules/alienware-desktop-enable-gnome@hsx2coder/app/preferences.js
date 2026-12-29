@@ -31,6 +31,7 @@ var _ = Gettext.domain('ding').gettext;
 
 var nautilusSettings;
 var nautilusCompression;
+var iconViewSettings = null;
 var gtkSettings;
 var desktopSettings;
 var mutterSettings = null;
@@ -61,6 +62,10 @@ function init(path) {
         nautilusCompression = null;
     } else {
         nautilusCompression = new Gio.Settings({settings_schema: compressionSchema});
+    }
+    const iconViewSchema = schemaSource.lookup(Enums.SCHEMA_NAUTILUS_ICON_VIEW, true);
+    if (iconViewSchema) {
+        iconViewSettings = new Gio.Settings({settings_schema: iconViewSchema});
     }
     const schemaDarkSettings = schemaSource.lookup(Enums.SCHEMA_DARK_SETTINGS, true);
     if (schemaDarkSettings) {

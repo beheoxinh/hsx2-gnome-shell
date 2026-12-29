@@ -83,6 +83,8 @@ function preferencesFrame(_Gtk, desktopSettings, nautilusSettings, gtkSettings) 
 
     frame.add(buildSwitcher(desktopSettings, 'show-link-emblem', _('Add an emblem to soft links')));
 
+    frame.add(buildSwitcher(desktopSettings, 'show-captions', _('Show the captions of the Nautilus icon view under the names')));
+
     frame.add(buildSwitcher(desktopSettings, 'dark-text-in-labels', _('Use dark text in icon labels')));
 
     frame.add(buildSwitcher(desktopSettings, 'open-with-enabled', _('Enable custom context menu entry')));

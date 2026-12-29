@@ -99,9 +99,15 @@ var DndTargetInfo = {
     TEXT_PLAIN: 3,
 };
 
-var DEFAULT_ATTRIBUTES = 'metadata::*,standard::*,access::*,time::modified,unix::mode';
+var DEFAULT_ATTRIBUTES = 'metadata::*,standard::*,access::*,time::modified,unix::mode,' +
+    // for the captions
+    'time::access,time::created,recent::modified,owner::*,unix::device,unix::inode';
+// Where an icon is on the desktop, and where it is in the larger cells for captions
+var POSITION_ATTRIBUTE = 'metadata::nautilus-icon-position';
+var CAPTION_POSITION_ATTRIBUTE = 'metadata::ding-caption-position';
 var TERMINAL_SCHEMA = 'org.gnome.desktop.default-applications.terminal';
 var SCHEMA_NAUTILUS = 'org.gnome.nautilus.preferences';
+var SCHEMA_NAUTILUS_ICON_VIEW = 'org.gnome.nautilus.icon-view';
 var SCHEMA_NAUTILUS_COMPRESSION = 'org.gnome.nautilus.compression';
 var SCHEMA_A11Y_KEYBOARD = 'org.gnome.desktop.a11y.keyboard';
 var SCHEMA_A11Y_APPLICATIONS = 'org.gnome.desktop.a11y.applications';

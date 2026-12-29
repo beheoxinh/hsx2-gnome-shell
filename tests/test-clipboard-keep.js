@@ -614,7 +614,7 @@ export function run({assert, assertEqual}) {
             const stack = item('file:///tmp/text', {isStackMarker: true});
             const [file, folded, other] = [item(A), item(B, {isSelected: false}), item('file:///home/u/c', {isSelected: false})];
             const self = {
-                ...methods(HELPER, ['doCut', '_setCutFiles', '_showCutFiles'], {
+                ...methods(HELPER, ['doCut', '_setCutFiles', '_showCutFiles', '_everyItem'], {
                     GLib, DBusUtils: {extensionControl: {activate_action: (name, v) => sent.push(`${name} ${v.deepUnpack()}`)}},
                 }),
                 _fileList: [drive, stack, file, other],

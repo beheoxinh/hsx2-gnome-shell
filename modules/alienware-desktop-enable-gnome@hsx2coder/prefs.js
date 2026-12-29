@@ -116,7 +116,8 @@ class Settings {
         this.iconSize = this.#combo('Icon Size', 'Size of desktop icons.', ['Tiny', 'Small', 'Standard', 'Large']);
         this.darkText = this.#sw('Use Black Label Text', 'Paint icon labels in black instead of white — useful with light wallpapers.');
         this.showLinkEmblem = this.#sw('Link Emblem', 'Show an arrow emblem on symbolic links.');
-        this.appearance = new Adw.PreferencesGroup({title: 'Appearance', description: 'Icon size, label color, and link emblems.'});
+        this.showCaptions = this.#sw('Captions', 'Show the details chosen for the Files icon view under each name: item count, size, date…');
+        this.appearance = new Adw.PreferencesGroup({title: 'Appearance', description: 'Icon size, captions, label color, and link emblems.'});
 
         // ── Desktop Context Menu ──
         this.desktopContextMenu = new Adw.PreferencesGroup({
@@ -165,7 +166,7 @@ class Settings {
         for (const w of [this.showHome, this.showTrash, this.showVolumes, this.showNetworkVolumes, this.addVolumesOpposite, this.showDropPlace, this.desktopSearch])
             this.general.add(w);
 
-        for (const w of [this.iconSize, this.darkText, this.showLinkEmblem])
+        for (const w of [this.iconSize, this.showCaptions, this.darkText, this.showLinkEmblem])
             this.appearance.add(w);
 
         for (const w of [this.startCorner, this.keepArranged, this.arrangeOrder, this.keepStacked, this.sortSpecialFolders, this.useNemo, this.useNativeProgress, this.checkX11Wayland, this.terminalCommand])
@@ -196,6 +197,7 @@ class Settings {
         this.schema.bind('keep-stacked', this.keepStacked, 'active', Gio.SettingsBindFlags.DEFAULT);
         this.schema.bind('use-nemo', this.useNemo, 'active', Gio.SettingsBindFlags.DEFAULT);
         this.schema.bind('show-link-emblem', this.showLinkEmblem, 'active', Gio.SettingsBindFlags.DEFAULT);
+        this.schema.bind('show-captions', this.showCaptions, 'active', Gio.SettingsBindFlags.DEFAULT);
         this.schema.bind('dark-text-in-labels', this.darkText, 'active', Gio.SettingsBindFlags.DEFAULT);
         this.schema.bind('use-native-progress', this.useNativeProgress, 'active', Gio.SettingsBindFlags.DEFAULT);
         this.schema.bind('check-x11wayland', this.checkX11Wayland, 'active', Gio.SettingsBindFlags.DEFAULT);

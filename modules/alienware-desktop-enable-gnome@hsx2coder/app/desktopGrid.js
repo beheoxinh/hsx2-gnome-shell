@@ -24,6 +24,7 @@ const Prefs = imports.preferences;
 const Enums = imports.enums;
 const DesktopIconsUtil = imports.desktopIconsUtil;
 const SignalManager = imports.signalManager;
+const OrderedPlacement = imports.orderedPlacement;
 
 const Gettext = imports.gettext.domain('ding');
 
@@ -184,10 +185,25 @@ var DesktopGrid = class extends SignalManager.SignalManager {
         this._marginBottom = Math.floor(this._marginBottom / this._size_divisor);
         this._marginLeft = Math.floor(this._marginLeft / this._size_divisor);
         this._marginRight = Math.floor(this._marginRight / this._size_divisor);
-        this._maxColumns = Math.floor(this._width / (Prefs.get_desired_width() + 4 * elementSpacing));
-        this._maxRows = Math.floor(this._height / (Prefs.get_desired_height() + 4 * elementSpacing));
+        [this._maxColumns, this._maxRows] = this.countCells(this._desktopManager.captions.getCellSize());
         this._elementWidth = Math.floor(this._width / this._maxColumns);
         this._elementHeight = Math.floor(this._height / this._maxRows);
+    }
+
+    /* How many columns and rows of cells of at least this size there would be */
+    countCells([width, height]) {
+        return [
+            Math.max(1, Math.floor(this._width / (width + 4 * elementSpacing))),
+            Math.max(1, Math.floor(this._height / (height + 4 * elementSpacing))),
+        ];
+    }
+
+    get freeCells() {
+        return this._freeCells;
+    }
+
+    containsPoint(x, y) {
+        return this._coordinatesBelongToThisGrid(x, y);
     }
 
     updateGridRectangle() {
@@ -491,6 +507,22 @@ var DesktopGrid = class extends SignalManager.SignalManager {
             coordinatesAction,
             fileItem.isDrive && addVolumesOpposite);
         this._addFileItemTo(fileItem, column, row, coordinatesAction);
+    }
+
+    /* Adds icons whose coordinates may come from a grid with other cells, and
+     * keeps them in the same order. There must be room for all of them. */
+    addFileItemsInOrder(fileItems) {
+        const cells = OrderedPlacement.placeInOrder(
+            fileItems.map(fileItem => this.coordinatesGlobalToLocal(...fileItem.savedCoordinates)), {
+                columns: this._maxColumns,
+                rows: this._maxRows,
+                cellWidth: this._elementWidth,
+                cellHeight: this._elementHeight,
+                corner: Prefs.get_start_corner(),
+                isFree: (column, row) => this._isEmptyAt(column, row),
+            });
+        fileItems.forEach((fileItem, i) =>
+            this._addFileItemTo(fileItem, ...cells[i], Enums.StoredCoordinates.PRESERVE));
     }
 
     _isEmptyAt(x, y) {
