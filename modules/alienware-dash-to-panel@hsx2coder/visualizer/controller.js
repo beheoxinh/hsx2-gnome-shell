@@ -2,7 +2,8 @@
  * The audio visualizer: one view per monitor, fed by one recorder and one
  * frame clock. Nothing runs that nobody can see or hear: the clock stops once
  * the picture has settled, the recorder while no view can be shown (fullscreen,
- * overview), and while the output sleeps no sample arrives at all.
+ * overview) or the output cannot be heard, and while the output sleeps no
+ * sample arrives at all.
  */
 
 import Clutter from 'gi://Clutter'
@@ -26,6 +27,7 @@ import {
   touches,
 } from './analyzer.js'
 import { AudioCapture, missingPrograms } from './capture.js'
+import { OutputWatch } from './output.js'
 import { STYLES } from './shaders.js'
 import { clearPipelines, VisualizerView } from './view.js'
 
@@ -62,6 +64,7 @@ export class AudioVisualizer {
     this._settings = settings
     this._views = []
     this._capture = null
+    this._output = null
     this._clock = null
     this._rebuildId = 0
     this._stopId = 0
@@ -143,6 +146,7 @@ export class AudioVisualizer {
     )
     this._panelsId = global.dashToPanel?.connect('panels-created', () => this._queueRebuild())
     this._watchPower()
+    this._output = new OutputWatch(() => this._onOutputChanged())
     this._rebuild()
   }
 
@@ -153,6 +157,8 @@ export class AudioVisualizer {
       this[id] = 0
     }
     this._capture?.stop()
+    this._output?.destroy()
+    this._output = null
 
     this._settings.disconnectObject(this)
     this._theme?.disconnectObject(this)
@@ -439,12 +445,12 @@ export class AudioVisualizer {
     }
     this._fade(MENU_FADE_MS)
 
-    if (wanted) {
+    if (wanted && this._output.audible) {
       if (this._stopId) GLib.source_remove(this._stopId)
       this._stopId = 0
       if (!this._retryId) this._capture.start()
     } else if (this._capture.running && !this._stopId) {
-      // not at once: the overview comes and goes
+      // not at once: the overview and the mute key come and go
       this._stopId = GLib.timeout_add(GLib.PRIORITY_DEFAULT, STOP_RECORDER_MS, () => {
         this._stopId = 0
         this._capture.stop()
@@ -464,7 +470,15 @@ export class AudioVisualizer {
     this._wake()
   }
 
+  // muted, at zero or without a device: the picture settles as in silence
+  _onOutputChanged() {
+    if (!this._output.audible) this._spectrum.silence()
+    this._sync()
+  }
+
   _onSamples(pcm) {
+    // what is recorded before the volume applies is not heard
+    if (!this._output.audible) return
     const now = GLib.get_monotonic_time()
     this._samplesAt = now
     this._retryMs = 0

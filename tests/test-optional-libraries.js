@@ -8,7 +8,7 @@ import {libraryError, missingLibraries, optionalLibrary} from '../lib/optional.j
 // itself (the preferences process: GTK and libadwaita).
 const SHELL_HAS = new Set([
     'Clutter', 'Cogl', 'GDesktopEnums', 'GLib', 'GObject', 'GdkPixbuf', 'Gio',
-    'GioUnix', 'Graphene', 'Meta', 'Mtk', 'Pango', 'Shell', 'Soup', 'St', 'UPowerGlib',
+    'GioUnix', 'Graphene', 'Gvc', 'Meta', 'Mtk', 'Pango', 'Shell', 'Soup', 'St', 'UPowerGlib',
 ]);
 const PREFS_HAS = new Set([
     'Adw', 'GLib', 'GObject', 'Gdk', 'GdkPixbuf', 'Gio', 'GioUnix', 'Graphene', 'Gtk',

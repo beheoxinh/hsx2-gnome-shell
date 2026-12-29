@@ -151,7 +151,7 @@ function generalPage(b) {
 
   b.group(
     _('Audio Visualizer'),
-    _('Draws what your speakers play, without any background. It never takes a click. Only the output is read: the microphone is not used.'),
+    _('Draws what your speakers play, without any background. It never takes a click. It rests while the output is muted, at zero volume or missing. Only the output is read: the microphone is not used.'),
   )
   const missing = ['pw-record', 'stdbuf'].filter((name) => !GLib.find_program_in_path(name))
   if (missing.length)

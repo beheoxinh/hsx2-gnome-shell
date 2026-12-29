@@ -7,6 +7,7 @@ import {
     arrange,
     bandCount,
     demoLevels,
+    isAudible,
     isCovered,
     Levels,
     peakOf,
@@ -227,6 +228,15 @@ export function run() {
                     ok(key.range_check(variant), `${preset.id}: ${name}=${value}`);
                 }
             }
+        }],
+        ['only an output that can be heard counts', () => {
+            const sink = {name: 'alsa_output.analog', is_muted: false, volume: 30000};
+            ok(isAudible(true, sink), 'a sounding sink');
+            ok(!isAudible(true, {...sink, is_muted: true}), 'muted');
+            ok(!isAudible(true, {...sink, volume: 0}), 'at zero');
+            ok(!isAudible(true, {...sink, name: 'auto_null'}), 'the dummy output');
+            ok(!isAudible(true, null), 'no output');
+            ok(isAudible(false, null), 'a mixer that is not up');
         }],
         ['covered needs the whole width and height', () => {
             const area = {left: 0, right: 1000, top: 900, bottom: 1000};

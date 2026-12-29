@@ -303,6 +303,20 @@ export function arrange(values, out, mirrored) {
   return out
 }
 
+// what pipewire-pulse puts up when there is no sound device
+const NO_DEVICE = 'auto_null'
+
+/**
+ * Can the default output be heard? A mixer that is not up (yet) says nothing,
+ * and then it counts as audible.
+ * @param {boolean} ready the mixer knows its streams
+ * @param {{name: string, is_muted: boolean, volume: number} | null} sink
+ */
+export function isAudible(ready, sink) {
+  if (!ready) return true
+  return !!sink && sink.name !== NO_DEVICE && !sink.is_muted && sink.volume > 0
+}
+
 /** loudest absolute sample of a chunk */
 export function peakOf(pcm) {
   let peak = 0
