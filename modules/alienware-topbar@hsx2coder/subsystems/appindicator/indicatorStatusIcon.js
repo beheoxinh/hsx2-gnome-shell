@@ -487,6 +487,25 @@ class IndicatorStatusIcon extends BaseStatusIcon {
     }
 
     vfunc_button_press_event(event) {
+        // a left press on an icon that can be dragged may start a drag: it
+        // counts when the button comes back up
+        if (this.trayDraggable && event.get_button() === Clutter.BUTTON_PRIMARY) {
+            this._primaryPressed = true;
+            return Clutter.EVENT_PROPAGATE;
+        }
+        return this.handlePress(event, () => this.menu.toggle());
+    }
+
+    vfunc_button_release_event(event) {
+        if (!this._primaryPressed || event.get_button() !== Clutter.BUTTON_PRIMARY)
+            return Clutter.EVENT_PROPAGATE;
+        this._primaryPressed = false;
+
+        const [x, y] = event.get_coords();
+        const [left, top] = this.get_transformed_position();
+        const [width, height] = this.get_transformed_size();
+        if (x < left || x >= left + width || y < top || y >= top + height)
+            return Clutter.EVENT_PROPAGATE;
         return this.handlePress(event, () => this.menu.toggle());
     }
 

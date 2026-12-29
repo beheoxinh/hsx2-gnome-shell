@@ -862,21 +862,18 @@ export function computeCurvedFanLayout({
         16 + windowSize * 10 * (sweepBase / 115),
     );
     const maxCurvePx = Math.min(desiredMaxCurvePx, Math.max(24, availableCurveRoom));
-    const maxAngleDeg = 25;
+    // rows stay level: text drawn through a rotation or a scale comes out jagged
     const items = visibleIndices.map((index, slot) => {
         const t = (slot + 0.5) / Math.max(1, windowSize);
         const curveOffset = curveSign * Math.pow(t, 1.55) * maxCurvePx;
         const x = clampX(anchorX + curveOffset);
         const y = clampY(anchorY + dirY * (slot + 1.15) * stepH);
-        const angleDeg = curveSign * dirY * -1 * maxAngleDeg * Math.pow(t, 1.15);
 
         return {
             index,
             slot,
             x,
             y,
-            angleDeg,
-            scale: 1 - t * 0.02,
             opacity: 255,
             staggerMs: slot * 22,
         };
@@ -903,7 +900,6 @@ export function computeCurvedFanLayout({
         morePill = {
             x: clampX(anchorX + apexOffset),
             y: moreY,
-            angleDeg: curveSign * dirY * -1 * Math.min(27, maxAngleDeg * 1.08),
             remainingCount: remainingAfter,
             isWrap,
             label: isWrap ? wrapLabel : `More (+${remainingAfter})...`,

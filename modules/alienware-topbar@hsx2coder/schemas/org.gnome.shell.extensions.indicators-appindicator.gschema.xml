@@ -79,5 +79,15 @@
       <range min="16" max="48"/>
       <summary>Icon size in the tray fan</summary>
     </key>
+    <key name="tray-fan-show-alerts" type="b">
+      <default>true</default>
+      <summary>Show a notifying tray icon in the bar</summary>
+      <description>An icon with a notification (NeedsAttention status, or a red badge drawn into it) comes out of the fan while it lasts. Off: only a dot on the "+N" button.</description>
+    </key>
+    <key name="tray-icon-order" type="as">
+      <default>[]</default>
+      <summary>Order of the tray icons</summary>
+      <description>Set by dragging tray icons: indicator IDs (Titles when an ID is shared), left to right.</description>
+    </key>
   </schema>
 </schemalist>

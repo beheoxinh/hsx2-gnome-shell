@@ -807,8 +807,6 @@ export const OverflowFanOverlay = GObject.registerClass(
           row._targetY = targetY
           row._targetH = rowH
           row._iconCenterOffsetX = iconCenterOffsetX
-          row._baseScale = slotPos.scale
-          row._baseAngle = slotPos.angleDeg
 
           row.set_pivot_point(iconCenterOffsetX / Math.max(1, rowW), 0.5)
           row.set_position(targetX, targetY)
@@ -820,14 +818,12 @@ export const OverflowFanOverlay = GObject.registerClass(
             row.translation_y = startY - targetY
             row.opacity = 0
             row.set_scale(0.45, 0.45)
-            row.rotation_angle_z = 0
 
             row.ease({
               translation_x: 0,
               translation_y: 0,
-              scale_x: slotPos.scale,
-              scale_y: slotPos.scale,
-              rotation_angle_z: slotPos.angleDeg,
+              scale_x: 1,
+              scale_y: 1,
               duration: OPEN_ANIMATION_MS,
               delay: slotPos.staggerMs,
               mode: Clutter.AnimationMode.EASE_OUT_BACK,
@@ -842,8 +838,7 @@ export const OverflowFanOverlay = GObject.registerClass(
             row.translation_x = 0
             row.translation_y = layout.curveSign >= 0 ? 10 : -10
             row.opacity = 200
-            row.set_scale(slotPos.scale, slotPos.scale)
-            row.rotation_angle_z = slotPos.angleDeg
+            row.set_scale(1, 1)
             row.ease({
               translation_y: 0,
               opacity: 255,
@@ -854,8 +849,7 @@ export const OverflowFanOverlay = GObject.registerClass(
             row.translation_x = 0
             row.translation_y = 0
             row.opacity = 255
-            row.set_scale(slotPos.scale, slotPos.scale)
-            row.rotation_angle_z = slotPos.angleDeg
+            row.set_scale(1, 1)
           }
         } catch (e) {
           logError(e, 'DTP overflowFan:_renderLayout row')
@@ -912,14 +906,12 @@ export const OverflowFanOverlay = GObject.registerClass(
             moreBtn.translation_y = startY - targetY
             moreBtn.opacity = 0
             moreBtn.set_scale(0.5, 0.5)
-            moreBtn.rotation_angle_z = 0
 
             moreBtn.ease({
               translation_x: 0,
               translation_y: 0,
               scale_x: 1,
               scale_y: 1,
-              rotation_angle_z: layout.morePill.angleDeg,
               duration: OPEN_ANIMATION_MS,
               delay: layout.items.length * 22,
               mode: Clutter.AnimationMode.EASE_OUT_BACK,
@@ -935,7 +927,6 @@ export const OverflowFanOverlay = GObject.registerClass(
             moreBtn.translation_y = 0
             moreBtn.opacity = 255
             moreBtn.set_scale(1, 1)
-            moreBtn.rotation_angle_z = layout.morePill.angleDeg
           }
         } catch (e) {
           logError(e, 'DTP overflowFan:_renderLayout morePill')
@@ -1049,24 +1040,10 @@ export const OverflowFanOverlay = GObject.registerClass(
           if (!row.has_style_class_name('dtp-fan-row-hover')) {
             row.add_style_class_name('dtp-fan-row-hover')
           }
-          const baseScale = row._baseScale || 1
-          row.ease({
-            scale_x: baseScale * 1.06,
-            scale_y: baseScale * 1.06,
-            duration: 110,
-            mode: Clutter.AnimationMode.EASE_OUT_QUAD,
-          })
         } else {
           if (row.hover || row.has_key_focus?.()) return
           if (this._activeMenu && this._activeMenuRow === row) return
           row.remove_style_class_name('dtp-fan-row-hover')
-          const baseScale = row._baseScale || 1
-          row.ease({
-            scale_x: baseScale,
-            scale_y: baseScale,
-            duration: 110,
-            mode: Clutter.AnimationMode.EASE_OUT_QUAD,
-          })
           if (this.opened && !this._activeMenu) {
             this.scheduleClose(HOVER_BRIDGE_GRACE_MS)
           }
@@ -1214,21 +1191,9 @@ export const OverflowFanOverlay = GObject.registerClass(
           if (!btn.has_style_class_name('dtp-fan-row-hover')) {
             btn.add_style_class_name('dtp-fan-row-hover')
           }
-          btn.ease({
-            scale_x: 1.05,
-            scale_y: 1.05,
-            duration: 110,
-            mode: Clutter.AnimationMode.EASE_OUT_QUAD,
-          })
         } else {
           if (btn.hover || btn.has_key_focus?.()) return
           btn.remove_style_class_name('dtp-fan-row-hover')
-          btn.ease({
-            scale_x: 1,
-            scale_y: 1,
-            duration: 110,
-            mode: Clutter.AnimationMode.EASE_OUT_QUAD,
-          })
           if (this.opened && !this._activeMenu) {
             this.scheduleClose(HOVER_BRIDGE_GRACE_MS)
           }
@@ -1511,13 +1476,6 @@ export const OverflowFanOverlay = GObject.registerClass(
         !fanRow.has_key_focus?.()
       ) {
         fanRow.remove_style_class_name('dtp-fan-row-hover')
-        const baseScale = fanRow._baseScale || 1
-        fanRow.ease({
-          scale_x: baseScale,
-          scale_y: baseScale,
-          duration: 110,
-          mode: Clutter.AnimationMode.EASE_OUT_QUAD,
-        })
       }
 
       if (deferred && !this._destroyed) {

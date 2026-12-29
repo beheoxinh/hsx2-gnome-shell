@@ -3,6 +3,10 @@
 // it stands for (the same clicks, scroll and app menu), so no menu is built
 // twice: the icon's own menu is shown next to its row. The rows are kept while
 // the fan is closed, so only the first opening has to build them.
+//
+// Icons are dragged to reorder them, on a row or in the bar: the ones nearest
+// the system menu stay in the bar, so the order also says which are in the fan.
+// An icon with a notification is out of the fan for as long as it lasts.
 
 import Clutter from 'gi://Clutter';
 import GLib from 'gi://GLib';
@@ -13,14 +17,25 @@ import Shell from 'gi://Shell';
 import St from 'gi://St';
 
 import * as BoxPointer from 'resource:///org/gnome/shell/ui/boxpointer.js';
+import * as DND from 'resource:///org/gnome/shell/ui/dnd.js';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import * as PanelMenu from 'resource:///org/gnome/shell/ui/panelMenu.js';
 import {Extension} from 'resource:///org/gnome/shell/extensions/extension.js';
 
 import {PanelHost} from '../panel/host.js';
 import * as AppIndicator from './appIndicator.js';
-import {isHiddenIndicator} from './customIconMatch.js';
-import {computeTrayFanLayout, planTrayFan, staggerStep, trayFanLabel} from './trayFanLogic.js';
+import {isHiddenIndicator, ruleKeyFor} from './customIconMatch.js';
+import {TrayAlerts} from './trayAlerts.js';
+import {
+    computeTrayFanLayout,
+    dropIndex,
+    mergeOrder,
+    moveItem,
+    orderIndices,
+    planTrayFan,
+    staggerStep,
+    trayFanLabel,
+} from './trayFanLogic.js';
 
 export const TRAY_FAN_ROLE = 'appindicator-tray-fan';
 
@@ -34,6 +49,10 @@ const CLOSE_MS = 100;
 const CLOSE_STAGGER_MS = 10;
 const CLOSE_STAGGER_TOTAL_MS = 30;
 const MOVE_MS = 150;
+// how far off the tray a drop still counts, in pixels
+const DROP_SLACK_X = 32;
+const DROP_SLACK_Y = 10;
+const DRAGGED_OPACITY = 90;
 
 const SETTINGS_KEYS = [
     'tray-fan-enabled',
@@ -41,11 +60,21 @@ const SETTINGS_KEYS = [
     'tray-fan-keep',
     'tray-fan-pinned',
     'tray-fan-icon-size',
+    'tray-fan-show-alerts',
+    'tray-icon-order',
     'tray-pos',
     'hidden-icons',
 ];
 
 let activeFan = null;
+
+/** True when a stage point is over `actor`, or close to it. */
+function isOver(actor, x, y, slackX = 0, slackY = 0) {
+    const [left, top] = actor.get_transformed_position();
+    const [width, height] = actor.get_transformed_size();
+    return x >= left - slackX && x < left + width + slackX &&
+        y >= top - slackY && y < top + height + slackY;
+}
 
 /** Put a menu shown from the fan back where the icon in the bar expects it. */
 function restoreRowMenu(menu) {
@@ -136,9 +165,12 @@ class AppIndicatorTrayFanButton extends PanelMenu.Button {
  * it with the rows inside, so opening again only has to move them.
  */
 class TrayFanView {
-    constructor({getButton, iconSize}) {
+    constructor({getButton, iconSize, isAlerted, makeDraggable, onClosed}) {
         this.opened = false;
         this._getButton = getButton;
+        this._isAlerted = isAlerted;
+        this._makeDraggable = makeDraggable;
+        this._onClosed = onClosed;
         this._iconSize = iconSize;
         this._rows = [];
         this._rowMenu = null;
@@ -163,7 +195,13 @@ class TrayFanView {
             source: global.stage,
             coordinate: Clutter.BindCoordinate.SIZE,
         }));
-        this.actor.connect('button-press-event', () => this._onOutsidePress());
+        this.actor.connect('button-press-event', (_actor, event) => {
+            // a row's left press comes up to here; stopping it anywhere would
+            // cancel the drag gesture
+            if (global.stage.get_event_actor(event) !== this.actor)
+                return Clutter.EVENT_PROPAGATE;
+            return this._onOutsidePress();
+        });
         this.actor.connect('touch-event', (_actor, event) => {
             if (event.type() === Clutter.EventType.TOUCH_BEGIN)
                 this._onOutsidePress();
@@ -237,6 +275,25 @@ class TrayFanView {
         this._rebuild(icons, 'move');
     }
 
+    /** A notification came or went. */
+    refreshAlerts() {
+        for (const row of this._rows)
+            row._refresh();
+    }
+
+    /** The icon whose row is under a stage point, while the fan is open. */
+    iconAt(x, y) {
+        return this._rows.find(row => row.visible && isOver(row, x, y))?._icon ?? null;
+    }
+
+    /** An icon is being dragged: no click and no menu goes on beside it. */
+    dragStarted() {
+        this._cancelPendingPress();
+        this._closeRowMenu();
+        for (const row of this._rows)
+            row._pressed = false;
+    }
+
     /** An icon was destroyed: its row goes at once, whatever else is open. */
     forget(icon) {
         if (this._pressedIcon === icon)
@@ -271,6 +328,7 @@ class TrayFanView {
             this._grab = null;
         }
         this._getButton()?.remove_style_pseudo_class('active');
+        this._onClosed();
 
         if (!this.actor)
             return;
@@ -296,7 +354,6 @@ class TrayFanView {
                 scale_x: 0.6,
                 scale_y: 0.6,
                 opacity: 0,
-                rotation_angle_z: 0,
                 duration: Math.round(CLOSE_MS + (last - i) * step),
                 mode: Clutter.AnimationMode.EASE_IN_QUAD,
                 // the first row is the last to arrive
@@ -418,14 +475,13 @@ class TrayFanView {
             row._fromX = Math.round(anchor.x + anchor.width / 2 - row._iconCentre) - row._left;
             row._fromY = Math.round(anchor.y + anchor.height / 2 - row._height / 2) - row._top;
 
-            const shown = {scale_x: 1, scale_y: 1, opacity: 255, rotation_angle_z: slot.angle};
+            const shown = {scale_x: 1, scale_y: 1, opacity: 255};
             const fanOut = mode === 'open';
             if (fanOut || (mode === 'move' && added.includes(row))) {
                 row.translation_x = fanOut ? row._fromX : 0;
                 row.translation_y = fanOut ? row._fromY : 0;
                 row.opacity = 0;
                 row.set_scale(0.6, 0.6);
-                row.rotation_angle_z = fanOut ? 0 : slot.angle;
                 row.ease({
                     ...shown,
                     translation_x: 0,
@@ -512,7 +568,7 @@ class TrayFanView {
 
         let appName = '';
         const refresh = () => {
-            if (indicator.status === AppIndicator.SNIStatus.NEEDS_ATTENTION)
+            if (this._isAlerted(icon))
                 row.add_style_class_name('appindicator-fan-urgent');
             else
                 row.remove_style_class_name('appindicator-fan-urgent');
@@ -530,6 +586,7 @@ class TrayFanView {
             if (this.opened && row._slot)
                 this._placeRow(row);
         };
+        row._refresh = refresh;
         refresh();
         const ids = ['label', 'status', 'accessible-name'].map(signal =>
             indicator.connect(signal, refresh));
@@ -549,8 +606,9 @@ class TrayFanView {
             refresh();
         }).catch(e => logError(e));
 
+        this._makeDraggable(row, icon, iconBox);
         row.connect('button-press-event', (_actor, event) => this._onRowPress(row, event));
-        row.connect('button-release-event', () => Clutter.EVENT_STOP);
+        row.connect('button-release-event', (_actor, event) => this._onRowRelease(row, event));
         row.connect('touch-event', (_actor, event) => {
             if (event.type() === Clutter.EventType.TOUCH_BEGIN)
                 this._activateRow(row, event.get_time());
@@ -580,6 +638,24 @@ class TrayFanView {
             this._cancelPendingPress();
         this._pressedIcon = icon;
 
+        // a left press may start a drag: it counts when the button comes back up
+        if (event.get_button() === Clutter.BUTTON_PRIMARY) {
+            row._pressed = true;
+            return Clutter.EVENT_PROPAGATE;
+        }
+        return this._clickRow(row, event);
+    }
+
+    _onRowRelease(row, event) {
+        if (!row._pressed || event.get_button() !== Clutter.BUTTON_PRIMARY)
+            return Clutter.EVENT_STOP;
+        row._pressed = false;
+        return isOver(row, ...event.get_coords())
+            ? this._clickRow(row, event) : Clutter.EVENT_STOP;
+    }
+
+    _clickRow(row, event) {
+        const icon = row._icon;
         // without a menu a single click has nothing to wait for
         if (event.get_button() === Clutter.BUTTON_PRIMARY && !icon.menu.numMenuItems &&
             icon.indicator.supportsActivation !== false) {
@@ -779,6 +855,13 @@ export class TrayFanController {
         this._button = null;
         this._view = null;
         this._laterId = 0;
+        // the icons shown, in bar order, as of the last sync
+        this._order = [];
+        this._promoted = new Set();
+        this._indicators = new Map();
+        this._draggables = new Map();
+        this._dragging = null;
+        this._alerts = new TrayAlerts(() => this._queueSync());
         this._settingsIds = SETTINGS_KEYS.map(key =>
             settings.connect(`changed::${key}`, () => {
                 if (key === 'tray-fan-icon-size')
@@ -799,11 +882,14 @@ export class TrayFanController {
         for (const id of this._settingsIds)
             this._settings.disconnect(id);
         this._settingsIds = [];
+        this._onDragEnd();
         for (const icon of [...this._icons.keys()]) {
             this._showInBar(icon, true);
             this._untrack(icon);
         }
+        this._alerts.destroy();
         this._hidden = [];
+        this._order = [];
         this._removeButton();
     }
 
@@ -823,6 +909,12 @@ export class TrayFanController {
                     connections.push([indicator, indicator.connect(signal, () => this._queueSync())]);
             }
             this._icons.set(icon, connections);
+            if (indicator) {
+                this._indicators.set(icon, indicator);
+                this._alerts.watch(indicator);
+                icon.trayDraggable = true;
+                this._draggables.set(icon, this._makeDraggable(icon, icon, icon._box));
+            }
         }
         this._queueSync();
     }
@@ -838,6 +930,10 @@ export class TrayFanController {
             this._view = new TrayFanView({
                 getButton: () => this._button,
                 iconSize: this._settings.get_int('tray-fan-icon-size'),
+                isAlerted: icon => this._alerts.has(icon.indicator),
+                makeDraggable: (...args) => this._makeDraggable(...args),
+                // icons that waited for the fan to close may leave it now
+                onClosed: () => this._queueSync(),
             });
         }
         this._view.open(this._hidden, keyboard);
@@ -864,6 +960,21 @@ export class TrayFanController {
             } catch {}
         }
         this._icons.delete(icon);
+
+        const indicator = this._indicators.get(icon);
+        if (indicator)
+            this._alerts.unwatch(indicator);
+        this._indicators.delete(icon);
+        const draggable = this._draggables.get(icon);
+        this._draggables.delete(icon);
+        if (draggable && !destroyed) {
+            icon.remove_action(draggable.startGesture);
+            for (const name of ['trayIcon', 'getDragActor', 'getDragActorSource'])
+                delete icon._delegate[name];
+            delete icon.trayDraggable;
+        }
+        this._promoted.delete(icon);
+        this._order = this._order.filter(other => other !== icon);
         if (destroyed)
             this._view?.forget(icon);
         const index = this._hidden.indexOf(icon);
@@ -910,19 +1021,179 @@ export class TrayFanController {
         }
     }
 
-    _sync() {
-        const icons = this._shownIcons();
+    // ── order ───────────────────────────────────────────────────────────
+
+    /** What the saved order calls each icon. */
+    _keys(icons) {
+        const targets = icons.map(icon => icon.matchTarget);
+        return targets.map(target => target.wmClass ?? ruleKeyFor(target, targets));
+    }
+
+    // Puts the tray icons into the saved order, each box keeping the places
+    // its tray icons hold. Returns the icons in the order they now have.
+    _applyOrder(icons) {
+        const saved = this._settings.get_strv('tray-icon-order');
+        if (!saved.length)
+            return icons;
+        const order = orderIndices(this._keys(icons), saved);
+        if (order.every((from, i) => from === i))
+            return icons;
+        const sorted = order.map(i => icons[i].container);
+        const moved = new Set(sorted);
+        for (const box of new Set(sorted.map(container => container.get_parent()))) {
+            const mine = sorted.filter(container => container.get_parent() === box);
+            const wanted = box.get_children()
+                .map(child => moved.has(child) ? mine.shift() : child);
+            wanted.forEach((child, i) => {
+                if (box.get_child_at_index(i) !== child)
+                    box.set_child_at_index(child, i);
+            });
+        }
+        return this._shownIcons();
+    }
+
+    // ── dragging ────────────────────────────────────────────────────────
+
+    _makeDraggable(actor, icon, picture) {
+        // a panel button is its own delegate already: add to it
+        actor._delegate = Object.assign(actor._delegate ?? {}, {
+            trayIcon: icon,
+            getDragActor: () => new Clutter.Clone({source: picture}),
+            getDragActorSource: () => picture,
+        });
+        const draggable = DND.makeDraggable(actor);
+        draggable.connect('drag-begin', () => this._onDragBegin(icon, picture));
+        draggable.connect('drag-end', () => this._onDragEnd());
+        return draggable;
+    }
+
+    _onDragBegin(icon, picture) {
+        icon.cancelPendingPress?.();
+        icon._primaryPressed = false;
+        this._view?.dragStarted();
+        picture.opacity = DRAGGED_OPACITY;
+        // the stage takes the drop wherever it falls: the open fan covers the
+        // bar, so where it fell is worked out from the positions
+        const drag = {picture, delegate: global.stage._delegate, x: 0, y: 0};
+        // the monitor is given stage coordinates; what DND hands the stage as
+        // a drop target is not usable
+        drag.monitor = {
+            dragMotion: event => {
+                [drag.x, drag.y] = [event.x, event.y];
+                return this._dropTarget(icon, drag.x, drag.y)
+                    ? DND.DragMotionResult.MOVE_DROP : DND.DragMotionResult.NO_DROP;
+            },
+            dragDrop: event => {
+                [drag.x, drag.y] = event.clutterEvent.get_coords();
+                return DND.DragDropResult.CONTINUE;
+            },
+        };
+        DND.addDragMonitor(drag.monitor);
+        this._dragging = drag;
+        global.stage._delegate = {acceptDrop: () => this._drop(icon, drag.x, drag.y)};
+        picture.connectObject('destroy', () => {
+            drag.picture = null;
+        }, drag);
+    }
+
+    _onDragEnd() {
+        const drag = this._dragging;
+        if (!drag)
+            return;
+        this._dragging = null;
+        DND.removeDragMonitor(drag.monitor);
+        global.stage._delegate = drag.delegate;
+        if (drag.picture) {
+            drag.picture.disconnectObject(drag);
+            drag.picture.opacity = 255;
+        }
+    }
+
+    /** Where a drop at a stage point would put `icon`, or null for nowhere. */
+    _dropTarget(icon, x, y) {
+        const icons = this._order;
+        if (!icons.includes(icon))
+            return null;
+        if (this._view?.opened) {
+            const other = this._view.iconAt(x, y);
+            if (other && other !== icon)
+                return {zone: 'row', index: icons.indexOf(other)};
+        }
+        const button = this._button;
+        if (button && isOver(button, x, y, 0, DROP_SLACK_Y))
+            return {zone: 'button'};
+
+        const shown = icons.filter(other => other.container.visible);
+        const strip = button ? [button, ...shown] : shown;
+        if (!strip.some(other => isOver(other, x, y, DROP_SLACK_X, DROP_SLACK_Y)))
+            return null;
+        const next = shown.find(other => {
+            const [left] = other.get_transformed_position();
+            return other !== icon && x < left + other.get_transformed_size()[0] / 2;
+        });
+        return {
+            zone: 'bar',
+            index: next ? icons.indexOf(next) : icons.indexOf(shown.at(-1)) + 1,
+        };
+    }
+
+    _drop(icon, x, y) {
+        const target = this._dropTarget(icon, x, y);
+        if (!target)
+            return false;
+        const icons = this._order;
+        const from = icons.indexOf(icon);
+        const intoFan = target.zone !== 'bar';
+        const items = this._planItems(icons);
+        if (intoFan)
+            items[from].pinned = false;
+        const to = dropIndex({items, options: this._planOptions(), from, ...target});
+
+        // a pinned icon put into the fan is not pinned any more
+        if (intoFan && this._planItems([icon])[0].pinned) {
+            const {id, title} = icon.matchTarget;
+            this._settings.set_strv('tray-fan-pinned', this._settings
+                .get_strv('tray-fan-pinned').filter(p => p !== id && p !== title));
+        }
+        this._settings.set_strv('tray-icon-order', mergeOrder(
+            this._keys(moveItem(icons, from, to)),
+            this._settings.get_strv('tray-icon-order')));
+        return true;
+    }
+
+    // ── the bar ─────────────────────────────────────────────────────────
+
+    _planItems(icons) {
         const pinned = this._settings.get_strv('tray-fan-pinned');
-        const plan = planTrayFan(icons.map(icon => ({
+        return icons.map(icon => ({
             movable: !!icon.indicator,
             pinned: isHiddenIndicator(pinned, icon.matchTarget),
-        })), {
+        }));
+    }
+
+    _planOptions() {
+        return {
             enabled: this._settings.get_boolean('tray-fan-enabled'),
             threshold: this._settings.get_int('tray-fan-threshold'),
             keep: this._settings.get_int('tray-fan-keep'),
-        });
+        };
+    }
 
-        this._hidden = plan.hidden.map(i => icons[i]);
+    _sync() {
+        const icons = this._applyOrder(this._shownIcons());
+        this._order = icons;
+        const plan = planTrayFan(this._planItems(icons), this._planOptions());
+
+        const alerted = new Set(icons.filter(icon =>
+            icon.indicator && this._alerts.has(icon.indicator)));
+        // an icon with a notification comes out of the fan while it lasts;
+        // with the fan open only those already out stay out, so no row jumps
+        const wanted = this._settings.get_boolean('tray-fan-show-alerts') ? [...alerted] : [];
+        this._promoted = new Set(this._view?.opened
+            ? wanted.filter(icon => this._promoted.has(icon))
+            : wanted);
+        this._hidden = plan.hidden.map(i => icons[i])
+            .filter(icon => !this._promoted.has(icon));
         const hidden = new Set(this._hidden);
         for (const icon of this._icons.keys()) {
             if (hidden.has(icon) && icon.menu?.isOpen && !this._view?.opened)
@@ -936,9 +1207,9 @@ export class TrayFanController {
             return;
         }
         this._placeButton(icons[0]);
-        this._button?.setState(hidden.size, this._hidden.some(icon =>
-            icon.indicator.status === AppIndicator.SNIStatus.NEEDS_ATTENTION));
+        this._button?.setState(hidden.size, this._hidden.some(icon => alerted.has(icon)));
         this._view?.update([...this._hidden]);
+        this._view?.refreshAlerts();
     }
 
     _placeButton(leftmost) {

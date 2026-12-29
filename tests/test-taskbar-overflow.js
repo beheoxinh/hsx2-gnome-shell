@@ -941,7 +941,7 @@ export function run({ assert, assertEqual }) {
                 assertInsideMonitor(assert, item.x, item.y, monitor, `leftEdge item ${item.index}`);
         }],
 
-        ['computeCurvedFanLayout: caps visible count by ~72% height, clamps scrollOffset, populates morePill and monotonic angles', () => {
+        ['computeCurvedFanLayout: caps visible count by ~72% height, clamps scrollOffset, populates morePill and staggers rows', () => {
             const shortMonitor = { x: 0, y: 0, width: 1280, height: 400 };
             const layout = computeCurvedFanLayout({
                 totalCount: 15,
@@ -966,16 +966,12 @@ export function run({ assert, assertEqual }) {
             assert(typeof layout.morePill.label === 'string' && layout.morePill.label.length > 0,
                 'morePill.label non-empty string');
 
-            // Monotonic |angleDeg| capped around 22-28 deg and non-decreasing staggerMs >= 0
-            let prevAbsAngle = -1;
+            // rows are level and unscaled (their text stays sharp), staggerMs >= 0
             let prevStagger = -1;
             for (let i = 0; i < layout.items.length; i++) {
                 const it = layout.items[i];
-                const absAngle = Math.abs(it.angleDeg);
-                assert(absAngle >= prevAbsAngle - 1e-6, `angleDeg magnitude non-decreasing at ${i}`);
-                assert(absAngle <= 28.5, `angleDeg magnitude (${absAngle}) capped <= 28 deg`);
+                assert(!('angleDeg' in it) && !('scale' in it), `row ${i} is not rotated or scaled`);
                 assert(it.staggerMs >= 0 && it.staggerMs >= prevStagger, `staggerMs monotonic >= 0 at ${i}`);
-                prevAbsAngle = absAngle;
                 prevStagger = it.staggerMs;
             }
 
@@ -1071,7 +1067,7 @@ export function run({ assert, assertEqual }) {
                 assertInsideMonitor(assert, it.x, it.y, secMonitor, `RIGHT item ${it.index}`);
         }],
 
-        ['computeCurvedFanLayout: matches macOS Fan Stack curve direction, positive CW tilt for LEFT labels, and mirrored CCW tilt', () => {
+        ['computeCurvedFanLayout: matches the macOS Fan Stack curve direction, mirrored for RIGHT labels', () => {
             const monitor = { x: 0, y: 0, width: 1920, height: 1080 };
 
             const fanRight = computeCurvedFanLayout({
@@ -1091,10 +1087,8 @@ export function run({ assert, assertEqual }) {
                 `visible rightward curve sweep (${fanRight.items[9].x - fanRight.items[0].x}px >= 60px)`,
             );
             for (let i = 0; i < fanRight.items.length; i++) {
-                assert(fanRight.items[i].angleDeg > 0, `item ${i} has positive CW angleDeg (${fanRight.items[i].angleDeg})`);
                 if (i > 0) {
                     assert(fanRight.items[i].x > fanRight.items[i - 1].x, `item ${i} x strictly increases`);
-                    assert(fanRight.items[i].angleDeg > fanRight.items[i - 1].angleDeg, `item ${i} angleDeg strictly increases`);
                 }
             }
 
@@ -1110,10 +1104,8 @@ export function run({ assert, assertEqual }) {
             assertEqual(fanLeft.labelSide, 'RIGHT', 'START trigger places labels on RIGHT');
             assertEqual(fanLeft.curveSign, -1, 'RIGHT labels curve leftward (-1)');
             for (let i = 0; i < fanLeft.items.length; i++) {
-                assert(fanLeft.items[i].angleDeg < 0, `mirrored item ${i} has negative CCW angleDeg`);
                 if (i > 0) {
                     assert(fanLeft.items[i].x < fanLeft.items[i - 1].x, `mirrored item ${i} x strictly decreases`);
-                    assert(fanLeft.items[i].angleDeg < fanLeft.items[i - 1].angleDeg, `mirrored item ${i} angleDeg decreases`);
                 }
             }
         }],

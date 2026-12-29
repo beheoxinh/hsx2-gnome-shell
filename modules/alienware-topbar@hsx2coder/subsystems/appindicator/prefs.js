@@ -28,6 +28,8 @@ const SettingsKey = {
     FAN_KEEP: 'tray-fan-keep',
     FAN_PINNED: 'tray-fan-pinned',
     FAN_ICON_SIZE: 'tray-fan-icon-size',
+    FAN_SHOW_ALERTS: 'tray-fan-show-alerts',
+    ICON_ORDER: 'tray-icon-order',
 };
 
 export default class DockPreferences extends ExtensionPreferences {

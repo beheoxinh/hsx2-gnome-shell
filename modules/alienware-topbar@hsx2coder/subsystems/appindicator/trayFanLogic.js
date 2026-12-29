@@ -5,7 +5,6 @@
 const EDGE = 8;
 /** Space between the fan button and the first row. */
 const GAP = 6;
-const MAX_ANGLE = 16;
 const MAX_CURVE = 96;
 
 /**
@@ -43,6 +42,154 @@ export function planTrayFan(items, {enabled = true, threshold = 5, keep = 4} = {
     }
     // a button standing in for a single icon saves no room
     return hidden.length < 2 ? inactive : {active: true, hidden};
+}
+
+// ── notifications ───────────────────────────────────────────────────────
+
+/** Icon pictures are sampled on a square of this side to find a badge. */
+export const BADGE_GRID = 32;
+
+const ALERT_NAME = /attention|unread|new[-_]?message/i;
+
+/** True when an icon's name alone says it carries a notification. */
+export function hasAlertName(name) {
+    return ALERT_NAME.test(String(name ?? '').split('/').pop());
+}
+
+/**
+ * True when the picture carries a notification badge: a solid red spot, a
+ * small part of the icon, away from its centre (a red logo sits in the middle).
+ *
+ * @param {(x: number, y: number) => number[]} pixel - [r, g, b, a] of the
+ *     picture
+ * @param {number} width
+ * @param {number} height
+ */
+export function hasRedBadge(pixel, width, height) {
+    const size = BADGE_GRID;
+    if (!(width > 0 && height > 0))
+        return false;
+    const red = new Uint8Array(size * size);
+    for (let y = 0; y < size; y++) {
+        const sourceY = Math.floor((y + 0.5) * height / size);
+        for (let x = 0; x < size; x++) {
+            const [r, g, b, a] = pixel(Math.floor((x + 0.5) * width / size), sourceY);
+            red[y * size + x] = a >= 200 && r >= 160 && r - g >= 90 && r - b >= 70 ? 1 : 0;
+        }
+    }
+
+    // each connected spot on its own
+    for (let start = 0; start < red.length; start++) {
+        if (!red[start])
+            continue;
+        red[start] = 0;
+        const queue = [start];
+        let minX = size, maxX = 0, minY = size, maxY = 0;
+        for (let next = 0; next < queue.length; next++) {
+            const at = queue[next];
+            const x = at % size;
+            const y = (at - x) / size;
+            minX = Math.min(minX, x);
+            maxX = Math.max(maxX, x);
+            minY = Math.min(minY, y);
+            maxY = Math.max(maxY, y);
+            for (const [other, inside] of [[at - 1, x > 0], [at + 1, x < size - 1],
+                [at - size, y > 0], [at + size, y < size - 1]]) {
+                if (inside && red[other]) {
+                    red[other] = 0;
+                    queue.push(other);
+                }
+            }
+        }
+        const share = queue.length / red.length;
+        const spotWidth = maxX - minX + 1;
+        const spotHeight = maxY - minY + 1;
+        const offCentre = Math.max(
+            Math.abs((minX + maxX + 1) / 2 / size - 0.5),
+            Math.abs((minY + maxY + 1) / 2 / size - 0.5));
+        if (share >= 0.03 && share <= 0.4 && offCentre >= 0.15 &&
+            spotWidth / spotHeight >= 0.7 && spotWidth / spotHeight <= 1.45 &&
+            queue.length / (spotWidth * spotHeight) >= 0.55)
+            return true;
+    }
+    return false;
+}
+
+// ── order ───────────────────────────────────────────────────────────────
+
+/** `list` with the entry at `from` moved to `to`. */
+export function moveItem(list, from, to) {
+    const out = [...list];
+    const [item] = out.splice(from, 1);
+    out.splice(to, 0, item);
+    return out;
+}
+
+/**
+ * The bar order (left to right) the user arranged: indices into `keys`, the
+ * icons as they stand now. Icons the saved order does not name stay first, in
+ * their own order: they are the first to go into the fan.
+ */
+export function orderIndices(keys, saved) {
+    const rank = new Map(saved.map((key, i) => [key, i]));
+    return keys.map((key, i) => i).sort((a, b) =>
+        (rank.get(keys[a]) ?? -1) - (rank.get(keys[b]) ?? -1) || a - b);
+}
+
+/**
+ * The order to save: `current` (the running icons, left to right), with the
+ * saved icons that are not running kept after the neighbour they followed.
+ */
+export function mergeOrder(current, saved, limit = 100) {
+    const out = [...new Set(current)];
+    let after = -1;
+    for (const key of saved) {
+        const at = out.indexOf(key);
+        if (at >= 0)
+            after = at;
+        else
+            out.splice(++after, 0, key);
+    }
+    return out.slice(-limit);
+}
+
+/**
+ * Where the dragged icon goes in the bar order.
+ *
+ * @param {object} params
+ * @param {Array<{movable?: boolean, pinned?: boolean}>} params.items - the
+ *     icons in bar order, as planTrayFan() takes them
+ * @param {object} params.options - planTrayFan() options
+ * @param {number} params.from - index of the dragged icon
+ * @param {'row'|'bar'|'button'} params.zone - dropped on a fan row, between
+ *     the icons of the bar, or on the fan button
+ * @param {number} [params.index] - 'row': the icon of that row; 'bar': the
+ *     icon it goes before (items.length: after the last)
+ * @returns {number} its new index
+ */
+export function dropIndex({items, options, from, zone, index = 0}) {
+    const last = items.length - 1;
+    const without = i => Math.max(0, Math.min(last, i > from ? i - 1 : i));
+    if (zone === 'row')
+        return index;
+
+    const hiddenAt = to => {
+        const plan = planTrayFan(moveItem(items, from, to), options);
+        return plan.hidden.includes(to);
+    };
+    if (zone === 'button') {
+        // the fan row nearest the system menu: the last hidden place
+        for (let to = last; to >= 0; to--) {
+            if (hiddenAt(to))
+                return to;
+        }
+        return from;
+    }
+    // dropped in the bar it has to stay there
+    let to = without(index);
+    while (to < last && hiddenAt(to))
+        to++;
+    return to;
 }
 
 /**
@@ -119,10 +266,10 @@ export function computeTrayFanLayout({count, anchor, monitor, rowHeight, iconBox
         const x = anchorX + curveDir * curve * Math.pow(t, 1.55) -
             edgeDir * column * (rowWidth + 16);
         const y = anchorY + dirY * (GAP + step * (i - column * perColumn + 0.5));
+        // rows stay level: text drawn through a rotation comes out jagged
         rows.push({
             x: Math.round(Math.max(minX, Math.min(maxX, x))),
             y: Math.round(y),
-            angle: -curveDir * dirY * MAX_ANGLE * Math.pow(t, 1.15),
             column,
         });
     }

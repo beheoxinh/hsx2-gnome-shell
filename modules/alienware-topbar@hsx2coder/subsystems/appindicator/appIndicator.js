@@ -787,6 +787,40 @@ export class AppIndicator extends Signals.EventEmitter {
         };
     }
 
+    /** The name of the current picture, without touching the pixmap cache. */
+    get iconSource() {
+        return {
+            theme: this._proxy?.IconThemePath,
+            name: this._proxy?.IconName,
+        };
+    }
+
+    /**
+     * The item's IconPixmap read from the app: the cached one is dropped once
+     * the bar has drawn it.
+     *
+     * @param {Gio.Cancellable} cancellable
+     * @returns {Promise<GLib.Variant|null>}
+     */
+    fetchIconPixmap(cancellable) {
+        const proxy = this._proxy;
+        if (!proxy)
+            return Promise.resolve(null);
+        return new Promise((resolve, reject) => {
+            proxy.g_connection.call(proxy.g_name_owner, proxy.g_object_path,
+                'org.freedesktop.DBus.Properties', 'Get',
+                new GLib.Variant('(ss)', [proxy.g_interface_name, 'IconPixmap']),
+                new GLib.VariantType('(v)'), Gio.DBusCallFlags.NONE, -1, cancellable,
+                (connection, result) => {
+                    try {
+                        resolve(connection.call_finish(result).get_child_value(0).get_variant());
+                    } catch (e) {
+                        reject(e);
+                    }
+                });
+        });
+    }
+
     get overlayIcon() {
         return {
             theme: this._proxy.IconThemePath,

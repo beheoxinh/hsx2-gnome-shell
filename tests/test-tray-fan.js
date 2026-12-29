@@ -4,6 +4,12 @@ import GLib from 'gi://GLib';
 
 import {
     computeTrayFanLayout,
+    dropIndex,
+    hasAlertName,
+    hasRedBadge,
+    mergeOrder,
+    moveItem,
+    orderIndices,
     planTrayFan,
     staggerStep,
     trayFanLabel,
@@ -32,7 +38,79 @@ const layout = (count, over = {}) => computeTrayFanLayout({
     ...over,
 });
 
+// a picture: `spots` are discs ([cx, cy, radius, colour] in icon fractions)
+// drawn over a white rounded blob on a clear background
+const picture = (spots, size = 64) => (x, y) => {
+    const u = (x + 0.5) / size;
+    const v = (y + 0.5) / size;
+    for (const [cx, cy, r, colour] of spots) {
+        if (Math.hypot(u - cx, v - cy) <= r)
+            return [...colour, 255];
+    }
+    return Math.hypot(u - 0.5, v - 0.5) <= 0.45 ? [240, 240, 240, 255] : [0, 0, 0, 0];
+};
+const RED = [220, 31, 31];
+const badged = spots => hasRedBadge(picture(spots), 64, 64);
+
+const plain = (n, extra) => ({items: icons(n, extra), options: {}});
+
 export default [
+    ['a red spot off the centre is a notification', () => {
+        same(badged([[0.72, 0.28, 0.25, RED]]), true, 'big dot top right');
+        same(badged([[0.8, 0.8, 0.13, RED]]), true, 'small dot bottom right');
+        same(badged([]), false, 'no dot');
+        same(badged([[0.5, 0.5, 0.25, RED]]), false, 'a red logo in the middle');
+        same(badged([[0.5, 0.5, 0.45, RED]]), false, 'a red icon');
+        same(badged([[0.72, 0.28, 0.25, [40, 160, 60]]]), false, 'a green dot');
+        same(badged([[0.72, 0.28, 0.25, [230, 150, 40]]]), false, 'an orange dot');
+        same(badged([[0.8, 0.2, 0.05, RED]]), false, 'a speck');
+        same(hasRedBadge(() => [220, 30, 30, 90], 64, 64), false, 'see-through red');
+        same(hasRedBadge(picture([]), 0, 0), false, 'no picture');
+    }],
+    ['a red stripe is not a badge', () => {
+        const stripe = (x, y) => y < 8 ? [...RED, 255] : [240, 240, 240, 255];
+        same(hasRedBadge(stripe, 64, 64), false, 'stripe');
+    }],
+    ['some icon names say it', () => {
+        for (const name of ['mail-unread', 'indicator-messages-new-message', 'app-attention-symbolic'])
+            same(hasAlertName(name), true, name);
+        for (const name of ['status_icon_8', 'mail-read', '/tmp/unread/app.png', undefined])
+            same(hasAlertName(name), false, String(name));
+    }],
+    ['the saved order applies, unknown icons stay first', () => {
+        same(orderIndices(['a', 'b', 'c'], []), [0, 1, 2], 'nothing saved');
+        same(orderIndices(['a', 'b', 'c'], ['c', 'a']), [1, 2, 0], 'b is new');
+        same(orderIndices(['a', 'b'], ['b', 'gone', 'a']), [1, 0], 'one not running');
+    }],
+    ['saving keeps the place of an app that is not running', () => {
+        same(mergeOrder(['c', 'a'], ['a', 'x', 'c']), ['c', 'a', 'x'], 'x after a');
+        same(mergeOrder(['b', 'a'], ['x', 'a']), ['x', 'b', 'a'], 'x was leftmost');
+        same(mergeOrder(['a', 'a', 'b'], []), ['a', 'b'], 'no duplicates');
+        same(mergeOrder(['a', 'b', 'c'], [], 2), ['b', 'c'], 'capped');
+    }],
+    ['moving an icon', () => {
+        same(moveItem([1, 2, 3, 4], 0, 2), [2, 3, 1, 4], 'right');
+        same(moveItem([1, 2, 3, 4], 3, 0), [4, 1, 2, 3], 'left');
+    }],
+    // nine icons: 0-4 are in the fan, 5-8 in the bar
+    ['a drop on a row takes its place', () => {
+        same(dropIndex({...plain(9), from: 7, zone: 'row', index: 2}), 2, 'bar to fan');
+        same(dropIndex({...plain(9), from: 0, zone: 'row', index: 4}), 4, 'within the fan');
+    }],
+    ['a drop in the bar stays in the bar', () => {
+        same(dropIndex({...plain(9), from: 1, zone: 'bar', index: 7}), 6, 'between two');
+        same(dropIndex({...plain(9), from: 1, zone: 'bar', index: 9}), 8, 'after the last');
+        same(dropIndex({...plain(9), from: 8, zone: 'bar', index: 5}), 5, 'within the bar');
+        same(dropIndex({...plain(9), from: 1, zone: 'bar', index: 0}), 5, 'left of the kept ones');
+    }],
+    ['a drop on itself changes nothing', () => {
+        same(dropIndex({...plain(9), from: 6, zone: 'bar', index: 7}), 6, 'before its neighbour');
+        same(dropIndex({...plain(9), from: 8, zone: 'bar', index: 9}), 8, 'after itself');
+    }],
+    ['a drop on the button goes into the fan', () => {
+        same(dropIndex({...plain(9), from: 7, zone: 'button'}), 4, 'last hidden place');
+        same(dropIndex({...plain(4), from: 2, zone: 'button'}), 2, 'no fan: unchanged');
+    }],
     ['the fan starts only above the threshold', () => {
         same(planTrayFan(icons(5)).active, false, 'five icons');
         same(planTrayFan(icons(6)), {active: true, hidden: [1, 0]}, 'six icons');

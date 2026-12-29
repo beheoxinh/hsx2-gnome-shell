@@ -126,6 +126,7 @@ class AppIndicatorGeneralPage extends Adw.PreferencesPage {
             description: _('With many tray icons, the extra ones leave the bar and open in an arc ' +
                 'from a "+N" button. A row takes the same clicks and scroll as its icon, ' +
                 'and right-click opens the app\'s menu beside it. ' +
+                'Drag icons, on a row or in the bar, to reorder them or move them in and out. ' +
                 'Right-click the "+N" button to open these settings.'),
         });
         const enable = new Adw.SwitchRow({title: _('Collapse extra tray icons into a fan')});
@@ -146,6 +147,16 @@ class AppIndicatorGeneralPage extends Adw.PreferencesPage {
         spin(keys.FAN_KEEP, _('Icons kept in the bar'),
             _('Beside the "+N" button; always fewer than the number above'), 0, 29);
         spin(keys.FAN_ICON_SIZE, _('Icon size in the fan'), _('In pixels'), 16, 48);
+
+        const alerts = new Adw.SwitchRow({
+            title: _('Show a notifying icon in the bar'),
+            subtitle: _('While it asks for attention or draws a red badge. ' +
+                'Off: a dot on the "+N" button'),
+        });
+        this._settings.bind(keys.FAN_SHOW_ALERTS, alerts, 'active',
+            Gio.SettingsBindFlags.DEFAULT);
+        this._settings.bind(keys.FAN_ENABLED, alerts, 'sensitive', Gio.SettingsBindFlags.GET);
+        group.add(alerts);
 
         // pinned icons: added from the Custom Icons page, removable here even
         // when their app is not running
