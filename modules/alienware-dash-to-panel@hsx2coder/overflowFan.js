@@ -13,6 +13,7 @@ import * as Main from 'resource:///org/gnome/shell/ui/main.js'
 import * as PopupMenu from 'resource:///org/gnome/shell/ui/popupMenu.js'
 import { gettext as _ } from 'resource:///org/gnome/shell/extensions/extension.js'
 
+import { sharpenText } from '../../lib/sharpText.js'
 import * as AppIcons from './appIcons.js'
 import * as Utils from './utils.js'
 import { SETTINGS } from './extension.js'
@@ -958,6 +959,7 @@ export const OverflowFanOverlay = GObject.registerClass(
         style: `font-size: ${metrics.fontSize}px;`,
       })
       label.clutter_text.ellipsize = Pango.EllipsizeMode.END
+      sharpenText(label, this._panel.monitor)
 
       const labelPill = new St.Bin({
         style_class: 'dtp-fan-label-pill',
@@ -1147,6 +1149,7 @@ export const OverflowFanOverlay = GObject.registerClass(
         y_align: Clutter.ActorAlign.CENTER,
         style: `font-size: ${metrics.fontSize}px;`,
       })
+      sharpenText(label, this._panel.monitor)
       const labelPill = new St.Bin({
         style_class: 'dtp-fan-label-pill dtp-fan-more-pill',
         child: label,

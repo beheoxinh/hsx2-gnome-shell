@@ -22,6 +22,7 @@ import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import * as PanelMenu from 'resource:///org/gnome/shell/ui/panelMenu.js';
 import {Extension} from 'resource:///org/gnome/shell/extensions/extension.js';
 
+import {sharpenText} from '../../../../lib/sharpText.js';
 import {PanelHost} from '../panel/host.js';
 import * as AppIndicator from './appIndicator.js';
 import {isHiddenIndicator, ruleKeyFor} from './customIconMatch.js';
@@ -451,6 +452,7 @@ class TrayFanView {
         let iconBoxSize = 0;
         for (const row of this._rows) {
             this._turnRow(row, this._labelSide);
+            sharpenText(row._label, monitor);
             row.ensure_style();
             const [, , w, h] = row.get_preferred_size();
             const [, , boxWidth] = row._iconBox.get_preferred_size();
@@ -562,6 +564,7 @@ class TrayFanView {
         row._icon = icon;
         row._content = content;
         row._iconBox = iconBox;
+        row._label = label;
         row._side = 'left';
         row._slot = null;
         row._left = row._top = 0;
