@@ -337,5 +337,65 @@
         <summary>Show Next background in desktop context menu</summary>
         <description>Show or hide the "Next background" entry in the desktop right-click menu.</description>
     </key>
+    <key type="s" name="background-source">
+        <choices>
+            <choice value="folder"/>
+            <choice value="file"/>
+        </choices>
+        <default>'folder'</default>
+        <summary>Wallpaper source</summary>
+        <description>A slideshow of a folder, or one picture or video.</description>
+    </key>
+    <key type="s" name="background-file">
+        <default>''</default>
+        <summary>Single wallpaper file</summary>
+        <description>Picture, animation or video shown when the source is a single file.</description>
+    </key>
+    <key type="b" name="background-live-enabled">
+        <default>true</default>
+        <summary>Play videos and animated pictures</summary>
+        <description>Videos in the wallpaper folder join the slideshow and animated pictures move. Off: still pictures only.</description>
+    </key>
+    <key type="b" name="background-live-on-lock">
+        <default>true</default>
+        <summary>Animate on the lock screen</summary>
+        <description>Off: the lock screen shows one still frame.</description>
+    </key>
+    <key type="s" name="background-live-pause">
+        <choices>
+            <choice value="never"/>
+            <choice value="fullscreen"/>
+            <choice value="maximized"/>
+        </choices>
+        <default>'maximized'</default>
+        <summary>Pause when the desktop is covered</summary>
+        <description>never, fullscreen, or maximized (maximized or fullscreen window).</description>
+    </key>
+    <key type="b" name="background-live-pause-on-battery">
+        <default>true</default>
+        <summary>Pause on battery</summary>
+        <description>Keep the current frame while running on battery.</description>
+    </key>
+    <key type="i" name="background-live-volume">
+        <range min="0" max="100"/>
+        <default>0</default>
+        <summary>Video sound volume</summary>
+        <description>Volume of video wallpapers in percent; 0 decodes no audio at all.</description>
+    </key>
+    <key type="s" name="background-live-decoder">
+        <choices>
+            <choice value="auto"/>
+            <choice value="power-saving"/>
+            <choice value="software"/>
+        </choices>
+        <default>'auto'</default>
+        <summary>Video decoder</summary>
+        <description>auto: integrated GPU, else NVIDIA; power-saving: never NVIDIA; software: CPU only.</description>
+    </key>
+    <key type="b" name="background-live-finish-video">
+        <default>true</default>
+        <summary>Let a video finish before switching</summary>
+        <description>A slideshow change that falls due during a video waits for the end of the current pass.</description>
+    </key>
     </schema>
 </schemalist>

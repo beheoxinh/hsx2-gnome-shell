@@ -2,7 +2,7 @@
 // Gio.FileMonitor catalog for wallpaper directories.
 import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
-import {expandFolderPath, isSupportedImage} from './constants.js';
+import {expandFolderPath, isSupportedImage, isVideoName} from './constants.js';
 
 export const DEFAULT_MAX_DEPTH = 4;
 export const DEFAULT_MAX_FILES = 5000;
@@ -87,6 +87,7 @@ function dirIdentity(info, fallbackPath) {
  */
 export async function scanFolderAsync(rawFolderPath, {
     includeSubfolders = false,
+    includeVideos = false,
     cancellable = null,
     maxDepth = DEFAULT_MAX_DEPTH,
     maxFiles = DEFAULT_MAX_FILES,
@@ -157,7 +158,7 @@ export async function scanFolderAsync(rawFolderPath, {
                         continue;
 
                     const contentType = info.get_content_type();
-                    if (!isSupportedImage(name, contentType))
+                    if (!isSupportedImage(name, contentType) && !(includeVideos && isVideoName(name)))
                         continue;
 
                     const mtime = info.get_attribute_uint64('time::modified') ?? 0;
@@ -190,16 +191,19 @@ export class FolderCatalog {
     constructor(onFolderUpdated) {
         this._onFolderUpdated = onFolderUpdated;
         this._includeSubfolders = false;
+        this._includeVideos = false;
         this._destroyed = false;
         /** @type {Map<string, {cancellable: Gio.Cancellable|null, monitors: Map<string, {monitor: Gio.FileMonitor, id: number}>, debounceId: number, dirs: string[]}>} */
         this._entries = new Map();
     }
 
-    setFolders(folderPaths, includeSubfolders) {
+    setFolders(folderPaths, includeSubfolders, includeVideos = false) {
         if (this._destroyed)
             return;
-        const subChanged = this._includeSubfolders !== Boolean(includeSubfolders);
+        const subChanged = this._includeSubfolders !== Boolean(includeSubfolders) ||
+            this._includeVideos !== Boolean(includeVideos);
         this._includeSubfolders = Boolean(includeSubfolders);
+        this._includeVideos = Boolean(includeVideos);
 
         const nextSet = new Set();
         for (const p of folderPaths ?? []) {
@@ -243,6 +247,7 @@ export class FolderCatalog {
 
         scanFolderAsync(folderPath, {
             includeSubfolders: this._includeSubfolders,
+            includeVideos: this._includeVideos,
             cancellable,
         }).then(result => {
             if (this._destroyed || entry.cancellable !== cancellable || result.error === 'cancelled')

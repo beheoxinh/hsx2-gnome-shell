@@ -175,7 +175,7 @@ const OSD_POSITIONS = ['GNOME default', 'Top left', 'Top center', 'Top right',
 
 /**
  * [key, title, subtitle, kind]; kind is 'b', 'spin:<min>:<max>',
- * 'combo:<choices>' (index stored in an int key) or 'file' (an image path in a
+ * 'combo:<choices>' (index stored in an int key) or 'file' (a picture or video path in a
  * string key, empty = none). `special` groups are built by code instead (the
  * shell theme picker reads another schema). A group with `managedBy` (a
  * boolean key) is locked while that key is on.
@@ -205,7 +205,7 @@ export const PAGES = [
                 description: 'Thin-line lock screen: LED clock, status strip, framed avatar, underline password entry. Full look needs the hsx2-square-dark shell theme. Lock with Super+L to see changes.',
                 rows: [
                     ['lock-screen-style', 'Styled lock screen', 'Off gives GNOME\'s own lock screen back', 'b'],
-                    ['lock-screen-background', 'Background image', 'Lock screen only; empty uses the desktop wallpaper', 'file', 'lock-screen-style'],
+                    ['lock-screen-background', 'Background', 'Lock screen only: a picture, GIF or video; empty uses the desktop wallpaper', 'file', 'lock-screen-style'],
                     ['lock-screen-clock-size', 'Clock size', 'Percent of the screen height (13 = about 140 px at 1080p)', 'spin:6:24', 'lock-screen-style'],
                     ['lock-screen-blur', 'Background blur', 'Blur while the password prompt shows, px at 1080p (0 = sharp, 32 = default)', 'spin:0:100', 'lock-screen-style'],
                     ['lock-screen-status-bar', 'Status strip', 'Music, weather and battery along the bottom of the clock', 'b', 'lock-screen-style'],
@@ -342,7 +342,7 @@ function makeRow(title, subtitle, kind) {
 function makeFileRow(settings, key, title, subtitle) {
     const row = createPathRow({
         title: _(title),
-        mode: 'image',
+        mode: 'media',
         apply: true,
         emptyMessage: subtitle ? _(subtitle) : null,
         onChanged: value => settings.set_string(key, value),

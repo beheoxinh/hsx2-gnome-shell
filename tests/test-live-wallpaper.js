@@ -1,0 +1,149 @@
+// Pure-function tests of the video / animated wallpapers (headless-safe).
+import Gio from 'gi://Gio';
+import GLib from 'gi://GLib';
+
+import {
+    decoderRanks,
+    fitForStyle,
+    kindFromHeader,
+    mediaKind,
+    pauseReason,
+    posterFor,
+} from '../lib/liveWallpaper/media.js';
+import {
+    BG_KEYS,
+    LIVE_DECODER_OPTIONS,
+    LIVE_PAUSE_OPTIONS,
+    SOURCE_OPTIONS,
+    computeUiState,
+    describeLive,
+} from '../modules/alienware-desktop-enable-gnome@hsx2coder/background/constants.js';
+import {scanFolderAsync} from '../modules/alienware-desktop-enable-gnome@hsx2coder/background/scanner.js';
+
+function eq(got, want, what) {
+    if (JSON.stringify(got) !== JSON.stringify(want))
+        throw new Error(`${what}: ${JSON.stringify(got)} !== ${JSON.stringify(want)}`);
+}
+
+const bytes = (...parts) => {
+    const out = [];
+    for (const p of parts)
+        out.push(...(typeof p === 'string' ? [...p].map(c => c.charCodeAt(0)) : p));
+    while (out.length < 32)
+        out.push(0);
+    return new Uint8Array(out);
+};
+const pngChunk = (type, length = 0) => [0, 0, 0, length, ...[...type].map(c => c.charCodeAt(0)),
+    ...new Array(length + 4).fill(0)];
+const PNG = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
+
+const ENV = {
+    screenOff: false, sleeping: false, onBattery: false, pauseOnBattery: true,
+    locked: false, onLock: true, pauseMode: 'maximized', overview: false, coverage: ['none', 'none'],
+};
+const DESKTOP = [{monitor: 0, lock: false}];
+const reason = (env, layers = DESKTOP) => pauseReason({...ENV, ...env}, layers);
+
+export default [
+    ['kind: video by name, any case', () => {
+        for (const name of ['a.mp4', 'a.WEBM', '/x/y.z/b.MkV'])
+            eq(kindFromHeader(name, null), 'video', name);
+        eq(kindFromHeader('/x.mp4/picture.jpg', null), 'image', 'extension of a folder does not count');
+    }],
+    ['kind: animated or still, from the header', () => {
+        eq(kindFromHeader('a.gif', bytes('GIF89a')), 'animation', 'gif');
+        eq(kindFromHeader('a.webp', bytes('RIFF', [0, 0, 0, 0], 'WEBPVP8X', [10, 0, 0, 0], [0x02])), 'animation', 'webp');
+        eq(kindFromHeader('a.webp', bytes('RIFF', [0, 0, 0, 0], 'WEBPVP8X', [10, 0, 0, 0], [0x10])), 'image', 'webp alpha only');
+        eq(kindFromHeader('a.png', bytes(PNG, pngChunk('IHDR', 13), pngChunk('acTL', 8), pngChunk('IDAT'))), 'animation', 'apng');
+        eq(kindFromHeader('a.png', bytes(PNG, pngChunk('IHDR', 13), pngChunk('IDAT'), pngChunk('acTL', 8))), 'image', 'png');
+        eq(kindFromHeader('a.avif', bytes([0, 0, 0, 32], 'ftypavis')), 'animation', 'avif sequence');
+        eq(kindFromHeader('a.avif', bytes([0, 0, 0, 32], 'ftypavif')), 'image', 'avif still');
+        eq(kindFromHeader('a.gif', new Uint8Array(3)), 'image', 'truncated');
+    }],
+    ['kind and poster: a missing file is a picture without a poster', () => {
+        eq(mediaKind('/nonexistent/a.gif'), 'image', 'missing gif');
+        eq(posterFor('/nonexistent/a.mp4'), null, 'no poster');
+    }],
+    ['fit follows the picture style', () => {
+        eq(['zoom', 'scaled', 'stretched', 'centered', 'wallpaper'].map(fitForStyle),
+            ['cover', 'contain', 'fill', 'scale-down', 'cover'], 'fit');
+    }],
+    ['pause: screen off, sleep and battery come first', () => {
+        eq(reason({}), null, 'plays');
+        eq(reason({screenOff: true}), 'screen-off', 'screen off');
+        eq(reason({sleeping: true}), 'screen-off', 'sleep');
+        eq(reason({onBattery: true}), 'battery', 'battery');
+        eq(reason({onBattery: true, pauseOnBattery: false}), null, 'battery allowed');
+    }],
+    ['pause: covered desktop, by mode and monitor', () => {
+        eq(reason({coverage: ['maximized', 'none']}), 'covered', 'maximized');
+        eq(reason({coverage: ['maximized', 'none'], pauseMode: 'fullscreen'}), null, 'fullscreen mode');
+        eq(reason({coverage: ['fullscreen', 'none'], pauseMode: 'fullscreen'}), 'covered', 'fullscreen');
+        eq(reason({coverage: ['fullscreen', 'none'], pauseMode: 'never'}), null, 'never');
+        eq(reason({coverage: ['maximized', 'none'], overview: true}), null, 'overview shows it');
+        eq(reason({coverage: ['maximized', 'none']}, [...DESKTOP, {monitor: 1, lock: false}]), null, 'other monitor');
+    }],
+    ['pause: lock screen', () => {
+        const lock = [{monitor: 0, lock: true}];
+        eq(reason({}, lock), 'hidden', 'lock layer while unlocked');
+        eq(reason({locked: true}), 'hidden', 'desktop layer while locked');
+        eq(reason({locked: true}, lock), null, 'plays on the lock screen');
+        eq(reason({locked: true, onLock: false}, lock), 'lock-still', 'still');
+        eq(reason({locked: true, coverage: ['fullscreen']}, lock), null, 'windows do not cover the lock screen');
+    }],
+    ['decoder ranks', () => {
+        const has = (mode, entry) => decoderRanks(mode).split(',').includes(entry);
+        eq([has('auto', 'vaav1dec:MAX'), has('auto', 'nvh264dec:NONE')], [true, false], 'auto');
+        eq([has('power-saving', 'vaav1dec:MAX'), has('power-saving', 'nvh264dec:NONE')], [true, true], 'power saving');
+        eq([has('software', 'vaav1dec:NONE'), has('software', 'nvh264dec:NONE')], [true, true], 'software');
+    }],
+    ['settings: every option list matches the schema choices and default', () => {
+        const dir = Gio.File.new_for_path('modules/alienware-desktop-enable-gnome@hsx2coder/schemas').get_path();
+        const source = Gio.SettingsSchemaSource.new_from_directory(dir, Gio.SettingsSchemaSource.get_default(), false);
+        const schema = source.lookup('org.gnome.shell.extensions.ding', true);
+        for (const [key, options] of [
+            [BG_KEYS.SOURCE, SOURCE_OPTIONS],
+            [BG_KEYS.LIVE_PAUSE, LIVE_PAUSE_OPTIONS],
+            [BG_KEYS.LIVE_DECODER, LIVE_DECODER_OPTIONS],
+        ]) {
+            const [type, values] = schema.get_key(key).get_range().recursiveUnpack();
+            eq(type, 'enum', `${key} is limited`);
+            eq(options.map(o => o.id).sort(), [...values].sort(), key);
+        }
+        for (const key of Object.values(BG_KEYS))
+            eq(schema.has_key(key), true, key);
+    }],
+    ['settings rows: single file hides the slideshow', () => {
+        const cfg = {enabled: true, multiMonitor: true, perMonitorFolders: true, autoChange: true};
+        const folder = computeUiState(cfg);
+        eq([folder.folderRowsVisible, folder.fileRowVisible, folder.rotationVisible, folder.finishVideoSensitive],
+            [true, false, true, true], 'folder');
+        const file = computeUiState({...cfg, singleFile: true});
+        eq([file.folderRowsVisible, file.fileRowVisible, file.rotationVisible, file.monitorListVisible],
+            [false, true, false, false], 'file');
+        eq(computeUiState({...cfg, liveEnabled: false}).liveRowsSensitive, false, 'videos off');
+    }],
+    ['Now Playing text', () => {
+        eq(describeLive(null, false), 'Turned off.', 'off');
+        eq(describeLive({error: 'broken', items: []}, true), 'broken', 'error');
+        eq(describeLive({error: '', items: []}, true), 'No video or animation on screen.', 'none');
+        eq(describeLive({error: '', items: [{name: 'a.mp4', state: 'covered'}]}, true),
+            'a.mp4: paused behind a window', 'paused');
+    }],
+    ['scanner: videos only when asked', async () => {
+        const dir = GLib.dir_make_tmp('aw-live-XXXXXX');
+        const names = ['a.png', 'b.mp4', 'c.txt', 'd.webm'];
+        for (const name of names)
+            GLib.file_set_contents(`${dir}/${name}`, 'x');
+        const list = async includeVideos => (await scanFolderAsync(dir, {includeVideos})).files
+            .map(f => GLib.path_get_basename(f.path ?? f)).sort();
+        try {
+            eq(await list(false), ['a.png'], 'pictures');
+            eq(await list(true), ['a.png', 'b.mp4', 'd.webm'], 'with videos');
+        } finally {
+            for (const name of names)
+                GLib.unlink(`${dir}/${name}`);
+            GLib.rmdir(dir);
+        }
+    }],
+];

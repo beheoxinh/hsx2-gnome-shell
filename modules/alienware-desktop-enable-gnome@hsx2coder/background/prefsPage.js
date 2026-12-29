@@ -11,13 +11,17 @@ import {bindPathRow, contractPath, createPathRow} from '../../../lib/ui/pathPick
 import {
     BG_KEYS,
     INTERVAL_PRESETS,
+    LIVE_DECODER_OPTIONS,
+    LIVE_PAUSE_OPTIONS,
     MAX_INTERVAL_SECONDS,
     MIN_INTERVAL_SECONDS,
     NEXT_SCOPE_OPTIONS,
     ORDER_OPTIONS,
+    SOURCE_OPTIONS,
     STYLE_OPTIONS,
     clampIntervalSeconds,
     computeUiState,
+    describeLive,
     expandFolderPath,
     formatDuration,
     parseMonitorFolders,
@@ -77,6 +81,7 @@ export class BackgroundPage {
         return [
             this.statusGroup,
             this.sourceGroup,
+            this.liveGroup,
             this.multiMonitorGroup,
             this.slideshowGroup,
             this.displayGroup,
@@ -162,15 +167,31 @@ export class BackgroundPage {
         this._statusRow.add_suffix(this._nextButton);
         this.statusGroup.add(this._statusRow);
 
-        // ── Group 2: Image Source ──
+        // ── Group 2: Wallpaper Source ──
         this.sourceGroup = new Adw.PreferencesGroup({
-            title: 'Image Source',
-            description: 'Folder scanned for wallpaper images (JPEG, PNG, WebP, AVIF, JXL, SVG, BMP, TIFF, GIF).',
+            title: 'Wallpaper Source',
+            description: 'Pictures (JPEG, PNG, WebP, AVIF, JXL, SVG, BMP, TIFF), animations (GIF, animated WebP, PNG, AVIF) and videos (MP4, WebM, MKV, MOV, AVI, OGV).',
         });
+        this._sourceRow = makeCombo(
+            'Source',
+            'A folder that changes by itself, or one file that stays.',
+            SOURCE_OPTIONS,
+        );
+        this.sourceGroup.add(this._sourceRow);
+
+        // committed on pick or Apply: a half-typed path is not a file
+        this._fileRow = createPathRow({
+            title: 'Picture or Video',
+            mode: 'media',
+            apply: true,
+            emptyMessage: 'Choose a picture, animation or video',
+        });
+        this.sourceGroup.add(this._fileRow);
+
         this._folderRow = createPathRow({
             title: 'Default Folder',
             mode: 'folder',
-            emptyMessage: 'Choose a folder containing wallpaper images',
+            emptyMessage: 'Choose a folder containing pictures or videos',
         });
         this.sourceGroup.add(this._folderRow);
 
@@ -179,6 +200,8 @@ export class BackgroundPage {
             subtitle: 'Also scan nested directories inside wallpaper folders (up to 4 levels deep).',
         });
         this.sourceGroup.add(this._subfoldersRow);
+
+        this._buildLiveGroup();
 
         // ── Group 3: Multi-Monitor ──
         this.multiMonitorGroup = new Adw.PreferencesGroup({
@@ -278,9 +301,70 @@ export class BackgroundPage {
         this.displayGroup.add(this._changeOnStartupRow);
     }
 
+    _buildLiveGroup() {
+        this.liveGroup = new Adw.PreferencesGroup({
+            title: 'Videos and Animations',
+            description: 'A still picture shows until playback starts, and whenever a file cannot play. Nothing plays while the screen is off.',
+        });
+        const add = row => {
+            this.liveGroup.add(row);
+            return row;
+        };
+
+        this._liveRow = add(new Adw.SwitchRow({
+            title: 'Play Videos and Animations',
+            subtitle: 'Off: still pictures only, and videos in the folder are skipped.',
+        }));
+        this._liveStatusRow = add(new Adw.ActionRow({
+            title: 'Now Playing',
+            subtitle: 'No video or animation on screen.',
+            subtitle_lines: 4,
+            css_classes: ['property'],
+        }));
+        this._liveLockRow = add(new Adw.SwitchRow({
+            title: 'Animate the Lock Screen',
+            subtitle: 'Off: the lock screen shows one still frame.',
+        }));
+        this._livePauseRow = add(makeCombo(
+            'Pause When Covered',
+            'Playback stops while a window hides the desktop.',
+            LIVE_PAUSE_OPTIONS,
+        ));
+        this._liveBatteryRow = add(new Adw.SwitchRow({
+            title: 'Pause on Battery',
+            subtitle: 'Show a still frame while the computer is unplugged.',
+        }));
+        this._liveVolumeRow = add(new Adw.SpinRow({
+            title: 'Video Volume',
+            subtitle: '0 keeps videos silent. The lock screen is always silent.',
+            adjustment: new Gtk.Adjustment({lower: 0, upper: 100, step_increment: 5, page_increment: 20}),
+        }));
+        this._liveFinishRow = add(new Adw.SwitchRow({
+            title: 'Finish the Video Before Changing',
+            subtitle: 'The slideshow waits for a playing video to reach its end.',
+        }));
+        this._liveDecoderRow = add(makeCombo(
+            'Video Decoding',
+            'Keep Automatic unless videos stutter or the fan runs.',
+            LIVE_DECODER_OPTIONS,
+        ));
+    }
+
     _bindControls() {
         this._schema.bind(BG_KEYS.ENABLED, this._enabledRow, 'active', Gio.SettingsBindFlags.DEFAULT);
         bindPathRow(this._schema, BG_KEYS.FOLDER, this._folderRow);
+        bindPathRow(this._schema, BG_KEYS.FILE, this._fileRow);
+        for (const [key, row] of [
+            [BG_KEYS.LIVE_ENABLED, this._liveRow],
+            [BG_KEYS.LIVE_ON_LOCK, this._liveLockRow],
+            [BG_KEYS.LIVE_PAUSE_ON_BATTERY, this._liveBatteryRow],
+            [BG_KEYS.LIVE_FINISH_VIDEO, this._liveFinishRow],
+        ])
+            this._schema.bind(key, row, 'active', Gio.SettingsBindFlags.DEFAULT);
+        this._schema.bind(BG_KEYS.LIVE_VOLUME, this._liveVolumeRow, 'value', Gio.SettingsBindFlags.DEFAULT);
+        this._bindStringCombo(this._sourceRow, BG_KEYS.SOURCE, SOURCE_OPTIONS);
+        this._bindStringCombo(this._livePauseRow, BG_KEYS.LIVE_PAUSE, LIVE_PAUSE_OPTIONS);
+        this._bindStringCombo(this._liveDecoderRow, BG_KEYS.LIVE_DECODER, LIVE_DECODER_OPTIONS);
         this._schema.bind(BG_KEYS.INCLUDE_SUBFOLDERS, this._subfoldersRow, 'active', Gio.SettingsBindFlags.DEFAULT);
         this._schema.bind(BG_KEYS.MULTI_MONITOR, this._multiMonitorRow, 'active', Gio.SettingsBindFlags.DEFAULT);
         this._schema.bind(BG_KEYS.PER_MONITOR_FOLDERS, this._perMonitorFoldersRow, 'active', Gio.SettingsBindFlags.DEFAULT);
@@ -300,6 +384,9 @@ export class BackgroundPage {
             BG_KEYS.PER_MONITOR_FOLDERS,
             BG_KEYS.AUTO_CHANGE,
             BG_KEYS.PAUSED,
+            BG_KEYS.SOURCE,
+            BG_KEYS.FILE,
+            BG_KEYS.LIVE_ENABLED,
         ]) {
             this._watch(key, () => {
                 this._syncSensitivityAndVisibility();
@@ -309,6 +396,7 @@ export class BackgroundPage {
 
         this._watch(BG_KEYS.FOLDER, () => this._scheduleFallbackScan());
         this._watch(BG_KEYS.INCLUDE_SUBFOLDERS, () => this._scheduleFallbackScan());
+        this._watch(BG_KEYS.LIVE_ENABLED, () => this._scheduleFallbackScan());
         this._watch(BG_KEYS.MONITOR_FOLDERS, () => {
             if (!this._syncingMonitorFolders)
                 this._rebuildMonitorRows();
@@ -736,7 +824,8 @@ export class BackgroundPage {
         for (const folderPath of folders) {
             if (cancellable.is_cancelled() || this._destroyed || this._runtimeStatus?.enabled)
                 return;
-            const res = await scanFolderAsync(folderPath, {includeSubfolders, cancellable});
+            const res = await scanFolderAsync(folderPath, {includeSubfolders, cancellable,
+                includeVideos: this._schema.get_boolean(BG_KEYS.LIVE_ENABLED)});
             if (res.error === 'cancelled')
                 return;
             counts.set(folderPath, res.files.length);
@@ -778,6 +867,8 @@ export class BackgroundPage {
             multiMonitor: this._schema.get_boolean(BG_KEYS.MULTI_MONITOR),
             perMonitorFolders: this._schema.get_boolean(BG_KEYS.PER_MONITOR_FOLDERS),
             autoChange: this._schema.get_boolean(BG_KEYS.AUTO_CHANGE),
+            singleFile: this._schema.get_string(BG_KEYS.SOURCE) === 'file',
+            liveEnabled: this._schema.get_boolean(BG_KEYS.LIVE_ENABLED),
         }, {
             canAdvance: this._canAdvanceGuess(),
             customIntervalSelected: this._customIntervalSelected,
@@ -794,8 +885,24 @@ export class BackgroundPage {
         this._pauseButton.icon_name = paused ? 'media-playback-start-symbolic' : 'media-playback-pause-symbolic';
         this._pauseButton.tooltip_text = paused ? 'Resume slideshow' : 'Pause slideshow';
 
+        this._sourceRow.sensitive = ui.imageSourceSensitive;
         this._folderRow.sensitive = ui.imageSourceSensitive;
         this._subfoldersRow.sensitive = ui.imageSourceSensitive;
+        this._fileRow.sensitive = ui.imageSourceSensitive;
+        this._folderRow.visible = ui.folderRowsVisible;
+        this._subfoldersRow.visible = ui.folderRowsVisible;
+        this._fileRow.visible = ui.fileRowVisible;
+        this.multiMonitorGroup.visible = ui.rotationVisible;
+        this.slideshowGroup.visible = ui.rotationVisible;
+        this._nextButton.visible = ui.rotationVisible;
+        this._pauseButton.visible = ui.rotationVisible;
+
+        // also used by the lock screen's own background: not tied to the master switch
+        for (const row of [this._liveLockRow, this._livePauseRow, this._liveBatteryRow,
+            this._liveVolumeRow, this._liveDecoderRow])
+            row.sensitive = ui.liveRowsSensitive;
+        this._liveFinishRow.visible = ui.rotationVisible;
+        this._liveFinishRow.sensitive = ui.finishVideoSensitive;
 
         this._multiMonitorRow.sensitive = ui.multiMonitorSensitive;
         this._nextScopeRow.sensitive = ui.nextScopeSensitive;
@@ -820,6 +927,9 @@ export class BackgroundPage {
     }
 
     _refreshStatusRow() {
+        this._liveStatusRow.subtitle = esc(describeLive(this._runtimeStatus?.live,
+            this._schema.get_boolean(BG_KEYS.LIVE_ENABLED)));
+
         const enabled = this._schema.get_boolean(BG_KEYS.ENABLED);
         if (!enabled) {
             this._statusRow.subtitle = 'Disabled \u2014 GNOME default wallpaper is active.';
@@ -831,9 +941,17 @@ export class BackgroundPage {
         const interval = formatDuration(this._schema.get_int(BG_KEYS.INTERVAL_SECONDS));
         const scheduleText = !autoChange ? 'Manual only' : paused ? 'Paused' : `Every ${interval}`;
 
+        if (this._schema.get_string(BG_KEYS.SOURCE) === 'file') {
+            const path = expandFolderPath(this._schema.get_string(BG_KEYS.FILE));
+            this._statusRow.subtitle = esc(!path ? 'Choose a picture or video below.'
+                : !GLib.file_test(path, GLib.FileTest.IS_REGULAR) ? `File not found: ${contractPath(path)}`
+                    : `Showing ${GLib.path_get_basename(path)}`);
+            return;
+        }
+
         const st = this._runtimeStatus;
         if (st && st.enabled) {
-            const lines = [`${st.totalImages} image(s) \u00b7 ${scheduleText}`];
+            const lines = [`${st.totalImages} wallpaper(s) \u00b7 ${scheduleText}`];
             if (st.multiMonitor && st.monitors?.length) {
                 const shown = st.monitors
                     .filter(m => m.currentName)
@@ -847,7 +965,7 @@ export class BackgroundPage {
                 const hasAnyFolder = Boolean(expandFolderPath(this._schema.get_string(BG_KEYS.FOLDER))) ||
                     Boolean(st.monitors?.some(m => m.folder));
                 lines.push(hasAnyFolder
-                    ? 'No supported images found in the selected folder(s).'
+                    ? 'No supported pictures or videos in the selected folder(s).'
                     : 'Choose a folder below to begin.');
             }
             this._statusRow.subtitle = esc(lines.join('\n'));
@@ -865,6 +983,6 @@ export class BackgroundPage {
             return;
         }
         const count = this._fallbackCounts.get(defFolder) ?? 0;
-        this._statusRow.subtitle = esc(`${count} image(s) in default folder \u00b7 ${scheduleText}`);
+        this._statusRow.subtitle = esc(`${count} wallpaper(s) in default folder \u00b7 ${scheduleText}`);
     }
 }

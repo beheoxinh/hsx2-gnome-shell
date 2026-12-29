@@ -99,7 +99,7 @@ export default [
         eq(parsed['HDMI-1'], '/a/b', 'valid connector kept');
         eq(parseMonitorFolders('not-json')['HDMI-1'], undefined, 'malformed JSON safe');
         eq(serializeMonitorFolders({'DP-1': ' /x ', 'HDMI-1': '/a', empty: ' '}), '{"DP-1":"/x","HDMI-1":"/a"}', 'deterministic serialize');
-        eq(Object.keys(BG_KEYS).length, 15, '15 schema keys');
+        eq(Object.keys(BG_KEYS).length, 24, '24 schema keys');
     }],
 
     ['constants: UI enable/disable sensitivity & context menu visibility matrix', () => {

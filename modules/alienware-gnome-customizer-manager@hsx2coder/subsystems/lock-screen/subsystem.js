@@ -42,6 +42,8 @@ import {formatDateWithCFormatString} from 'resource:///org/gnome/shell/misc/date
 import {fixMarkup} from 'resource:///org/gnome/shell/misc/util.js';
 
 import {easeDelayed, releaseDelayed} from '../../../../lib/delayedEase.js';
+import {getLiveHub, peekLiveHub} from '../../../../lib/liveWallpaper/hub.js';
+import {isVideoPath, mediaKind, posterFor} from '../../../../lib/liveWallpaper/media.js';
 import {isLockAnimating, onLockFadeStart} from '../../../../lib/shieldFx.js';
 import {GLOW, SCRIM_BOTTOM, SCRIM_TOP, VIGNETTE, linearPixels, radialPixels} from './radial.js';
 import {LockStatusStrip, StatusSources} from './strip.js';
@@ -53,6 +55,7 @@ const KEY_BLUR = 'lock-screen-blur';
 const KEY_BACKGROUND = 'lock-screen-background';
 const KEY_STRIP = 'lock-screen-status-bar';
 const STATE = '__alienwareLockScreen';
+const LIVE_OWNER = 'lock-screen';
 
 // Background per page, [clock, password prompt]. Blur is in CSS px at 1080p
 // (the prompt value comes from lock-screen-blur); contrast is Clutter's
@@ -282,6 +285,7 @@ class LockScreenStyle {
         this.refresh();
         this._sources?.destroy();
         this._sources = null;
+        peekLiveHub()?.release(LIVE_OWNER);
         // a dialog still showing keeps the pictures it uses
         gradientCache.clear();
     }
@@ -426,10 +430,31 @@ class LockScreenStyle {
     // desktop's own background keeps it loaded.
     _holdImage() {
         const file = this._destroyed ? null : this._customFile();
-        if (file && this._heldFile?.equal(file))
+        this._claimLive(file);
+        const still = this._stillOf(file);
+        if (still && this._heldFile?.equal(still))
             return;
-        this._heldFile = file;
-        this._heldImage = file ? Meta.BackgroundImageCache.get_default().load(file) : null;
+        this._heldFile = still;
+        this._heldImage = still ? Meta.BackgroundImageCache.get_default().load(still) : null;
+    }
+
+    // A lock-only video or animation is played by the live wallpaper hub, which
+    // has to exist before the dialog is built
+    _claimLive(file) {
+        const path = file?.get_path();
+        if (path && mediaKind(path) !== 'image')
+            guarded('live wallpaper', () => getLiveHub().retain(LIVE_OWNER));
+        else
+            peekLiveHub()?.release(LIVE_OWNER);
+    }
+
+    // The picture GNOME can show by itself: a video's poster, once it has one
+    _stillOf(file) {
+        const path = file?.get_path();
+        if (!path || !isVideoPath(path))
+            return file;
+        const poster = posterFor(path);
+        return poster && GLib.file_test(poster, GLib.FileTest.EXISTS) ? Gio.File.new_for_path(poster) : null;
     }
 
     // The quick settings menu on the lock screen is GNOME's stock one: the suite is
@@ -495,12 +520,20 @@ class LockScreenStyle {
         zoom.set_pivot_point(0.5, 0.5);
         intro.add_child(zoom);
 
-        const file = this._heldFile ?? this._customFile();
+        const custom = this._customFile();
+        // null when live wallpapers are turned off
+        const live = custom ? peekLiveHub()?.describe(custom.get_path()) ?? null : null;
+        const file = custom ? this._stillOf(custom) : null;
         let background = null;
-        if (file) {
+        // a video with neither a poster nor a player: the desktop wallpaper
+        if (file || live) {
             background = new Meta.Background({meta_display: global.display});
-            background.set_file(file, GDesktopEnums.BackgroundStyle.ZOOM);
+            if (file)
+                background.set_file(file, GDesktopEnums.BackgroundStyle.ZOOM);
+            else
+                background.set_color(BASE);
         }
+        const pictures = [];
         const layer = (blur, i) => {
             const fade = new Clutter.Actor({width, height});
             const bg = new Clutter.Actor({
@@ -513,6 +546,7 @@ class LockScreenStyle {
             bg.add_effect_with_name('contrast', contrast);
             fade.add_child(bg);
             zoom.add_child(fade);
+            pictures.push(bg);
             if (background) {
                 // both copies share the one Meta.Background (and its texture)
                 const actor = new Meta.BackgroundActor({meta_display: global.display, monitor: monitorIndex, width, height});
@@ -527,7 +561,21 @@ class LockScreenStyle {
         };
         layer(BLUR_CLOCK, 0);
         const prompt = layer(this.settings.get_int(KEY_BLUR), 1);
-        prompt.opacity = MIN_FADE;
+        if (live) {
+            for (const bg of pictures)
+                peekLiveHub()?.attach(bg, live, {monitorIndex});
+        }
+        // Moving pictures: a blur cannot be cached. The clock page shows them
+        // sharp, and the blurred copy is not painted until the prompt is up.
+        const moving = Boolean(live) || made.managers.some(m => m.backgroundActor?.content?.background?._hsx2Live);
+        if (moving) {
+            pictures[0].get_effect('blur').radius = 0;
+            // the blur effect dimmed; without it the contrast effect does
+            pictures[0].get_effect('contrast').set_brightness(DIM[0] - 1);
+        }
+        const floor = moving ? 0 : MIN_FADE;
+        prompt.opacity = floor;
+        prompt._hsx2Floor = floor;
 
         // dark bands top and bottom keep the clock, top bar and strip readable
         const band = Math.round(height * 0.32);
@@ -549,7 +597,7 @@ class LockScreenStyle {
             const parts = holder._hsx2;
             if (!parts)
                 continue;
-            parts.prompt.opacity = Math.max(MIN_FADE, Math.round(255 * p));
+            parts.prompt.opacity = Math.max(parts.prompt._hsx2Floor, Math.round(255 * p));
             parts.zoom.scale_x = parts.zoom.scale_y = 1 + BG_ZOOM * p;
             parts.glow.opacity = Math.round(255 * p);
         }

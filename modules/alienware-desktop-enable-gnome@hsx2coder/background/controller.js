@@ -13,6 +13,8 @@ import Meta from 'gi://Meta';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import * as LoginManager from 'resource:///org/gnome/shell/misc/loginManager.js';
 
+import {getLiveHub} from '../../../lib/liveWallpaper/hub.js';
+import {fitForStyle, mediaKind, posterFor} from '../../../lib/liveWallpaper/media.js';
 import {isLockAnimating} from '../../../lib/shieldFx.js';
 import {isShellClosing} from '../../../lib/shellClosing.js';
 import {
@@ -34,8 +36,12 @@ const FOLDER_DEBOUNCE_MS = 300;
 const STATE_SAVE_DEBOUNCE_MS = 2000;
 const WAKE_SETTLE_MS = 1500;
 const MAX_LOAD_RETRIES = 5;
+// a paused or stalled video never reports the end of its pass
+const VIDEO_END_SLACK_S = 5;
+const LIVE_OWNER = 'desktop';
 
 const FALLBACK_COLOR = new Cogl.Color({red: 20, green: 20, blue: 20, alpha: 255});
+const BLACK = new Cogl.Color({red: 0, green: 0, blue: 0, alpha: 255});
 
 const STYLE_MAP = Object.freeze({
     zoom: GDesktopEnums.BackgroundStyle.ZOOM,
@@ -52,9 +58,11 @@ const ManagedBackground = GObject.registerClass({
         'bg-changed': {},
     },
 }, class ManagedBackground extends Meta.Background {
-    _init({file, style, slot, slotKey, bgSettings}) {
+    _init({file, filePath, live, style, slot, slotKey, bgSettings}) {
         super._init({meta_display: global.display});
-        this.managedFilePath = file.get_path() ?? file.get_uri();
+        this.managedFilePath = filePath;
+        // read by the live wallpaper hub when it builds a background actor
+        this._hsx2Live = live;
         this.managedStyle = style;
         this.managedSlot = slot;
         this.managedSlotKey = slotKey ?? 'shared';
@@ -66,8 +74,15 @@ const ManagedBackground = GObject.registerClass({
         this._pendingImage = null;
         this._imageLoadedId = 0;
 
-        this._applyFallbackPattern(bgSettings);
-        this._loadImage(file, style);
+        // file: the picture itself, or the poster of a video; null before the
+        // first time a video played (the renderer writes the poster then)
+        if (file) {
+            this._applyFallbackPattern(bgSettings);
+            this._loadImage(file, style);
+        } else {
+            this.set_color(BLACK);
+            this._setLoaded();
+        }
     }
 
     _applyFallbackPattern(bgSettings) {
@@ -126,7 +141,8 @@ const ManagedBackground = GObject.registerClass({
     }
 
     _notifyLoadFailed() {
-        if (this._destroyed || this._failIdleId)
+        // a bad poster says nothing about the video: the renderer reports that
+        if (this._destroyed || this._failIdleId || this._hsx2Live?.kind === 'video')
             return;
         const slotKey = this.managedSlotKey;
         const path = this.managedFilePath;
@@ -182,10 +198,12 @@ function patchedGetBackground(monitorIndex) {
     if (!spec)
         return _origGetBackground.call(this, monitorIndex);
 
-    const {slot, slotKey, file, style} = spec;
+    const {slot, slotKey, file, filePath, live, style} = spec;
     if (!(slot in this._backgrounds)) {
         const background = new ManagedBackground({
             file,
+            filePath,
+            live,
             style,
             slot,
             slotKey,
@@ -312,6 +330,10 @@ export class BackgroundController {
         this._folderDebounceId = 0;
         this._saveDebounceId = 0;
 
+        this._hub = null;
+        this._videoWaitId = 0;
+        this._videoWaitPath = '';
+
         this._powerSaveCancellable = null;
         this._stateCancellable = null;
         this._writeCancellable = null;
@@ -362,6 +384,9 @@ export class BackgroundController {
         uninstallBackgroundPatch();
 
         if (locked && wasActive && !isShellClosing()) {
+            // the renderer stays for the lock screen
+            this._hub?.park(LIVE_OWNER);
+            this._hub = null;
             parkBackgroundForLock({
                 playlistState: this._playlist.exportState(),
                 nextDueUs: this._nextDueUs,
@@ -370,11 +395,111 @@ export class BackgroundController {
             takeBackgroundLockHandoff();
             if (wasActive && !isShellClosing())
                 revertAnyManagedBackgrounds();
+            this._releaseHub();
         }
         this._onStatusChanged = null;
         this._settings = null;
         this._gnomeBgSettings = null;
         this._lastPublishedStatus = null;
+    }
+
+    // ---------- videos and animations ----------
+
+    // Made before the first background, not on demand: it hooks the actor that
+    // is being built while getBackground() runs.
+    _claimHub() {
+        if (this._hub || !this._settings.get_boolean(BG_KEYS.LIVE_ENABLED))
+            return;
+        try {
+            this._hub = getLiveHub();
+            this._hub.retain(LIVE_OWNER, {
+                onError: path => this._onLiveError(path),
+                onStatus: () => this._publishStatus(),
+            });
+        } catch (e) {
+            this._hub = null;
+            logError(e, '[DING] live wallpapers unavailable');
+        }
+    }
+
+    _releaseHub() {
+        this._hub?.release(LIVE_OWNER);
+        this._hub = null;
+    }
+
+    _onLiveError(path) {
+        // a picture the renderer cannot animate still shows as a still
+        if (!this._enabled || this._destroyed || mediaKind(path) !== 'video' || this._isSingleFile())
+            return;
+        for (const spec of this._getSlotSpecs()) {
+            if (this._playlist.getAssignment(spec.slotKey) === path)
+                this.onManagedImageLoadFailed(spec.slotKey, path);
+        }
+    }
+
+    // null for a slideshow XML, which Meta.Background cannot load
+    _gnomeWallpaper() {
+        const iface = new Gio.Settings({schema_id: 'org.gnome.desktop.interface'});
+        const dark = iface.get_string('color-scheme') === 'prefer-dark';
+        const uri = this._gnomeBgSettings.get_string(dark ? 'picture-uri-dark' : 'picture-uri');
+        if (!uri || uri.endsWith('.xml'))
+            return null;
+        const file = Gio.File.new_for_commandline_arg(uri);
+        return file.query_exists(null) ? file : null;
+    }
+
+    _isSingleFile() {
+        return this._settings.get_string(BG_KEYS.SOURCE) === 'file';
+    }
+
+    _singleFile() {
+        const path = expandFolderPath(this._settings.get_string(BG_KEYS.FILE));
+        return path && GLib.file_test(path, GLib.FileTest.IS_REGULAR) ? path : '';
+    }
+
+    _cancelVideoWait() {
+        if (this._videoWaitId) {
+            GLib.source_remove(this._videoWaitId);
+            this._videoWaitId = 0;
+        }
+        if (this._videoWaitPath) {
+            this._hub?.cancelNextLoop(this._videoWaitPath);
+            this._videoWaitPath = '';
+        }
+    }
+
+    // A change that falls due while a video plays happens when its pass ends
+    _autoAdvance() {
+        if (!this._hub || !this._settings.get_boolean(BG_KEYS.LIVE_FINISH_VIDEO)) {
+            this.advance(-1, {resetTimer: true});
+            return;
+        }
+        let path = '';
+        let state = null;
+        for (const spec of this._getSlotSpecs()) {
+            const file = this._playlist.getAssignment(spec.slotKey);
+            const video = file ? this._hub.videoState(file) : null;
+            if (video?.playing && video.duration > (state?.duration ?? 0))
+                [path, state] = [file, video];
+        }
+        if (!state) {
+            this.advance(-1, {resetTimer: true});
+            return;
+        }
+        this._cancelVideoWait();
+        const finish = () => {
+            this._cancelVideoWait();
+            if (this._canRunAutoTick())
+                this.advance(-1, {resetTimer: true});
+        };
+        this._videoWaitPath = path;
+        this._hub.onNextLoop(path, finish);
+        this._videoWaitId = GLib.timeout_add_seconds(GLib.PRIORITY_LOW,
+            Math.ceil(state.duration) + VIDEO_END_SLACK_S, () => {
+                this._videoWaitId = 0;
+                finish();
+                return GLib.SOURCE_REMOVE;
+            });
     }
 
     _sub(obj, signal, handler) {
@@ -435,6 +560,7 @@ export class BackgroundController {
     }
 
     _stopTimers() {
+        this._cancelVideoWait();
         for (const field of ['_timerId', '_settleId', '_folderDebounceId', '_saveDebounceId']) {
             if (this[field]) {
                 GLib.source_remove(this[field]);
@@ -493,6 +619,18 @@ export class BackgroundController {
             return;
         }
 
+        if (key === BG_KEYS.LIVE_ENABLED) {
+            if (this._settings.get_boolean(key))
+                this._claimHub();
+            this._refreshFoldersAndSlots();
+            this._syncDisplay(false);
+            return;
+        }
+        if (key === BG_KEYS.SOURCE || key === BG_KEYS.FILE) {
+            this._refreshFoldersAndSlots();
+            this._armTimer();
+            return;
+        }
         if (key === BG_KEYS.FOLDER || key === BG_KEYS.MONITOR_FOLDERS) {
             this._scheduleFolderRefresh();
             return;
@@ -537,6 +675,7 @@ export class BackgroundController {
         const wantEnabled = this._settings.get_boolean(BG_KEYS.ENABLED);
         if (wantEnabled === this._enabled) {
             if (wantEnabled) {
+                this._claimHub();
                 installBackgroundPatch();
                 this._syncDisplay(false);
                 this._armTimer();
@@ -556,12 +695,14 @@ export class BackgroundController {
                 _activeController = null;
             uninstallBackgroundPatch();
             revertAnyManagedBackgrounds();
+            this._releaseHub();
             this._publishStatus();
             return;
         }
 
         this._enabled = true;
         _activeController = this;
+        this._claimHub();
         installBackgroundPatch();
         this._catalog = new FolderCatalog((folderPath, result) => this._onFolderScanned(folderPath, result));
 
@@ -620,6 +761,9 @@ export class BackgroundController {
     }
 
     _getSlotSpecs() {
+        // one file for every monitor: no folders, nothing to advance
+        if (this._isSingleFile())
+            return [];
         const connectors = this._computeMonitorConnectors();
         const multiMonitor = this._settings.get_boolean(BG_KEYS.MULTI_MONITOR);
         const perMonitor = this._settings.get_boolean(BG_KEYS.PER_MONITOR_FOLDERS);
@@ -651,7 +795,14 @@ export class BackgroundController {
         const specs = this._getSlotSpecs();
         const includeSubfolders = this._settings.get_boolean(BG_KEYS.INCLUDE_SUBFOLDERS);
         const folderPaths = [...new Set(specs.map(s => s.folderPath).filter(Boolean))];
-        this._catalog.setFolders(folderPaths, includeSubfolders);
+        this._catalog.setFolders(folderPaths, includeSubfolders,
+            this._settings.get_boolean(BG_KEYS.LIVE_ENABLED));
+        if (this._isSingleFile()) {
+            // the playlist keeps its place for when the folder comes back
+            this._syncDisplay(false);
+            this._publishStatus();
+            return;
+        }
         this._playlist.pruneFolders(folderPaths);
 
         if (this._loggedBad.size > 0) {
@@ -706,11 +857,23 @@ export class BackgroundController {
         const multiMonitor = this._settings.get_boolean(BG_KEYS.MULTI_MONITOR);
         const connectors = this._computeMonitorConnectors();
         const slotKey = multiMonitor ? (connectors[monitorIndex] ?? `monitor-${monitorIndex}`) : 'shared';
-        const filePath = this._playlist.getAssignment(slotKey);
+        const filePath = this._isSingleFile() ? this._singleFile() : this._playlist.getAssignment(slotKey);
         if (!filePath)
             return null;
 
         const styleKey = this._settings.get_string(BG_KEYS.STYLE);
+        const kind = mediaKind(filePath);
+        const live = kind !== 'image' && this._settings.get_boolean(BG_KEYS.LIVE_ENABLED)
+            ? {path: filePath, kind, fit: fitForStyle(styleKey)} : null;
+        let file = Gio.File.new_for_path(filePath);
+        if (kind === 'video') {
+            const poster = posterFor(filePath);
+            // never played yet, or it cannot be: GNOME's own wallpaper under it
+            file = poster && GLib.file_test(poster, GLib.FileTest.EXISTS)
+                ? Gio.File.new_for_path(poster) : live ? this._gnomeWallpaper() : null;
+            if (!file && !live)
+                return null;
+        }
         const style = STYLE_MAP[styleKey] ?? GDesktopEnums.BackgroundStyle.ZOOM;
         const slot = multiMonitor ? monitorIndex : 0;
 
@@ -718,7 +881,8 @@ export class BackgroundController {
             slot,
             slotKey,
             filePath,
-            file: Gio.File.new_for_path(filePath),
+            file,
+            live,
             style,
         };
     }
@@ -776,7 +940,8 @@ export class BackgroundController {
                 if (!(activeBg instanceof ManagedBackground) ||
                     activeBg.managedSlot !== expected.slot ||
                     activeBg.managedFilePath !== expected.filePath ||
-                    activeBg.managedStyle !== expected.style)
+                    activeBg.managedStyle !== expected.style ||
+                    activeBg._hsx2Live?.fit !== expected.live?.fit)
                     toInvalidate.add(activeBg);
             }
         }
@@ -897,6 +1062,7 @@ export class BackgroundController {
     }
 
     _clearTimer() {
+        this._cancelVideoWait();
         if (this._timerId) {
             GLib.source_remove(this._timerId);
             this._timerId = 0;
@@ -922,7 +1088,7 @@ export class BackgroundController {
                 this._settleId = GLib.timeout_add(GLib.PRIORITY_LOW, WAKE_SETTLE_MS, () => {
                     this._settleId = 0;
                     if (this._canRunAutoTick())
-                        this.advance(-1, {resetTimer: true});
+                        this._autoAdvance();
                     return GLib.SOURCE_REMOVE;
                 });
             }
@@ -933,7 +1099,7 @@ export class BackgroundController {
             this._timerId = 0;
             if (!this._canRunAutoTick())
                 return GLib.SOURCE_REMOVE;
-            this.advance(-1, {resetTimer: true});
+            this._autoAdvance();
             return GLib.SOURCE_REMOVE;
         });
     }
@@ -957,7 +1123,8 @@ export class BackgroundController {
             const folder = spec?.folderPath ?? '';
             const count = folder ? this._playlist.getFolderCount(folder) : 0;
             const slotKey = multiMonitor ? connector : 'shared';
-            const currentFile = this._playlist.getAssignment(slotKey) ?? '';
+            const currentFile = (this._isSingleFile()
+                ? this._singleFile() : this._playlist.getAssignment(slotKey)) ?? '';
             return {
                 index,
                 connector,
@@ -976,6 +1143,8 @@ export class BackgroundController {
             multiMonitor,
             totalImages,
             monitors,
+            singleFile: this._isSingleFile(),
+            live: this._hub?.status() ?? null,
         });
     }
 
