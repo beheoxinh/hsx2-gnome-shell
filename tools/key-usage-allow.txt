@@ -20,6 +20,9 @@ slowkeys-enable
 stickykeys-enable
 text-scaling-factor
 
+# ── org.gnome.nautilus.preferences (desktop menu, as in Files) ────────────
+show-create-link
+
 # ── org.gnome.desktop.input-sources (Keyboard Shortcut) ───────────────────
 xkb-options
 

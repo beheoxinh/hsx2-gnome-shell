@@ -18,7 +18,7 @@ import GLib from 'gi://GLib';
 
 export const MARKER = 'alienware-nautilus-context';
 // Bump when the snapshot changes, so installed copies show as outdated.
-export const SNAPSHOT_VERSION = 2;
+export const SNAPSHOT_VERSION = 3;
 
 export const INTEGRATION_KEY = 'nautilus-integration';
 

@@ -62,6 +62,8 @@ var desktopIconItem = class desktopIconItem extends SignalManager.SignalManager 
         this._destroyed = false;
         this._relativeX = 0.5;
         this._cutHandler = null;
+        this._gitState = null;
+        this._gitHandler = null;
         this._captionLabels = [];
     }
 
@@ -605,6 +607,29 @@ var desktopIconItem = class desktopIconItem extends SignalManager.SignalManager 
             this._cutHandler = null;
         }
         this._icon.queue_draw();
+    }
+
+    /* The emblem of a git state (see gitStatus.js) in the upper right corner,
+     * where Nautilus has it. It is drawn over the icon, also over the one of a
+     * cut file, so that a new state loads no image again. */
+    setGitState(state) {
+        if (state === this._gitState)
+            return;
+        this._gitState = state;
+        if (state !== null && this._gitHandler === null) {
+            this._gitHandler = this.connectSignal(this._iconContainer, 'draw', (container, cr) => {
+                if (this._gitState !== null) {
+                    const size = Math.floor(Prefs.get_icon_size() / 3);
+                    const [padX, padY] = this._icon.get_padding();
+                    this._desktopManager.gitEmblems.draw(cr, this._gitState,
+                        Math.max(0, container.get_allocated_width() - padX - size), padY,
+                        size, container.get_scale_factor());
+                }
+                cr.$dispose();
+                return false;
+            }, {after: true});
+        }
+        this._iconContainer.queue_draw();
     }
 
     updateIcon() {

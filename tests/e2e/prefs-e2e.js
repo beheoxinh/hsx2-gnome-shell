@@ -117,6 +117,11 @@ const app = new Adw.Application({application_id: 'dev.hsx2.DingPrefsE2E', flags:
 app.connect('activate', () => {
     app.hold();
     const parent = new Adw.ApplicationWindow({application: app});
+    // New installs have the integration on; these checks start from off.
+    const schemas = Gio.SettingsSchemaSource.new_from_directory(`${modDir}/schemas`,
+        Gio.SettingsSchemaSource.get_default(), false);
+    new Gio.Settings({settings_schema: schemas.lookup(Sync.SCHEMA_ID, false)})
+        .set_boolean('nautilus-integration', false);
     new DingPrefs({dir: Gio.File.new_for_path(modDir)}).openPreferences(parent);
     const win = Gtk.Window.list_toplevels().find(w => w._settingsRef);
     const gen = (mode === 'missing' ? missing : full)(win, win._settingsRef);

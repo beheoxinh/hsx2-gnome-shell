@@ -10,6 +10,10 @@ const GREEN = '\x1b[32m';
 const RED = '\x1b[31m';
 const RESET = '\x1b[0m';
 
+// No test may reach the real ~/.local/share. GLib reads this once, so it is set
+// before any test runs.
+GLib.setenv('XDG_DATA_HOME', GLib.dir_make_tmp('alienware-tests-XXXXXX'), true);
+
 let pass = 0;
 let fail = 0;
 const failures = [];

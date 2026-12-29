@@ -16,10 +16,10 @@
  * along with this program.  If not, see <http://www.gnu.org/licenses/>.
  */
 /* exported getModifiersInDnD, getDesktopDir, getScriptsDir, getTemplatesDir, clamp,
-   spawnCommandLine, launchTerminal, getFilteredEnviron, distanceBetweenPoints, getExtraFolders,
+   terminalArgv, launchTerminal, getFilteredEnviron, distanceBetweenPoints, getExtraFolders,
    getMounts, getFileExtensionOffset, getFilesFromNautilusDnD, writeTextFileToDesktop,
-   windowHidePagerTaskbarModal, waitDelayMs, createDesktopMenu, realPath, findGitRoot,
-   gitUiLabel, gitUiTarget, openInGitUi */
+   windowHidePagerTaskbarModal, waitDelayMs, createDesktopMenu, gitUiLabel, gitUiTarget,
+   openInGitUi */
 'use strict';
 const Gio = imports.gi.Gio;
 const GLib = imports.gi.GLib;
@@ -30,6 +30,7 @@ const Prefs = imports.preferences;
 const Enums = imports.enums;
 const Gettext = imports.gettext.domain('ding');
 const ShowErrorPopup = imports.showErrorPopup;
+const {findGitRoot} = imports.gitPaths;
 
 const _ = Gettext.gettext;
 
@@ -84,63 +85,49 @@ function clamp(value, min, max) {
 }
 
 /**
+ * argv that opens the terminal `exec` in `workdir`, to run `command` if given.
  *
- * @param commandLine
- * @param environ
+ * @param {string} exec
+ * @param {string|null} workdir
+ * @param {string[]|null} command
  */
-function spawnCommandLine(commandLine, environ = null) {
-    try {
-        let [success, argv] = GLib.shell_parse_argv(commandLine);
-        trySpawn(null, argv, environ);
-    } catch (err) {
-        print(`${commandLine} failed with ${err}`);
+function terminalArgv(exec, workdir, command) {
+    const name = GLib.path_get_basename(exec);
+    // Ptyxis keeps one process for all its windows: started without options
+    // it only raises a window it already has, wherever that one is.
+    if (name === 'ptyxis') {
+        return [exec, '--new-window', ...workdir ? ['-d', workdir] : [],
+            ...command ? ['--', ...command] : []];
     }
+    const argv = [exec];
+    if (workdir && name === 'xdg-terminal-exec')
+        argv.push(`--dir=${workdir}`);
+    if (command)
+        argv.push('-e', ...command);
+    return argv;
 }
 
 /**
  *
- * @param workdir
- * @param command
+ * @param {string|null} workdir
+ * @param {string[]|null} command argv to run in the terminal
  */
 function launchTerminal(workdir, command) {
-    const customTerminal = Prefs.desktopSettings.get_string(Enums.TERMINAL_COMMAND_KEY);
-    if (customTerminal) {
-        const exec = GLib.find_program_in_path(customTerminal);
-        if (exec !== null) {
-            const argv = [exec];
-            if (command) {
-                argv.push('-e');
-                argv.push(command);
-            }
-            try {
-                trySpawn(workdir, argv, null);
-                return;
-            } catch (err) {
-                print(`Starting custom terminal ${exec} failed with ${err}`);
-            }
-        }
-    }
     const settings = new Gio.Settings({schema_id: Enums.TERMINAL_SCHEMA});
-    const settingsExec = settings.get_string(Enums.EXEC_KEY);
-    const terminals = ['xdg-terminal-exec', settingsExec, 'kgx', 'gnome-terminal'];
+    const terminals = [
+        Prefs.desktopSettings.get_string(Enums.TERMINAL_COMMAND_KEY),
+        'xdg-terminal-exec', settings.get_string(Enums.EXEC_KEY),
+        'ptyxis', 'kgx', 'gnome-terminal',
+    ];
     for (const name of terminals) {
-        const exec = GLib.find_program_in_path(name);
-        if (exec !== null) {
-            const argv = [exec];
-            if (workdir && (name === 'xdg-terminal-exec')) {
-                argv.push(`--dir=${workdir}`);
-            }
-            if (command) {
-                argv.push('-e');
-                argv.push(command);
-            }
-            try {
-                trySpawn(workdir, argv, null);
-                return;
-            }
-            catch (err) {
-                print(`Starting ${exec} failed with ${err}`);
-            }
+        const exec = name ? GLib.find_program_in_path(name) : null;
+        if (exec === null)
+            continue;
+        try {
+            trySpawn(workdir, terminalArgv(exec, workdir, command), null);
+            return;
+        } catch (err) {
+            print(`Starting ${exec} failed with ${err}`);
         }
     }
     new ShowErrorPopup.ShowErrorPopup(
@@ -195,59 +182,6 @@ function trySpawn(workdir, argv, environ = null) {
     // because then we lose the parent-child relationship, which
     // can break polkit.  See https://bugzilla.redhat.com//show_bug.cgi?id=819275
     GLib.child_watch_add(GLib.PRIORITY_DEFAULT, pid, () => {});
-}
-
-/**
- * `path` with every symlink resolved, like realpath(3), or null when a part
- * of it does not exist or the links loop. ".." inside a link target is taken
- * lexically, relative to the already resolved folder holding the link.
- *
- * @param {string} path absolute path
- * @param {{n: number}} hops links followed so far (loop guard)
- */
-function realPath(path, hops = {n: 0}) {
-    path = GLib.canonicalize_filename(path, '/');
-    if (path === '/')
-        return path;
-    const parent = realPath(GLib.path_get_dirname(path), hops);
-    if (parent === null)
-        return null;
-    const full = GLib.build_filenamev([parent, GLib.path_get_basename(path)]);
-    if (!GLib.file_test(full, GLib.FileTest.IS_SYMLINK))
-        return GLib.file_test(full, GLib.FileTest.EXISTS) ? full : null;
-    if (++hops.n > 40)
-        return null;
-    let target;
-    try {
-        target = GLib.file_read_link(full);
-    } catch (e) {
-        return null;
-    }
-    return realPath(GLib.path_is_absolute(target) ? target : GLib.build_filenamev([parent, target]), hops);
-}
-
-/**
- * Root of the git repository holding `path`: the nearest folder at or above
- * it with a `.git` entry (a folder, or the file of a linked worktree or
- * submodule), symlinks resolved first. Same rule as `hsx2devtools --git` and
- * as the Nautilus entry (nautilus/git_ui.py), so the entry shows exactly when
- * the command accepts the path. null outside a repository.
- *
- * @param {string|null} path
- */
-function findGitRoot(path) {
-    const real = path ? realPath(path) : null;
-    if (real === null)
-        return null;
-    let cur = GLib.file_test(real, GLib.FileTest.IS_DIR) ? real : GLib.path_get_dirname(real);
-    for (;;) {
-        if (GLib.file_test(GLib.build_filenamev([cur, '.git']), GLib.FileTest.EXISTS))
-            return cur;
-        const parent = GLib.path_get_dirname(cur);
-        if (parent === cur)
-            return null;
-        cur = parent;
-    }
 }
 
 /**
@@ -376,33 +310,7 @@ function getMounts(volumeMonitor) {
     return result;
 }
 
-/**
- *
- * @param filename
- * @param opts
- */
-function getFileExtensionOffset(filename, opts = {'isDirectory': false}) {
-    let offset = filename.length;
-    let extension = '';
-    if (!opts.isDirectory) {
-        const doubleExtensions = ['.gz', '.bz2', '.sit', '.Z', '.bz', '.xz'];
-        for (const item of doubleExtensions) {
-            if (filename.endsWith(item)) {
-                offset -= item.length;
-                extension = filename.substring(offset);
-                filename = filename.substring(0, offset);
-                break;
-            }
-        }
-        let lastDot = filename.lastIndexOf('.');
-        if (lastDot > 0) {
-            offset = lastDot;
-            extension = filename.substring(offset) + extension;
-            filename = filename.substring(0, offset);
-        }
-    }
-    return {offset, 'basename': filename, extension};
-}
+var getFileExtensionOffset = imports.newNames.getFileExtensionOffset;
 
 /**
  *

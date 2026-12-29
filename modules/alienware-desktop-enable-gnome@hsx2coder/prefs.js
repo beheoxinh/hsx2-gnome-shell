@@ -354,7 +354,7 @@ class Settings {
         this.entriesGroup.add(this.gitUiRow);
 
         this.gitEmblemsRow = entry('context-git-emblems', 'Git Status Emblems',
-            'Nautilus only: mark files clean, modified, staged, untracked or in conflict.', 'ding-git-symbolic');
+            'Mark files clean, modified, staged, untracked or in conflict, on the desktop and in Nautilus.', 'ding-git-symbolic');
 
         // ── Wiring ──
         this.schema.bind(NautilusSync.INTEGRATION_KEY, this.nautilusInstall, 'active', Gio.SettingsBindFlags.DEFAULT);

@@ -229,7 +229,9 @@ var TemplatesScriptsManager = class extends SignalManager.SignalManager {
             let subDirs = fileItem[2];
             if (subDirs === null) {
                 let menuItem = new Gtk.MenuItem({label: menuItemName});
-                this.connectSignal(menuItem, 'activate', () => {
+                // Not this.connectSignal(): that list keeps the handlers of
+                // every menu ever opened. These end with their widget.
+                menuItem.connect('activate', () => {
                     this._activatedCB(menuItemPath);
                 });
                 scriptSubMenu.add(menuItem);

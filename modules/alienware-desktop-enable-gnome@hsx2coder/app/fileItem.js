@@ -663,19 +663,26 @@ var FileItem = class extends desktopIconItem.desktopIconItem {
     }
 
     eject() {
-        if (this._custom) {
-            this._custom.eject_with_operation(Gio.MountUnmountFlags.NONE, null, null, (obj, res) => {
-                obj.eject_with_operation_finish(res);
-            });
-        }
+        this._detach('eject_with_operation', _('Could not eject'));
     }
 
     unmount() {
-        if (this._custom) {
-            this._custom.unmount_with_operation(Gio.MountUnmountFlags.NONE, null, null, (obj, res) => {
-                obj.unmount_with_operation_finish(res);
-            });
-        }
+        this._detach('unmount_with_operation', _('Could not unmount'));
+    }
+
+    _detach(method, errorTitle) {
+        if (!this._custom)
+            return;
+        // lets it ask, e.g. what to do about programs still using the drive
+        const operation = new Gtk.MountOperation({parent: this.container.get_toplevel()});
+        this._custom[method](Gio.MountUnmountFlags.NONE, operation, null, (mount, res) => {
+            try {
+                mount[`${method}_finish`](res);
+            } catch (e) {
+                if (!e.matches(Gio.IOErrorEnum, Gio.IOErrorEnum.FAILED_HANDLED))
+                    this._logAndPopupError(errorTitle, e.message, e);
+            }
+        });
     }
 
     doOpen(fileList) {
@@ -844,6 +851,10 @@ var FileItem = class extends desktopIconItem.desktopIconItem {
 
     get isDirectory() {
         return this._isDirectory;
+    }
+
+    get isRegularFile() {
+        return this._fileType === Gio.FileType.REGULAR;
     }
 
     get folderId() {

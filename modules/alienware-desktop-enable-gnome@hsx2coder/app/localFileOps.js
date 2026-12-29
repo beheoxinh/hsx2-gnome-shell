@@ -19,6 +19,7 @@ const GLib = imports.gi.GLib;
 const Gio = imports.gi.Gio;
 
 const FileUtils = imports.fileUtils;
+const NewNames = imports.newNames;
 
 const Gettext = imports.gettext.domain('ding');
 
@@ -330,7 +331,7 @@ async function copyItemsWithProgress(uriList, destDirUri, progressItem, kept = [
 
         const sourceFile = Gio.File.new_for_uri(uriList[i]);
         const baseName = sourceFile.get_basename();
-        const destFile = destDir.get_child(baseName);
+        let destFile = destDir.get_child(baseName);
 
         progressItem.setSecondaryLabel(
             _('[%d/%d] %s').replace('%d', String(i + 1)).replace('%d', String(uriList.length))
@@ -352,25 +353,16 @@ async function copyItemsWithProgress(uriList, destDirUri, progressItem, kept = [
         }
 
         try {
-            // Pasting a copy into its own folder: copying a file onto itself
-            // only rewrites it, so leave it as it is.
-            if (await _isSameFile(sourceFile, destFile, cancellable)) {
-                // totalBytes counted this item, so credit it or the bar
-                // finishes short of 100%
-                const skippedBytes = await calculateTotalSize([uriList[i]], cancellable);
-                if (skippedBytes < 0) {
-                    progressItem.setCancelled();
-                    return false;
-                }
-                completedBytes += skippedBytes;
-                progressItem.incrementCompleted();
-                progressItem.setProgress(completedBytes, totalBytes);
-                continue;
-            }
-
             const info = await sourceFile.query_info_async_promise(
                 Gio.FILE_ATTRIBUTE_STANDARD_TYPE,
                 Gio.FileQueryInfoFlags.NOFOLLOW_SYMLINKS, GLib.PRIORITY_DEFAULT, cancellable);
+
+            // Copying into its own folder makes "name (Copy)", as in Nautilus:
+            // a file copied onto itself would only be rewritten.
+            if (await _isSameFile(sourceFile, destFile, cancellable)) {
+                const nameAt = NewNames.copyName(baseName, info.get_file_type() === Gio.FileType.DIRECTORY);
+                destFile = Gio.File.new_for_path(NewNames.freePath(destDir.get_path(), nameAt));
+            }
 
             let itemBytes;
             if (info.get_file_type() === Gio.FileType.DIRECTORY) {

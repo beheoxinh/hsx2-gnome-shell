@@ -19,7 +19,23 @@ cat > "$E2E_FAKEBIN/fake-gitui" <<'EOF'
 #!/bin/sh
 (IFS='|'; echo "$*|cwd=$PWD|ws=${WAYLAND_SOCKET:-}") >> "$E2E_OUT/gitui.log"
 EOF
+cat > "$E2E_FAKEBIN/fake-term" <<'EOF'
+#!/bin/sh
+(IFS='|'; echo "$*|cwd=$PWD") >> "$E2E_OUT/term.log"
+EOF
 chmod +x "$E2E_FAKEBIN"/*
+# Its own home: the desktop is the tree, the scripts are ours.
+export HOME="$W/home"
+mkdir -p "$HOME/.local/share/nautilus/scripts" "$W/config"
+echo "XDG_DESKTOP_DIR=\"$E2E_TREE\"" > "$W/config/user-dirs.dirs"
+cat > "$HOME/.local/share/nautilus/scripts/probe" <<'EOF'
+#!/bin/sh
+(IFS='|'; echo "$PWD|$*|$NAUTILUS_SCRIPT_CURRENT_URI") >> "$E2E_OUT/script.log"
+EOF
+chmod +x "$HOME/.local/share/nautilus/scripts/probe"
+printf '#!/bin/sh\n' > "$E2E_TREE/dir/go.sh"; chmod +x "$E2E_TREE/dir/go.sh"
+mkfifo "$E2E_TREE/pipe"
+echo d > "$E2E_TREE/dup.txt"; ln -s nowhere "$E2E_TREE/dup (Duplicate).txt"
 # Git UI: a repo, a linked worktree (.git file), links into the repo, a link loop.
 R="$E2E_TREE/repo"; mkdir -p "$R/sub"; git -C "$R" init -q; echo s > "$R/sub/s.txt"
 mkdir -p "$E2E_TREE/wt"; echo 'gitdir: /elsewhere' > "$E2E_TREE/wt/.git"
@@ -33,5 +49,8 @@ truncate -s 60M "$E2E_TREE/big.bin"
 echo arc > "$E2E_TREE/arc.tar.gz"
 export GSETTINGS_BACKEND=memory XDG_SESSION_TYPE=wayland PATH="$E2E_FAKEBIN:$PATH"
 export XDG_DATA_HOME="$W/data" XDG_CONFIG_HOME="$W/config" XDG_CACHE_HOME="$W/cache"
-timeout 60 dbus-run-session -- gjs "$HERE/desktop-menu.js" "$APP" 2>"$W/stderr.log" || echo "exit=$?"
+export XDG_RUNTIME_DIR="$W/run" GIO_USE_VFS=local
+mkdir -m 700 "$XDG_RUNTIME_DIR"
+# Never a window on the live session.
+timeout 60 env -u WAYLAND_DISPLAY GDK_BACKEND=x11 xvfb-run -a dbus-run-session -- gjs "$HERE/desktop-menu.js" "$APP" 2>"$W/stderr.log" || echo "exit=$?"
 grep -v -E "^$" "$W/stderr.log" | head -20 || true

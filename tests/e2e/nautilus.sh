@@ -49,9 +49,12 @@ XDG_DATA_HOME="$W/data" gjs -m "$HERE/install-e2e.js" "$MOD"
 cp "$HERE/zz_e2e_driver.py" "$W/data/nautilus-python/extensions/"
 
 export XDG_DATA_HOME="$W/data" XDG_CONFIG_HOME="$W/config" XDG_CACHE_HOME="$W/cache"
+export HOME="$W/home" XDG_RUNTIME_DIR="$W/run" GIO_USE_VFS=local
+mkdir -p "$HOME"; mkdir -m 700 "$XDG_RUNTIME_DIR"
 export GSETTINGS_BACKEND=memory PATH="$E2E_FAKEBIN:$PATH" NAUTILUS_PYTHON_DEBUG=misc
 if [ "${E2E_WINDOW:-0}" = 1 ]; then NARGS=(--new-window "$E2E_TREE/repo"); else NARGS=(--gapplication-service); fi
-timeout 90 dbus-run-session -- nautilus "${NARGS[@]}" > "$W/nautilus.log" 2>&1 || true
+# Never a window on the live session.
+timeout 90 env -u WAYLAND_DISPLAY GDK_BACKEND=x11 xvfb-run -a dbus-run-session -- nautilus "${NARGS[@]}" > "$W/nautilus.log" 2>&1 || true
 echo "workdir: $W"
 if [ -f "$E2E_OUT/results.json" ]; then
   python3 - "$E2E_OUT/results.json" <<'EOF'

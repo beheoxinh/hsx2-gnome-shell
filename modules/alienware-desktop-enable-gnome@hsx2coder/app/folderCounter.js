@@ -17,25 +17,14 @@
 /* exported FolderCounter */
 'use strict';
 const Gio = imports.gi.Gio;
-const GioUnix = imports.gi.GioUnix;
 const GLib = imports.gi.GLib;
+
+const {call, mayRead} = imports.asyncFiles;
 
 const BATCH = 100;
 const SETTLE_MS = 300;
 // A folder that changes all the time is read for at most a tenth of the time.
 const REST_FACTOR = 10;
-
-function call(object, method, ...args) {
-    return new Promise((resolve, reject) => {
-        object[`${method}_async`](...args, (source, result) => {
-            try {
-                resolve(source[`${method}_finish`](result));
-            } catch (e) {
-                reject(e);
-            }
-        });
-    });
-}
 
 /* Knows how many files each folder on the desktop has and keeps that number up
  * to date. It follows the rules of Nautilus: hidden files count only when they
@@ -108,7 +97,7 @@ var FolderCounter = class {
     }
 
     async _start(entry) {
-        if (!await this._mayRead(entry) || entry.cancellable.is_cancelled())
+        if (!await mayRead(entry.file, this._rules.includeRemote, entry.cancellable) || entry.cancellable.is_cancelled())
             return;
         entry.followed = true;
         try {
@@ -128,32 +117,6 @@ var FolderCounter = class {
             this._report(entry, e);
         }
         await this._read(entry);
-    }
-
-    async _mayRead(entry) {
-        if (this._isAutofs(entry.file))
-            return false;
-        let info;
-        try {
-            info = await call(entry.file, 'query_filesystem_info',
-                'filesystem::remote,filesystem::use-preview', GLib.PRIORITY_LOW, entry.cancellable);
-        } catch (e) {
-            if (e.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.CANCELLED))
-                throw e;
-            return true; // unknown: taken as local, like Nautilus does
-        }
-        const preview = info.get_attribute_uint32('filesystem::use-preview');
-        if (preview === Gio.FilesystemPreviewType.NEVER)
-            return false;
-        return this._rules.includeRemote || preview === Gio.FilesystemPreviewType.IF_LOCAL ||
-            !info.get_attribute_boolean('filesystem::remote');
-    }
-
-    // Reading an autofs directory would mount what it stands for.
-    _isAutofs(file) {
-        const path = file.get_path();
-        const mount = path ? GioUnix.mount_entry_at(path)[0] : null;
-        return mount !== null && GioUnix.mount_get_fs_type(mount) === 'autofs';
     }
 
     _schedule(entry) {

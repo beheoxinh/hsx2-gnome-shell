@@ -219,59 +219,67 @@ def steps():
         rec(f'toggle {key}', off == [] and len(on) == 1, (off, on))
 
     # ---- Git emblems ----
+    # git runs in the background: an emblem comes with a later look at the file
     repo = T('repo')
+
+    def at(rel):
+        return repo if rel == '.' else os.path.join(repo, rel)
+
+    def uri_of(rel):
+        return Gio.File.new_for_path(at(rel)).get_uri()
+
+    def states(names):
+        """The first name of each emblem: a theme without it gives another."""
+        first = {n: e[0] for e in mods['AlienwareGitStatusEmblems'].EMBLEMS.values() for n in e}
+        return None if names is None else [first[n] for n in names]
+
+    def emblems(path):
+        p = Proxy(path)
+        ge.update_file_info(p)
+        return states(p.emblems)
+
     want = {'clean.txt': 'emblem-checked', 'mod.txt': 'emblem-warning',
             'staged.txt': 'emblem-added', 'new.txt': 'emblem-question', '.': 'emblem-warning',
             'sub': 'emblem-checked'}
-    got = {}
     for rel in want:
-        p = Proxy(os.path.join(repo, rel) if rel != '.' else repo)
-        ge.update_file_info(p)
-        got[rel] = p.emblems
+        emblems(at(rel))
+    yield 3000
+    got = {rel: emblems(at(rel)) for rel in want}
     rec('git emblems per state', all(got[k] == [v] for k, v in want.items()), got)
-    p = Proxy(os.path.join(repo, '.git', 'HEAD'))
-    ge.update_file_info(p)
-    rec('git emblems skip .git internals', p.emblems == [], p.emblems)
-    p = Proxy(T('a.txt'))
-    ge.update_file_info(p)
-    rec('git emblems: none outside a repo', p.emblems == [], p.emblems)
+    rec('git emblems skip .git internals', emblems(at('.git/HEAD')) == [])
+    rec('git emblems: none outside a repo', emblems(T('a.txt')) == [])
 
-    # monitor -> debounce -> worker thread -> idle invalidation
     invalidated = []
-    orig = ge._invalidate_uris
-    ge._invalidate_uris = lambda uris: (invalidated.append(list(uris)), orig(uris))[1]
-    with open(os.path.join(repo, 'clean.txt'), 'a') as f:
+    orig = ge._invalidate
+    ge._invalidate = lambda uris: (invalidated.extend(uris), orig(uris))[1]
+    with open(at('clean.txt'), 'a') as f:
         f.write('change\n')
     t0 = time.monotonic()
-    yield 3500
-    st = ge._status_cache.get(repo, (0, {}))[1]
-    rec('file monitor + async git refresh status (no F5)',
-        st.get('clean.txt') == (' ', 'M') and invalidated,
-        {'status': st.get('clean.txt'), 'invalidations': len(invalidated),
-         'after_s': round(time.monotonic() - t0, 1)})
-    p = Proxy(os.path.join(repo, 'clean.txt'))
-    ge.update_file_info(p)
-    rec('emblem follows the change', p.emblems == ['emblem-warning'], p.emblems)
+    for _ in range(40):
+        if uri_of('clean.txt') in invalidated:
+            break
+        yield 200
+    after = emblems(at('clean.txt'))
+    rec('a changed file gets its new emblem by itself (no F5)',
+        uri_of('clean.txt') in invalidated and after == ['emblem-warning'],
+        (after, round(time.monotonic() - t0, 1)))
 
-    # off: invalidates every tracked URI, emblems gone; file seen while off is remembered
     invalidated.clear()
     S.set_boolean('context-git-emblems', False)
-    yield 200
-    p = Proxy(os.path.join(repo, 'mod.txt'))
-    ge.update_file_info(p)
-    p2 = Proxy(os.path.join(repo, 'seen_while_off.txt'))
-    ge.update_file_info(p2)
-    tracked = ge._repo_files.get(repo, set())
-    rec('emblems off: invalidated + no emblem',
-        bool(invalidated) and p.emblems == [] and not ge._monitors, (len(invalidated), p.emblems))
-    rec('file seen while off is tracked', p2.get_uri() in tracked)
+    yield 500
+    rec('emblems off: asked again, no emblem, nothing watched',
+        uri_of('mod.txt') in invalidated and emblems(at('mod.txt')) == []
+        and not any(r.monitors for r in ge._repos.values()), len(invalidated))
+    emblems(at('seen_while_off.txt'))
+    rec('file seen while off is remembered', uri_of('seen_while_off.txt') in ge._repos[repo].shown)
     invalidated.clear()
     S.set_boolean('context-git-emblems', True)
-    yield 200
-    rec('emblems on again: re-query includes the file seen while off',
-        any(p2.get_uri() in batch for batch in invalidated), len(invalidated))
+    yield 500
+    rec('emblems on again: it is asked for again', uri_of('seen_while_off.txt') in invalidated)
+    emblems(at('seen_while_off.txt'))
+    yield 3000
+    rec('... and then has its emblem', emblems(at('seen_while_off.txt')) == ['emblem-question'])
 
-    S.set_boolean('context-git-emblems', True)
     if os.environ.get('E2E_WINDOW') != '1':
         return
 
@@ -281,39 +289,44 @@ def steps():
         hits = [e for (path, e) in REAL_LOG if path == p]
         return (len(hits), hits[-1] if hits else None)
 
-    for _ in range(20):
-        if last('new.txt')[0]:
+    real = {'new.txt': ['emblem-question'], 'mod.txt': ['emblem-warning'],
+            'staged.txt': ['emblem-added'], 'sub': ['emblem-checked']}
+    def shown(name):
+        return states(last(name)[1])
+
+    for _ in range(30):
+        if all(shown(n) == e for n, e in real.items()):
             break
         yield 500
     rec('[window] Nautilus calls the plugin for real files',
         all(last(n)[0] for n in ('new.txt', 'mod.txt', 'staged.txt')),
         {n: last(n) for n in ('new.txt', 'mod.txt', 'staged.txt', 'sub')})
     rec('[window] real emblems',
-        last('new.txt')[1] == ['emblem-question'] and last('mod.txt')[1] == ['emblem-warning']
-        and last('staged.txt')[1] == ['emblem-added'] and last('sub')[1] == ['emblem-checked'],
+        shown('new.txt') == ['emblem-question'] and shown('mod.txt') == ['emblem-warning']
+        and shown('staged.txt') == ['emblem-added'] and shown('sub') == ['emblem-checked'],
         {n: last(n)[1] for n in ('new.txt', 'mod.txt', 'staged.txt', 'sub')})
     uri = Gio.File.new_for_path(os.path.join(repo, 'new.txt')).get_uri()
     rec('[window] lookup_for_uri works on a real file', Nautilus.FileInfo.lookup_for_uri(uri) is not None)
 
     n_before = last('new.txt')[0]
     subprocess.run(['git', '-C', repo, 'add', 'new.txt'], check=True)
-    for _ in range(12):
+    for _ in range(24):
         yield 500
-        if last('new.txt')[0] > n_before and last('new.txt')[1] == ['emblem-added']:
+        if last('new.txt')[0] > n_before and shown('new.txt') == ['emblem-added']:
             break
     rec('[window] git add -> emblem updates by itself (no F5)',
-        last('new.txt')[1] == ['emblem-added'], last('new.txt'))
+        shown('new.txt') == ['emblem-added'], last('new.txt'))
 
     n_before = last('mod.txt')[0]
     S.set_boolean('context-git-emblems', False)
     yield 1500
     rec('[window] key off -> Nautilus re-queries, emblem removed',
-        last('mod.txt')[0] > n_before and last('mod.txt')[1] == [], last('mod.txt'))
+        last('mod.txt')[0] > n_before and shown('mod.txt') == [], last('mod.txt'))
     n_before = last('mod.txt')[0]
     S.set_boolean('context-git-emblems', True)
     yield 1500
     rec('[window] key on -> emblem back without restart',
-        last('mod.txt')[0] > n_before and last('mod.txt')[1] == ['emblem-warning'], last('mod.txt'))
+        last('mod.txt')[0] > n_before and shown('mod.txt') == ['emblem-warning'], last('mod.txt'))
 
 
 def run():

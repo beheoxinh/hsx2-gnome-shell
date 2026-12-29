@@ -1,400 +1,638 @@
 # @@HEADER@@
 """Git status emblems for Nautilus (Tortoise-style).
 
-Shows overlay emblems on files/folders based on git status:
-  clean/tracked -> emblem-checked
-  modified      -> emblem-warning
-  staged        -> emblem-added
-  untracked     -> emblem-question
-  conflict      -> emblem-error
+Shows an emblem on files and folders in a git repository:
+  clean     -> emblem-checked
+  untracked -> emblem-question
+  staged    -> emblem-added
+  modified  -> emblem-warning
+  conflict  -> emblem-error
+A folder shows the last one of these found in it. Ignored files, and folders
+without anything git knows about, have none.
 
-Auto-refresh: Gio.FileMonitor (inotify) watches .git/ + the worktree root, so
-emblems follow git without F5.
-
-Nautilus only (the desktop has no emblems). On/off: key context-git-emblems;
-turning it off clears the emblems already shown.
+The desktop shows the same ones: app/gitStatus.js, app/gitEmblems.js and
+findGitPlace() in app/gitPaths.js follow the same rules; change both.
+On/off: key context-git-emblems, which applies at once.
 """
 # @@COMMON@@
+import re  # noqa: E402
 import time  # noqa: E402
 
 # Everything runs on Nautilus' main loop: no Python threads (nautilus-python
 # does not let them run reliably, and a lock shared with the UI thread can
-# freeze Nautilus). Background refreshes use Gio.Subprocess asynchronously.
-
-# Git status cache TTL per repo (seconds)
-STATUS_TTL = 1.0
-
-# Debounce for file-monitor events (seconds)
-MONITOR_DEBOUNCE = 1.0
-
-EMBLEM_CLEAN = 'emblem-checked'
-EMBLEM_MODIFIED = 'emblem-warning'
-EMBLEM_STAGED = 'emblem-added'
-EMBLEM_UNTRACKED = 'emblem-question'
-EMBLEM_CONFLICT = 'emblem-error'
-
-# Priority when a folder holds several states (high -> low)
-PRIORITY = {
-    EMBLEM_CONFLICT: 5,
-    EMBLEM_MODIFIED: 4,
-    EMBLEM_STAGED: 3,
-    EMBLEM_UNTRACKED: 2,
-    EMBLEM_CLEAN: 1,
-}
+# freeze Nautilus). So git only ever runs as an asynchronous Gio.Subprocess: a
+# file gets its emblem when the answer is there.
 
 SETTING_KEY = 'context-git-emblems'
 
+IGNORED, CLEAN, UNTRACKED, STAGED, MODIFIED, CONFLICT = range(6)
 
-def find_repo_root(path):
-    """Nearest repo root above path. Returns (repo_root, rel_path) or (None, None)."""
-    curr = os.path.abspath(path)
-    if os.path.isfile(curr):
-        curr = os.path.dirname(curr)
-    while curr:
-        git_dir = os.path.join(curr, '.git')
-        if os.path.exists(git_dir):
-            rel_full = os.path.relpath(os.path.abspath(path), curr)
-            return curr, rel_full
-        parent = os.path.dirname(curr)
-        if parent == curr:
-            break
-        curr = parent
-    return None, None
+# The other names are for icon themes without these emblems, such as Adwaita
+EMBLEMS = {
+    CLEAN: ('emblem-checked', 'emblem-ok-symbolic', 'object-select-symbolic'),
+    UNTRACKED: ('emblem-question', 'dialog-question-symbolic'),
+    STAGED: ('emblem-added', 'list-add-symbolic'),
+    MODIFIED: ('emblem-warning', 'dialog-warning-symbolic'),
+    CONFLICT: ('emblem-error', 'dialog-error-symbolic'),
+}
 
+SETTLE = 0.3
+# A repository that changes all the time is read for at most a tenth of the time
+REST_FACTOR = 10
+MIN_REST = 1.0
+TIMEOUT = 30
+# Files shown again after this time have git asked again: not every change is
+# in a folder that is followed.
+STALE = 5.0
+FOLDER_CACHE_TTL = 2.0
 
-def is_inside_git_dir(repo_root, abs_path):
-    try:
-        rel = os.path.relpath(abs_path, repo_root)
-    except ValueError:
-        return False
-    return rel == '.git' or rel.startswith('.git' + os.sep)
+MAX_REPOS = 50
+MAX_FILES = 5000  # in one repository
+MAX_FILES_TOTAL = 20000
+# Folders followed in one repository, the ones closest to its root first
+MAX_WATCHED = 500
+MAX_WATCHED_TOTAL = 4000
+MAX_WAITING = 200
 
-
-def parse_porcelain_z(output_bytes):
-    result = {}
-    entries = output_bytes.split(b'\x00')
-    for entry in entries:
-        if len(entry) < 4:
-            continue
-        try:
-            x = chr(entry[0])
-            y = chr(entry[1])
-            path = entry[3:].decode('utf-8', errors='surrogateescape')
-        except Exception:
-            continue
-        if ' -> ' in path:
-            path = path.rsplit(' -> ', 1)[1]
-        if path.startswith('"') and path.endswith('"'):
-            path = path[1:-1]
-        result[path] = (x, y)
-    return result
+STATUS = ['--no-optional-locks', '--work-tree=.', 'status', '--porcelain=v2', '--branch',
+          '--no-ahead-behind', '-z', '--no-renames', '--ignore-submodules=dirty',
+          '--untracked-files=normal', '--ignored=matching']
+FILTERS = ['config', '--show-scope', '--includes', '-z', '--get-regexp', r'^filter\.']
+FOLDERS = ['ls-tree', '-r', '-d', '--name-only', '-z', '--full-tree']
 
 
-def status_to_emblem(x, y):
-    xy = x + y
-    if xy in ('UU', 'AA', 'DD', 'UD', 'DU', 'AU', 'UA'):
-        return EMBLEM_CONFLICT
-    if xy == '??':
-        return EMBLEM_UNTRACKED
-    if xy == '!!':
+class StatusMap:
+    """The output of `git status`: paths are relative to the root, which is ''."""
+
+    def __init__(self, text):
+        self.commit = None
+        self.tracked = frozenset()  # folders with tracked files in them
+        self._files = {}
+        self._folders = {}  # the highest state below each folder
+        self._whole = {}  # folders listed without what is in them
+        fields = iter(text.split('\0'))
+        for line in fields:
+            kind = line[:1]
+            if kind == '#':
+                if line.startswith('# branch.oid ') and not line.endswith('(initial)'):
+                    self.commit = line.split(' ', 2)[2]
+            elif kind == '1':
+                self._add(line.split(' ', 8)[8], self._change(line))
+            elif kind == '2':
+                self._add(line.split(' ', 9)[9], self._change(line))
+                next(fields, None)  # the old name
+            elif kind == 'u':
+                self._add(line.split(' ', 10)[10], CONFLICT)
+            elif kind == '?':
+                self._add(line[2:], UNTRACKED)
+            elif kind == '!':
+                self._add(line[2:], IGNORED)
+
+    @staticmethod
+    def _change(line):
+        """"1 XY ...": X is the index, Y the working tree."""
+        return STAGED if line[3] == '.' else MODIFIED
+
+    def _add(self, path, state):
+        if path.endswith('/'):
+            path = path[:-1]
+            self._whole[path] = state
+        else:
+            self._files[path] = state
+        if state == IGNORED:
+            return
+        while path:
+            path = os.path.dirname(path)
+            if self._folders.get(path, IGNORED) >= state:
+                return  # and so are the folders above it
+            self._folders[path] = state
+
+    def get(self, path, is_folder):
+        """The state to show, or None."""
+        own = self._listed(path)
+        if own is not None:
+            return None if own == IGNORED else own
+        if not is_folder:
+            return CLEAN
+        clean = CLEAN if not path or path in self.tracked else None
+        return self._folders.get(path, clean)
+
+    def is_ignored(self, path):
+        return self._listed(path) == IGNORED
+
+    def folders(self):
+        """Where changes can be told apart: not in ignored folders, and an
+        untracked one only matters as a whole."""
+        return self.tracked | {path for path, state in self._whole.items() if state != IGNORED}
+
+    def _listed(self, path):
+        if path in self._files:
+            return self._files[path]
+        while path:
+            if path in self._whole:
+                return self._whole[path]
+            path = os.path.dirname(path)
         return None
-    if y in ('M', 'D', 'T'):
-        return EMBLEM_MODIFIED
-    if x in ('M', 'A', 'R', 'C', 'D', 'T'):
-        return EMBLEM_STAGED
-    return None
 
 
-GIT_STATUS = ['git', 'status', '--porcelain=v1', '-z', '-uall', '--ignored=no']
+def safe_config(filters):
+    """A repository can name programs that git runs while it only looks at
+    files. Its folder being shown is no reason to run any of them, so these
+    settings replace the ones of the repository. The user's own filters stay."""
+    drivers = {}
+    users = {}
+    fields = filters.split('\0')
+    for scope, item in zip(fields[::2], fields[1::2]):
+        key, newline, value = item.partition('\n')
+        if scope in ('system', 'global'):
+            users[key] = value if newline else 'true'
+        else:
+            drivers[key.rpartition('.')[0]] = True
+    config = [('core.fsmonitor', 'false')]
+    for driver in drivers:
+        for name, value in (('clean', ''), ('smudge', ''), ('process', ''), ('required', 'false')):
+            config.append((f'{driver}.{name}', users.get(f'{driver}.{name}', value)))
+    return config
 
 
-def _git_status(repo_root):
-    return subprocess.run(
-        GIT_STATUS,
-        cwd=repo_root,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.DEVNULL,
-        timeout=10,
-    ).stdout
+_KEPT_VARIABLE = re.compile(r'GIT_(CONFIG_(GLOBAL|SYSTEM|NOSYSTEM)|EXEC_PATH)$')
+
+
+def git_environ(root, config):
+    environ = {name: value for name, value in os.environ.items()
+               if not name.startswith('GIT_') or _KEPT_VARIABLE.match(name)}
+    environ.update({
+        'LC_ALL': 'C',
+        # never download what a partial clone left out
+        'GIT_NO_LAZY_FETCH': '1',
+        'GIT_ALLOW_PROTOCOL': 'none',
+        'GIT_LITERAL_PATHSPECS': '1',
+        # a broken repository must not pass for the one around it
+        'GIT_CEILING_DIRECTORIES': os.path.dirname(root),
+        'GIT_CONFIG_COUNT': str(len(config)),
+    })
+    for i, (key, value) in enumerate(config):
+        environ[f'GIT_CONFIG_KEY_{i}'] = key
+        environ[f'GIT_CONFIG_VALUE_{i}'] = value
+    return [f'{name}={value}' for name, value in environ.items()]
+
+
+def root_above(folder):
+    while not os.path.exists(os.path.join(folder, '.git')):
+        parent = os.path.dirname(folder)
+        if parent == folder:
+            return None
+        folder = parent
+    return folder
+
+
+def resolve_folder(folder):
+    """(the folder without links, the root of its repository or None)."""
+    try:
+        real = os.path.realpath(folder, strict=True)
+    except OSError:
+        return None, None
+    return real, root_above(real)
+
+
+def find_place(path, resolve=resolve_folder):
+    """(root, path in the repository, is a folder), or None outside of one and
+    inside of `.git`. A link in a repository is an entry of its own there;
+    elsewhere it stands for what it points to."""
+    folder, root = resolve(os.path.dirname(path))
+    if folder is None:
+        return None
+    own = os.path.normpath(os.path.join(folder, os.path.basename(path)))
+    is_link = os.path.islink(own)
+    is_folder = not is_link and os.path.isdir(own)
+    if is_folder and os.path.exists(os.path.join(own, '.git')):
+        root = own
+    if root is None:
+        if not is_link:
+            return None
+        try:
+            return find_place(os.path.realpath(own, strict=True), resolve)
+        except OSError:
+            return None
+    in_repo = '' if own == root else os.path.relpath(own, root)
+    if in_repo == '.git' or in_repo.startswith('.git/'):
+        return None
+    return root, in_repo, is_folder
+
+
+def git_directory(root):
+    """The folder with the data of the repository: its `.git`, or what that
+    file names in a linked worktree or submodule. None when unreadable."""
+    path = os.path.join(root, '.git')
+    if os.path.isdir(path):
+        return path
+    if not os.path.isfile(path):
+        return None
+    try:
+        with open(path, encoding='utf-8', errors='surrogateescape') as f:
+            target = re.match(r'gitdir: (.+)', f.readline())
+    except OSError:
+        return None
+    return os.path.normpath(os.path.join(root, target[1])) if target else None
+
+
+def autofs_folders():
+    """Mount points nothing is mounted on yet. A look inside would mount what
+    they stand for, and may wait for a server that is not there."""
+    last = {}
+    try:
+        with open('/proc/self/mountinfo', encoding='utf-8', errors='surrogateescape') as f:
+            for line in f:
+                fields = line.split(' ')
+                path = re.sub(r'\\(\d{3})', lambda m: chr(int(m[1], 8)), fields[4])
+                last[path] = fields[fields.index('-') + 1]
+    except (OSError, ValueError, IndexError):
+        pass
+    return {path for path, fs_type in last.items() if fs_type == 'autofs'}
+
+
+def matters(repo, path):
+    """Whether `path` can change the state of a file shown. In a repository
+    around many folders, such as one of the home folder, most changes cannot."""
+    # ignore rules and attributes reach into every folder below theirs
+    if os.path.basename(path) in ('.gitignore', '.gitattributes'):
+        return True
+    if repo.places is None:
+        shown = {path for path, _is_folder, _state in repo.shown.values()}
+        above = set()
+        for folder in shown:
+            while folder:
+                folder = os.path.dirname(folder)
+                if folder in above:
+                    break
+                above.add(folder)
+        repo.places = shown, above
+    shown, above = repo.places
+    if path in above:
+        return True
+    while path not in shown:
+        if not path:
+            return False
+        path = os.path.dirname(path)
+    return True
+
+
+def emblem_name(state):
+    names = EMBLEMS[state]
+    try:
+        from gi.repository import Gdk, Gtk
+        theme = Gtk.IconTheme.get_for_display(Gdk.Display.get_default())
+        return next((name for name in names if theme.has_icon(name)), None)
+    except Exception:
+        return names[0]
+
+
+class Repo:
+    def __init__(self, root):
+        self.root = root
+        self.shown = {}  # {uri: (path, is a folder, the state shown)}
+        self.places = None  # (paths shown, folders they are in), when asked
+        self.status = None
+        self.readable = None  # not known yet
+        self.read_at = None
+        self.rest_until = 0
+        self.timer = 0
+        self.reading = False
+        self.changed = False
+        self.monitors = {}
+        self.new_folders = set()
+        self.cancellable = Gio.Cancellable()
 
 
 class AlienwareGitStatusEmblems(GObject.GObject, Nautilus.InfoProvider):
     def __init__(self):
         super().__init__()
-        # {repo_root: (timestamp, status_dict)}
-        self._status_cache = {}
-        # {dir_path: repo_root or False}
-        self._repo_cache = {}
-        # URIs shown with an emblem: {repo_root: set(uri)}
-        self._repo_files = {}
-        # Strong refs to Gio.FileMonitor: {repo_root: [monitors]}
-        self._monitors = {}
-        # Debounce timer per repo: {repo_root: source_id}
-        self._debounce_ids = {}
-        # Async git refresh in flight: {repo_root: rerun_needed}
-        self._refreshing = {}
+        self._repos = {}  # {root: Repo}, the one used last at the end
+        self._folders = {}  # {folder: (time, resolve_folder(folder))}
+        self._autofs = (None, set())
+        self._waiting = {}  # {folder outside of a repository: (monitor, uris)}
+        self._queue = []
+        self._reading = None
         self._real_files_seen = False
         if SETTINGS is not None and _SCHEMA.has_key(SETTING_KEY):
             SETTINGS.connect(f'changed::{SETTING_KEY}', self._on_setting_changed)
 
-    # ---------- on/off ----------
-
-    def _on_setting_changed(self, *_args):
-        """Re-query every file seen so emblems appear/disappear at once."""
-        uris = [u for s in self._repo_files.values() for u in s]
-        if not enabled(SETTING_KEY):
-            self._status_cache.clear()
-            self._drop_monitors()
-        self._invalidate_uris(uris)
-
-    def _drop_monitors(self, repo_root=None):
-        repos = [repo_root] if repo_root else list(self._monitors)
-        for repo in repos:
-            for m in self._monitors.pop(repo, []):
-                try:
-                    m.cancel()
-                except Exception:
-                    pass
-            sid = self._debounce_ids.pop(repo, None)
-            if sid:
-                GLib.source_remove(sid)
-
-    # ---------- repo / status ----------
-
-    def _get_repo_root(self, abs_path):
-        check = abs_path if os.path.isdir(abs_path) else os.path.dirname(abs_path)
-        if check in self._repo_cache:
-            cached = self._repo_cache[check]
-            if cached is False:
-                return None, None
-            try:
-                rel = os.path.relpath(abs_path, cached)
-            except ValueError:
-                return None, None
-            return cached, rel
-        repo, rel = find_repo_root(abs_path)
-        self._repo_cache[check] = repo if repo else False
-        if len(self._repo_cache) > 2000:
-            self._repo_cache.clear()
-        return repo, rel
-
-    def _get_status(self, repo_root):
-        now = time.monotonic()
-        if repo_root in self._status_cache:
-            ts, data = self._status_cache[repo_root]
-            if now - ts < STATUS_TTL:
-                return data
-        try:
-            data = parse_porcelain_z(_git_status(repo_root))
-        except Exception:
-            data = {}
-        self._status_cache[repo_root] = (now, data)
-        return data
-
-    # ---------- file monitor (inotify) ----------
-
-    def _ensure_monitor(self, repo_root):
-        """One set of monitors per repo: .git/ plus the worktree root."""
-        if repo_root in self._monitors:
-            return
-        monitors = []
-        try:
-            git_dir = Gio.File.new_for_path(os.path.join(repo_root, '.git'))
-            # .git can be a file (worktree/submodule): follow gitdir:
-            if os.path.isfile(os.path.join(repo_root, '.git')):
-                try:
-                    with open(os.path.join(repo_root, '.git')) as f:
-                        content = f.read().strip()
-                        if content.startswith('gitdir:'):
-                            git_path = os.path.join(repo_root, content[7:].strip())
-                            git_dir = Gio.File.new_for_path(git_path)
-                except Exception:
-                    pass
-            m1 = git_dir.monitor_directory(Gio.FileMonitorFlags.NONE, None)
-            m1.connect('changed', self._on_repo_changed, repo_root)
-            monitors.append(m1)
-
-            root = Gio.File.new_for_path(repo_root)
-            m2 = root.monitor_directory(Gio.FileMonitorFlags.NONE, None)
-            m2.connect('changed', self._on_repo_changed, repo_root)
-            monitors.append(m2)
-        except Exception:
-            pass
-        # Store even a partial/empty set so a failing repo is not retried on
-        # every file Nautilus asks about.
-        self._monitors[repo_root] = monitors
-
-    def _on_repo_changed(self, monitor, file, other_file, event_type, repo_root):
-        if event_type == Gio.FileMonitorEvent.CHANGES_DONE_HINT:
-            return
-        # git touches .git/index.lock on every `git status`: ignore our own runs.
-        if file is not None and file.get_basename() == 'index.lock':
-            return
-        old_id = self._debounce_ids.get(repo_root)
-        if old_id:
-            GLib.source_remove(old_id)
-        self._debounce_ids[repo_root] = GLib.timeout_add(
-            int(MONITOR_DEBOUNCE * 1000), self._on_debounce_fire, repo_root)
-
-    def _on_debounce_fire(self, repo_root):
-        self._debounce_ids.pop(repo_root, None)
-        self._refresh_repo(repo_root)
-        return False
-
-    def _refresh_repo(self, repo_root):
-        """Run `git status` asynchronously; invalidate the repo's files when
-        the result changed. One run per repo at a time."""
-        if repo_root in self._refreshing:
-            self._refreshing[repo_root] = True  # run again when this one ends
-            return
-        try:
-            launcher = Gio.SubprocessLauncher.new(
-                Gio.SubprocessFlags.STDOUT_PIPE | Gio.SubprocessFlags.STDERR_SILENCE)
-            launcher.set_cwd(repo_root)
-            proc = launcher.spawnv(GIT_STATUS)
-        except Exception:
-            return
-        self._refreshing[repo_root] = False
-        proc.communicate_async(None, None, self._on_refresh_done, repo_root)
-
-    def _on_refresh_done(self, proc, res, repo_root):
-        rerun = self._refreshing.pop(repo_root, False)
-        try:
-            _ok, stdout, _err = proc.communicate_finish(res)
-            ok = proc.get_successful()
-            raw = stdout.get_data() if stdout is not None else b''
-        except Exception:
-            ok, raw = False, b''
-        if ok and enabled(SETTING_KEY):
-            new_data = parse_porcelain_z(bytes(raw))
-            old_entry = self._status_cache.get(repo_root)
-            old_data = old_entry[1] if old_entry else None
-            self._status_cache[repo_root] = (time.monotonic(), new_data)
-            if new_data != old_data:
-                self._invalidate_uris(list(self._repo_files.get(repo_root, ())))
-        if rerun:
-            self._refresh_repo(repo_root)
-
-    def _invalidate_uris(self, uris):
-        # lookup_for_uri jumps through a function pointer Nautilus sets only
-        # once its NautilusFile class exists; calling it earlier segfaults.
-        # Any real FileInfo handed to update_file_info proves it is set.
-        if not self._real_files_seen:
-            return False
-        for uri in uris:
-            try:
-                f = Nautilus.FileInfo.lookup_for_uri(uri)
-                if f is not None:
-                    f.invalidate_extension_info()
-            except Exception:
-                pass
-        return False
-
-    def _track_file(self, repo_root, file, watch=True):
-        try:
-            uri = file.get_uri()
-            if not uri:
-                return
-            s = self._repo_files.get(repo_root)
-            if s is None:
-                if len(self._repo_files) > 50:
-                    # Drop the oldest repo (monitors + files)
-                    oldest = next(iter(self._repo_files))
-                    self._repo_files.pop(oldest, None)
-                    self._drop_monitors(oldest)
-                s = set()
-                self._repo_files[repo_root] = s
-            s.add(uri)
-            if len(s) > 5000:
-                s.clear()
-        except Exception:
-            pass
-        if watch:
-            self._ensure_monitor(repo_root)
-
-    # ---------- emblem logic ----------
-
-    def _emblem_for_file(self, repo_root, rel_path, status):
-        if rel_path in status:
-            x, y = status[rel_path]
-            emb = status_to_emblem(x, y)
-            if emb:
-                return emb
-            return EMBLEM_CLEAN
-        return EMBLEM_CLEAN
-
-    def _emblem_for_dir(self, repo_root, rel_path, status):
-        if rel_path == '.':
-            prefix = ''
-            is_root = True
-        else:
-            prefix = rel_path + '/'
-            is_root = False
-        best = None
-        best_prio = 0
-        has_tracked = False
-        for p, (x, y) in status.items():
-            if is_root or p == rel_path or p.startswith(prefix):
-                emb = status_to_emblem(x, y)
-                if emb:
-                    pr = PRIORITY.get(emb, 0)
-                    if pr > best_prio:
-                        best_prio = pr
-                        best = emb
-                else:
-                    has_tracked = True
-        if best:
-            return best
-        if is_root or has_tracked:
-            return EMBLEM_CLEAN
-        try:
-            out = subprocess.run(
-                ['git', 'ls-files', '--', rel_path if not is_root else '.'],
-                cwd=repo_root,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.DEVNULL,
-                timeout=5,
-            ).stdout
-            if out.strip():
-                return EMBLEM_CLEAN
-        except Exception:
-            pass
-        return None
-
     def update_file_info(self, file):
         try:
-            if not self._real_files_seen and isinstance(file, Nautilus.FileInfo):
-                self._real_files_seen = True
-            on = enabled(SETTING_KEY)
-            location = file.get_location()
-            if not location:
-                return Nautilus.OperationResult.COMPLETE
-            abs_path = location.get_path()
-            if not abs_path:
-                return Nautilus.OperationResult.COMPLETE
-            repo_root, rel_path = self._get_repo_root(abs_path)
-            if not repo_root:
-                return Nautilus.OperationResult.COMPLETE
-            if is_inside_git_dir(repo_root, abs_path):
-                return Nautilus.OperationResult.COMPLETE
-            if not on:
-                # Remember the file (no git call, no monitor) so turning the
-                # key back on can show its emblem without F5.
-                self._track_file(repo_root, file, watch=False)
-                return Nautilus.OperationResult.COMPLETE
-            status = self._get_status(repo_root)
-            self._track_file(repo_root, file)
-            if os.path.abspath(abs_path) == os.path.abspath(repo_root):
-                emb = self._emblem_for_dir(repo_root, '.', status)
-            elif file.is_directory():
-                emb = self._emblem_for_dir(repo_root, rel_path, status)
-            else:
-                emb = self._emblem_for_file(repo_root, rel_path, status)
-            if emb:
-                file.add_emblem(emb)
-        except Exception:
-            pass
+            self._update(file)
+        except Exception as e:
+            print(f'git emblems: {type(e).__name__}: {e}')
         return Nautilus.OperationResult.COMPLETE
 
     def cancel_update(self, provider, handle):
         pass
+
+    def _update(self, file):
+        if not self._real_files_seen and isinstance(file, Nautilus.FileInfo):
+            self._real_files_seen = True
+        uri = file.get_uri()
+        # other places can have a path too, but every look at one may be slow
+        path = local_path(file) if uri and uri.startswith('file:') else None
+        if not path or self._is_autofs(path):
+            return
+        on = enabled(SETTING_KEY)
+        place = find_place(path, self._resolve_folder)
+        if place is None:
+            if on:
+                self._wait_for_repo(path, uri)
+            return
+        root, in_repo, is_folder = place
+        repo = self._repos.pop(root, None)
+        if repo is None:
+            repo = Repo(root)
+            self._forget_old_repos()
+        self._repos[root] = repo
+        state = repo.status.get(in_repo, is_folder) if on and repo.status else None
+        # Also remembered while off, so that turning it on shows the emblem
+        old = repo.shown.pop(uri, None)
+        repo.shown[uri] = (in_repo, is_folder, state)
+        if old is None or old[0] != in_repo:
+            repo.places = None
+        if len(repo.shown) > MAX_FILES:
+            repo.shown.pop(next(iter(repo.shown)))
+            repo.places = None
+        if state is not None:
+            name = emblem_name(state)
+            if name:
+                file.add_emblem(name)
+        if on and (repo.read_at is None or time.monotonic() - repo.read_at > STALE):
+            self._schedule(repo, 0)
+
+    def _forget_old_repos(self):
+        """Drops the ones not used for the longest, to make room."""
+        files = sum(len(repo.shown) for repo in self._repos.values())
+        while self._repos and (len(self._repos) >= MAX_REPOS or files > MAX_FILES_TOTAL):
+            repo = self._repos.pop(next(iter(self._repos)))
+            files -= len(repo.shown)
+            self._stop(repo)
+
+    def _on_setting_changed(self, *_args):
+        uris = [uri for repo in self._repos.values() for uri in repo.shown]
+        if not enabled(SETTING_KEY):
+            for root, repo in list(self._repos.items()):
+                self._stop(repo)
+                self._repos[root] = fresh = Repo(root)
+                fresh.shown = repo.shown
+            for monitor, _uris in self._waiting.values():
+                monitor.cancel()
+            self._waiting.clear()
+        self._invalidate(uris)
+
+    # ---------- where a file is ----------
+
+    def _is_autofs(self, path):
+        now = time.monotonic()
+        read_at, folders = self._autofs
+        if read_at is None or now - read_at > FOLDER_CACHE_TTL:
+            folders = autofs_folders()
+            self._autofs = (now, folders)
+        return path in folders
+
+    def _resolve_folder(self, folder):
+        """All files of a folder are asked for one after another."""
+        now = time.monotonic()
+        cached = self._folders.get(folder)
+        if cached and now - cached[0] < FOLDER_CACHE_TTL:
+            return cached[1]
+        if len(self._folders) > 1000:
+            self._folders.clear()
+        found = resolve_folder(folder)
+        self._folders[folder] = (now, found)
+        return found
+
+    def _wait_for_repo(self, path, uri):
+        """A folder can become a repository at any time."""
+        for folder in (os.path.dirname(path), path):
+            entry = self._waiting.pop(folder, None)
+            if entry is None:
+                if not os.path.isdir(folder):
+                    continue
+                monitor = self._monitor(folder, self._on_waiting_event, folder)
+                if monitor is None:
+                    continue
+                entry = (monitor, {})
+            self._waiting[folder] = entry
+            entry[1][uri] = True
+            if len(entry[1]) > MAX_FILES:
+                entry[1].pop(next(iter(entry[1])))
+        while len(self._waiting) > MAX_WAITING:
+            self._waiting.pop(next(iter(self._waiting)))[0].cancel()
+
+    def _on_waiting_event(self, file, _event, folder):
+        if file.get_basename() != '.git' or folder not in self._waiting:
+            return
+        monitor, uris = self._waiting.pop(folder)
+        monitor.cancel()
+        self._folders.clear()
+        self._invalidate(list(uris))
+
+    # ---------- changes ----------
+
+    def _monitor(self, folder, on_event, *args):
+        def changed(monitor, file, _other, event):
+            # CHANGED is followed by CHANGES_DONE_HINT
+            if event != Gio.FileMonitorEvent.CHANGED and not monitor.is_cancelled():
+                on_event(file, event, *args)
+        try:
+            monitor = Gio.File.new_for_path(folder).monitor_directory(Gio.FileMonitorFlags.NONE, None)
+        except GLib.Error:
+            return None
+        monitor.connect('changed', changed)
+        return monitor
+
+    def _watch(self, repo):
+        def absolute(path):
+            return os.path.join(repo.root, path) if path else repo.root
+
+        repo.new_folders = {path for path in repo.new_folders
+                            if not (repo.status and repo.status.is_ignored(path)) and
+                            os.path.isdir(absolute(path))}
+        folders = repo.new_folders | (repo.status.folders() if repo.status else set())
+        git_dir = git_directory(repo.root)
+        others = sum(len(other.monitors) for other in self._repos.values() if other is not repo)
+        limit = min(MAX_WATCHED, max(2, MAX_WATCHED_TOTAL - others))
+        wanted = {}
+        for path in [git_dir, repo.root, *map(absolute, sorted(folders, key=lambda path: path.count('/')))]:
+            if len(wanted) >= limit:
+                break
+            # A deleted folder cannot be watched: GIO would look for it every
+            # few seconds.
+            if path and os.path.isdir(path):
+                wanted[path] = True
+        for path in [path for path in repo.monitors if path not in wanted]:
+            repo.monitors.pop(path).cancel()
+        for path in wanted:
+            if path not in repo.monitors:
+                on_event = self._on_git_event if path == git_dir else self._on_file_event
+                monitor = self._monitor(path, on_event, repo)
+                if monitor is not None:
+                    repo.monitors[path] = monitor
+
+    def _on_git_event(self, file, _event, repo):
+        # locks come and go around every change, which has an event of its own
+        if not file.get_basename().endswith('.lock'):
+            self._schedule(repo)
+
+    def _on_file_event(self, file, event, repo):
+        if file.get_basename() == '.git':
+            self._folders.clear()
+            uris = list(repo.shown)
+            if not os.path.exists(os.path.join(repo.root, '.git')):
+                self._stop(repo)
+                self._repos.pop(repo.root, None)
+                self._invalidate(uris)
+                return
+        path = file.get_path()
+        in_repo = os.path.relpath(path, repo.root)
+        if in_repo != '.':  # the folder of the repository itself
+            if repo.status and repo.status.is_ignored(in_repo) or not matters(repo, in_repo):
+                return
+            if (event == Gio.FileMonitorEvent.CREATED and len(repo.new_folders) < MAX_WATCHED
+                    and in_repo != '.git' and os.path.isdir(path)):
+                repo.new_folders.add(in_repo)
+        self._schedule(repo)
+
+    # ---------- git ----------
+
+    def _schedule(self, repo, settle=SETTLE):
+        repo.changed = True
+        if repo.timer or repo.reading or repo.readable is False or repo.cancellable.is_cancelled():
+            return
+        rest = repo.rest_until - time.monotonic()
+        repo.timer = GLib.timeout_add(int(max(settle, rest) * 1000), self._on_timer, repo)
+
+    def _on_timer(self, repo):
+        repo.timer = 0
+        repo.reading = True
+        self._queue.append(repo)
+        self._read_next()
+        return GLib.SOURCE_REMOVE
+
+    def _read_next(self):
+        """One repository at a time."""
+        while self._reading is None and self._queue:
+            repo = self._queue.pop(0)
+            if repo.cancellable.is_cancelled():
+                continue
+            self._reading = repo
+            repo.changed = False
+            repo.started = time.monotonic()
+            if repo.readable:
+                self._read_filters(repo)
+            else:
+                Gio.File.new_for_path(repo.root).query_filesystem_info_async(
+                    'filesystem::remote', GLib.PRIORITY_LOW, repo.cancellable,
+                    self._on_filesystem_known, repo)
+
+    def _on_filesystem_known(self, file, result, repo):
+        try:
+            remote = file.query_filesystem_info_finish(result).get_attribute_boolean('filesystem::remote')
+        except GLib.Error:
+            remote = False
+        repo.readable = not remote
+        if remote:
+            self._finish(repo, None)
+        else:
+            self._read_filters(repo)
+
+    def _read_filters(self, repo):
+        if repo.cancellable.is_cancelled():
+            self._finish(repo, None)
+            return
+        self._git(repo, FILTERS, [], self._read_status, accepted=(0, 1))
+
+    def _read_status(self, repo, output):
+        # a name that is no UTF-8 could not be replaced, so it is an error here
+        config = safe_config(output.decode('utf-8'))
+        self._git(repo, [*STATUS, '--'], config, self._read_folders, config)
+
+    def _read_folders(self, repo, output, config):
+        status = StatusMap(os.fsdecode(output))
+        if status.commit is None:
+            self._finish(repo, status)
+        elif repo.status and repo.status.commit == status.commit:
+            status.tracked = repo.status.tracked
+            self._finish(repo, status)
+        else:
+            self._git(repo, [*FOLDERS, status.commit], config, self._add_folders, status)
+
+    def _add_folders(self, repo, output, status):
+        status.tracked = frozenset(filter(None, os.fsdecode(output).split('\0')))
+        self._finish(repo, status)
+
+    def _git(self, repo, args, config, then, *data, accepted=(0,)):
+        """Runs git and calls then(repo, output, *data)."""
+        timer = 0
+
+        def on_timeout(process):
+            nonlocal timer
+            timer = 0
+            process.force_exit()
+            return GLib.SOURCE_REMOVE
+
+        def on_done(process, result):
+            if timer:
+                GLib.source_remove(timer)
+            try:
+                _ok, output, _errors = process.communicate_finish(result)
+                if not process.get_if_exited() or process.get_exit_status() not in accepted:
+                    raise ValueError('git failed')
+                then(repo, output.get_data() or b'', *data)
+            except (GLib.Error, ValueError):
+                # git does not take it for a repository, or refuses to read it
+                process.force_exit()
+                self._finish(repo, None)
+
+        try:
+            launcher = Gio.SubprocessLauncher.new(
+                Gio.SubprocessFlags.STDOUT_PIPE | Gio.SubprocessFlags.STDERR_SILENCE)
+            launcher.set_cwd(repo.root)
+            launcher.set_environ(git_environ(repo.root, config))
+            process = launcher.spawnv(['git', *args])
+        except (GLib.Error, ValueError):
+            self._finish(repo, None)
+            return
+        timer = GLib.timeout_add_seconds(TIMEOUT, on_timeout, process)
+        process.communicate_async(None, repo.cancellable, on_done)
+
+    def _finish(self, repo, status):
+        if self._reading is repo:
+            self._reading = None
+        repo.reading = False
+        if not repo.cancellable.is_cancelled():
+            repo.status = status
+            repo.read_at = time.monotonic()
+            repo.rest_until = repo.read_at + max(MIN_REST, (repo.read_at - repo.started) * REST_FACTOR)
+            if repo.readable:
+                self._watch(repo)
+            self._invalidate([uri for uri, (path, is_folder, state) in repo.shown.items()
+                              if (status.get(path, is_folder) if status else None) != state])
+            if repo.changed:
+                self._schedule(repo)
+        self._read_next()
+
+    def _stop(self, repo):
+        repo.cancellable.cancel()
+        if repo.timer:
+            GLib.source_remove(repo.timer)
+        repo.timer = 0
+        for monitor in repo.monitors.values():
+            monitor.cancel()
+        repo.monitors.clear()
+
+    def _invalidate(self, uris):
+        """Has Nautilus ask again for these files."""
+        # lookup_for_uri jumps through a function pointer Nautilus sets only
+        # once its NautilusFile class exists; calling it earlier segfaults.
+        # Any real FileInfo handed to update_file_info proves it is set.
+        if not self._real_files_seen:
+            return
+        for uri in uris:
+            file = Nautilus.FileInfo.lookup_for_uri(uri)
+            if file is not None:
+                file.invalidate_extension_info()

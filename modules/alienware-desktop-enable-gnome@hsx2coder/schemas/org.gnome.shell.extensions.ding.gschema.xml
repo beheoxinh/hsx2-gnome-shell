@@ -203,7 +203,7 @@
     <key type="b" name="context-git-emblems">
         <default>true</default>
         <summary>Git status emblems</summary>
-        <description>Shows git status emblems on files and folders in Nautilus (Nautilus only; the desktop has no emblems).</description>
+        <description>Shows git status emblems on files and folders, on the desktop and in Nautilus.</description>
     </key>
     <key type="b" name="context-git-ui">
         <default>true</default>

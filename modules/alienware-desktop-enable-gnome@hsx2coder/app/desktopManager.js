@@ -45,8 +45,11 @@ const SignalManager = imports.signalManager;
 const FileUtils = imports.fileUtils;
 const FileProgressManager = imports.fileProgressManager;
 const LocalFileOps = imports.localFileOps;
+const NewNames = imports.newNames;
 const CutIcon = imports.cutIcon;
 const Captions = imports.captions;
+const GitStatus = imports.gitStatus;
+const GitEmblems = imports.gitEmblems;
 
 const Gettext = imports.gettext.domain('ding');
 
@@ -281,6 +284,9 @@ var DesktopManager = class {
                 }
             },
         });
+        this.gitEmblems = new GitEmblems.GitEmblems();
+        this._gitStatus = new GitStatus.GitStatus(() => this._showGitStates());
+        Prefs.desktopSettings.connect('changed::context-git-emblems', () => this._followGit());
         this._createGridWindows();
 
         DBusUtils.NautilusFileOperations2.connectToProxy('g-properties-changed', this._undoStatusChanged.bind(this));
@@ -309,6 +315,7 @@ var DesktopManager = class {
             this._sigtermID = signalAdd(GLib.PRIORITY_DEFAULT, 15, () => {
                 GLib.source_remove(this._sigtermID);
                 this.captions.destroy();
+                this._gitStatus.destroy();
                 this._keepCaptionPlaces([]);
                 for (let desktop of this._desktops) {
                     desktop.destroy();
@@ -426,6 +433,22 @@ var DesktopManager = class {
         this.captions.followFolders(this._everyItem()
             .filter(item => item.isDirectory)
             .map(item => ({uri: item.uri, file: item.file, id: item.folderId})));
+    }
+
+    /* The git emblems, as in Nautilus: files and folders only, not the icons
+     * for Home, Trash, drives and stacks. */
+    _followGit() {
+        const shown = Prefs.desktopSettings.get_boolean('context-git-emblems');
+        this._gitStatus.sync(shown
+            ? this._everyItem().filter(item => !item.isSpecial && !item.isStackMarker)
+                .map(item => ({uri: item.uri, file: item.file}))
+            : []);
+        this._showGitStates();
+    }
+
+    _showGitStates() {
+        for (const item of this._everyItem())
+            item.setGitState(this._gitStatus.getState(item.uri));
     }
 
     // For when the size of the cells changes
@@ -871,13 +894,16 @@ var DesktopManager = class {
         this._syncNextBackgroundMenuItem();
         this._syncGitUiMenuItem();
         let templates = this.templatesMonitor.createMenu();
+        // A replaced submenu is not destroyed by GTK: its window would stay.
+        this._newDocumentItem.get_submenu()?.destroy();
         if (templates === null) {
             this._newDocumentItem.hide();
         } else {
             this._newDocumentItem.set_submenu(templates);
             this._newDocumentItem.show_all();
         }
-        this._pasteMenuItem.set_sensitive(false);
+        this._setPasteSensitive(false);
+        this._pasteLinkMenuItem.visible = Prefs.nautilusSettings.get_boolean('show-create-link');
         this._syncUndoRedo();
         this._updateClipBoard();
     }
@@ -941,7 +967,48 @@ var DesktopManager = class {
             this._isCut = isCut;
             this._clipboardFiles = files;
         }
-        this._pasteMenuItem.set_sensitive(valid);
+        this._setPasteSensitive(valid);
+    }
+
+    _setPasteSensitive(sensitive) {
+        this._pasteMenuItem.set_sensitive(sensitive);
+        this._pasteLinkMenuItem.set_sensitive(sensitive);
+    }
+
+    // Reads the clipboard, then tells whether it holds files.
+    withClipboardFiles(callback) {
+        this._updateClipBoard(() => callback(this._clipboardFiles !== null));
+    }
+
+    pasteInto(folder) {
+        this._updateClipBoard(() => this._doPaste(this._clipboardFiles, this._isCut, folder));
+    }
+
+    // "Move to…" and "Copy to…"
+    transferFiles(uris, folder, isCut) {
+        this._doPaste(uris, isCut, folder);
+    }
+
+    // Links on the desktop to `uris`, named as Nautilus names them.
+    createLinks(uris) {
+        const folder = this._desktopDir.get_path();
+        for (const uri of uris ?? []) {
+            const target = Gio.File.new_for_uri(uri).get_path();
+            if (target === null)
+                continue;
+            const path = NewNames.freePath(folder, NewNames.linkName(GLib.path_get_basename(target)));
+            try {
+                Gio.File.new_for_path(path).make_symbolic_link(target, null);
+            } catch (e) {
+                console.error(e, `Cannot link to ${target}`);
+                this.dbusManager?.doNotify(_('Could not create the link'), e.message);
+            }
+        }
+    }
+
+    showDesktopProperties() {
+        DBusUtils.RemoteFileOperations.ShowItemPropertiesRemote(
+            [this._desktopDir.get_uri()], Gtk.get_current_event_time());
     }
 
     _consumeCutClipboard(files) {
@@ -953,7 +1020,7 @@ var DesktopManager = class {
         if (this._isCut && this._clipboardFiles?.join('\n') === files.join('\n')) {
             this._isCut = false;
             this._clipboardFiles = null;
-            this._pasteMenuItem.set_sensitive(false);
+            this._setPasteSensitive(false);
         }
         DBusUtils.extensionControl.activate_action('consumeCut', new GLib.Variant('as', files));
     }
@@ -1173,13 +1240,34 @@ var DesktopManager = class {
         } else if (isCtrl && ((symbol == Gdk.KEY_X) || (symbol == Gdk.KEY_x))) {
             this.doCut();
             return true;
+        } else if (isCtrl && isShift && ((symbol == Gdk.KEY_M) || (symbol == Gdk.KEY_m))) {
+            this.createLinks(selection?.filter(i => !i.isSpecial && !i.isStackMarker).map(i => i.uri));
+            return true;
+        } else if (isCtrl && ((symbol == Gdk.KEY_M) || (symbol == Gdk.KEY_m))) {
+            this._updateClipBoard(() => this.createLinks(this._clipboardFiles));
+            return true;
+        } else if (isCtrl && (symbol == Gdk.KEY_period)) {
+            const [item] = selection?.length === 1 ? selection : [];
+            DesktopIconsUtil.launchTerminal(
+                (item?.isDirectory && item.path) || this._desktopDir.get_path(), null);
+            return true;
         } else if (isCtrl && ((symbol == Gdk.KEY_V) || (symbol == Gdk.KEY_v))) {
             // the clipboard read is asynchronous now: paste once it completes
             this._updateClipBoard(() => this._doPaste());
             return true;
-        } else if (isAlt && (symbol == Gdk.KEY_Return)) {
-            let currentSelection = this.getCurrentSelection(true);
-            DBusUtils.RemoteFileOperations.ShowItemPropertiesRemote(currentSelection, event.get_time());
+        } else if (isCtrl && isShift && ((symbol == Gdk.KEY_I) || (symbol == Gdk.KEY_i))) {
+            this._invertSelection();
+            return true;
+        } else if ((isAlt && (symbol == Gdk.KEY_Return)) ||
+                   (isCtrl && ((symbol == Gdk.KEY_I) || (symbol == Gdk.KEY_i)))) {
+            // with nothing selected: the desktop folder itself, as in Nautilus
+            DBusUtils.RemoteFileOperations.ShowItemPropertiesRemote(
+                this.getCurrentSelection(true) ?? [this._desktopDir.get_uri()], event.get_time());
+            return true;
+        } else if (isCtrl && ((symbol == Gdk.KEY_O) || (symbol == Gdk.KEY_o))) {
+            if (selection) {
+                this.fileItemMenu._doMultiOpen();
+            }
             return true;
         } else if (symbol == Gdk.KEY_Return) {
             if (selection && (selection.length == 1)) {
@@ -1206,7 +1294,8 @@ var DesktopManager = class {
         } else if (isCtrl && ((symbol == Gdk.KEY_A) || (symbol == Gdk.KEY_a))) {
             this._selectAll();
             return true;
-        } else if (symbol == Gdk.KEY_F5) {
+        } else if ((symbol == Gdk.KEY_F5) || (isCtrl && ((symbol == Gdk.KEY_R) || (symbol == Gdk.KEY_r)))) {
+            this._gitStatus.refresh();
             this._updateDesktop().catch(e => {
                 print(`Exception while updating Desktop after pressing F5: ${e.message}\n${e.stack}`);
             });
@@ -1411,6 +1500,7 @@ var DesktopManager = class {
                     print(`Exception resizing desktop window from Refresh: ${err.message}`);
                 }
             }
+            this._gitStatus.refresh();
             this._updateDesktop().catch(e => {
                 print(`Exception while updating Desktop after Refresh: ${e.message}\n${e.stack}`);
             });
@@ -1431,6 +1521,10 @@ var DesktopManager = class {
         this._pasteMenuItem = this._createIconMenuItem(_('Paste'), 'edit-paste-symbolic');
         this._pasteMenuItem.connect('activate', () => this._doPaste());
         this._menu.add(this._pasteMenuItem);
+
+        this._pasteLinkMenuItem = this._createIconMenuItem(_('Paste as Link'), 'insert-link-symbolic');
+        this._pasteLinkMenuItem.connect('activate', () => this.createLinks(this._clipboardFiles));
+        this._menu.add(this._pasteLinkMenuItem);
 
         this._undoMenuItem = this._createIconMenuItem(_('Undo'), 'edit-undo-symbolic');
         this._undoMenuItem.connect('activate', () => this._doUndo());
@@ -1492,6 +1586,16 @@ var DesktopManager = class {
         this._showDesktopInFilesMenuItem = this._createIconMenuItem(_('Show Desktop in Files'), 'folder-open-symbolic');
         this._showDesktopInFilesMenuItem.connect('activate', () => this._onOpenDesktopInFilesClicked());
         this._menu.add(this._showDesktopInFilesMenuItem);
+
+        const openWith = this._createIconMenuItem(_('Open Desktop With…'), 'document-open-symbolic');
+        openWith.connect('activate', () => this.fileItemMenu.openWith([this._desktopDir], 'inode/directory', null));
+        this._menu.add(openWith);
+
+        this._menu.add(new Gtk.SeparatorMenuItem());
+
+        const properties = this._createIconMenuItem(_('Desktop Properties'), 'document-properties-symbolic');
+        properties.connect('activate', () => this.showDesktopProperties());
+        this._menu.add(properties);
 
         this._menu.show_all();
         this._prepareMenu();
@@ -1595,16 +1699,32 @@ var DesktopManager = class {
         }
     }
 
+    _invertSelection() {
+        for (const fileItem of this._fileList) {
+            const selected = fileItem.isSelected || fileItem.isKeyboardSelected;
+            fileItem.isKeyboardSelected = false;
+            if (selected) {
+                fileItem.unsetSelected();
+            } else if (fileItem.isAllSelectable) {
+                fileItem.setSelected();
+            }
+        }
+    }
+
     _onOpenDesktopInFilesClicked() {
+        this.openFolder(this._desktopDir);
+    }
+
+    openFolder(folder) {
         const context = Gdk.Display.get_default().get_app_launch_context();
         context.set_timestamp(Gtk.get_current_event_time());
-        Gio.AppInfo.launch_default_for_uri_async(this._desktopDir.get_uri(),
+        Gio.AppInfo.launch_default_for_uri_async(folder.get_uri(),
             context, null,
             (source, result) => {
                 try {
                     Gio.AppInfo.launch_default_for_uri_finish(result);
                 } catch (e) {
-                    console.log(`Error opening Desktop in Files: ${e.message}`);
+                    console.log(`Error opening ${folder.get_path()} in Files: ${e.message}`);
                 }
             }
         );
@@ -1615,39 +1735,40 @@ var DesktopManager = class {
         DesktopIconsUtil.launchTerminal(desktopPath, null);
     }
 
-    async _doPaste() {
-        if (this._clipboardFiles === null)
+    // Copies or moves `files` (URIs) into `folder`: by default what the
+    // clipboard holds, to the desktop.
+    async _doPaste(files = this._clipboardFiles, isCut = this._isCut, folder = this._desktopDir) {
+        if (!files?.length)
             return;
 
-        const desktopDir = this._desktopDir.get_uri();
+        const folderUri = folder.get_uri();
 
         if (Prefs.desktopSettings.get_boolean('use-native-progress')) {
             // Nautilus answers once it has taken over the move, and its own
             // paste empties the clipboard at that same point.
-            const files = this._clipboardFiles;
-            if (this._isCut)
-                DBusUtils.RemoteFileOperations.MoveURIsRemote(files, desktopDir,
+            if (isCut)
+                DBusUtils.RemoteFileOperations.MoveURIsRemote(files, folderUri,
                     (_result, error) => error || this._consumeCutClipboard(files));
             else
-                DBusUtils.RemoteFileOperations.CopyURIsRemote(this._clipboardFiles, desktopDir);
+                DBusUtils.RemoteFileOperations.CopyURIsRemote(files, folderUri);
             return;
         }
 
         let progressItem = null;
         try {
-            const count = this._clipboardFiles.length;
-            const opType = this._isCut ? 'MOVE' : 'COPY';
+            const count = files.length;
+            const opType = isCut ? 'MOVE' : 'COPY';
 
             /* Overwrite confirm BEFORE any card: scan dest for collisions.
              * Nautilus-parity: Replace blocks the whole op until confirmed;
              * silent OVERWRITE would destroy data without asking.
-             * A cut pasted where it already is replaces nothing: the move
-             * skips such files, so there is nothing to confirm. */
-            const conflicts = this._clipboardFiles.map(uri => Gio.File.new_for_uri(uri))
-                .filter(file => !(this._isCut && file.has_parent(this._desktopDir)))
+             * What is already there replaces nothing: a move skips it, and a
+             * copy gets a name of its own. */
+            const conflicts = files.map(uri => Gio.File.new_for_uri(uri))
+                .filter(file => !file.has_parent(folder))
                 .map(file => file.get_basename()).filter(name => {
                 try {
-                    return Gio.File.new_for_uri(desktopDir).get_child(name).query_exists(null);
+                    return folder.get_child(name).query_exists(null);
                 } catch (_e) {
                     return false;
                 }
@@ -1655,24 +1776,30 @@ var DesktopManager = class {
             if (conflicts.length && !(await this._confirmOverwrite(conflicts)))
                 return;
 
-            const opLabel = this._isCut
-                ? _('Moving %d item(s) to Desktop\u2026')
-                : _('Copying %d item(s) to Desktop\u2026');
+            let opLabel;
+            if (folder.equal(this._desktopDir)) {
+                opLabel = isCut
+                    ? _('Moving %d item(s) to Desktop\u2026')
+                    : _('Copying %d item(s) to Desktop\u2026');
+            } else {
+                opLabel = (isCut
+                    ? _('Moving %d item(s) to \u201c%s\u201d\u2026')
+                    : _('Copying %d item(s) to \u201c%s\u201d\u2026'))
+                    .replace('%s', () => folder.get_basename());
+            }
 
             progressItem = this.fileProgress.addOperation(
                 `paste_${Date.now()}`, opType, count,
                 opLabel.replace('%d', String(count)));
 
             let success;
-            const wasCut = this._isCut;
-            // Opening the menu during the move re-reads the clipboard fields.
-            const files = this._clipboardFiles;
+            const wasCut = isCut;
             if (wasCut) {
                 success = await LocalFileOps.moveItemsWithProgress(
-                    files, desktopDir, progressItem);
+                    files, folderUri, progressItem);
             } else {
                 success = await LocalFileOps.copyItemsWithProgress(
-                    files, desktopDir, progressItem);
+                    files, folderUri, progressItem);
             }
 
             if (success) {
@@ -1702,7 +1829,7 @@ var DesktopManager = class {
         return this._showConfirmDialog({
             heading: conflicts.length > 1
                 ? _('Replace %d existing files?').replace('%d', String(conflicts.length))
-                : _('Replace existing file “%s”?').replace('%s', conflicts[0]),
+                : _('Replace existing file “%s”?').replace('%s', () => conflicts[0]),
             body: `${names}${extra}`,
             confirmLabel: _('Replace'),
             destructive: true,
@@ -2099,6 +2226,7 @@ var DesktopManager = class {
         }
         this._placeAllFilesOnGrids();
         this._followFolders();
+        this._followGit();
         this.fileItemMenu.refreshedIcons();
         this._selectedFiles = null;
     }

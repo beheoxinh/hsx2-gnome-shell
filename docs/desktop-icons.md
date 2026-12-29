@@ -15,7 +15,8 @@ Cung cấp desktop icons với các tính năng: drag & drop, right-click menu, 
 - Desktop icons cho files, folders, applications, external drives
 - Auto-arrange theo nhiều tiêu chí: name, modified time, kind, size
 - Drag & drop reorder (khi tắt auto-arrange)
-- Right-click menu: new folder, new document, paste, terminal, properties
+- Right-click menu và phím tắt theo Nautilus: move/copy to, create link, paste into folder, scripts, set as background... (mục 3.7)
+- Emblem trạng thái git trên file và folder (mục 3.8)
 - File operations: rename, delete, copy, move, trash
 - File đang bị cắt (Ctrl+X) hiện hình cây kéo như Nautilus, dù cắt ở desktop hay ở Nautilus (mục 3.5)
 - Dòng chú thích dưới tên giống icon view của Nautilus: số item của folder, dung lượng file, thời gian sửa... (mục 3.6)
@@ -80,7 +81,7 @@ Mỗi key bật/tắt một mục ở **cả hai nơi cùng lúc**: menu desktop
 
 | Key | Type | Default | Mô tả |
 |-----|------|---------|-------|
-| `nautilus-integration` | b | false | Cài/gỡ snapshot plugin vào `~/.local/share/nautilus-python/extensions` |
+| `nautilus-integration` | b | true | Cài/gỡ snapshot plugin vào `~/.local/share/nautilus-python/extensions` |
 | `context-copy-content` | b | true | "Copy file content" (1 file, tối đa 50 MB) |
 | `context-copy-path` | b | true | "Copy file path" / "Copy folder path" |
 | `context-duplicate` | b | true | "Duplicate ..." → `name (Duplicate N).ext`, chạy `cp -a --reflink=auto` |
@@ -88,7 +89,7 @@ Mỗi key bật/tắt một mục ở **cả hai nơi cùng lúc**: menu desktop
 | `context-git-ui` | b | true | "Open with {git-ui-label}": 1 item nằm trong repo git, hoặc menu vùng trống của thư mục (Nautilus) / desktop nằm trong repo |
 | `git-ui-label` | s | 'Hsx2Git' | Tên trong "Open with {label}"; rỗng → `Hsx2Git` |
 | `git-ui-command` | s | 'hsx2devtools --git' | Lệnh của mục Git UI (parse kiểu shell); root của repo được nối vào cuối |
-| `context-git-emblems` | b | true | Emblem trạng thái git, chỉ có ở Nautilus |
+| `context-git-emblems` | b | true | Emblem trạng thái git trên desktop và trong Nautilus (mục 3.8) |
 
 ### 2.5 Stacking
 
@@ -164,7 +165,7 @@ extension.js innerEnable() → 5 giây sau: nautilusSync.syncIfEnabled()
 Quy tắc giống nhau ở desktop và Nautilus (kiểm bằng `bash tests/e2e/run-all.sh [--window]`, xem `tests/e2e/README.md`):
 
 - "Open with …" ẩn khi `open-with-command` rỗng hoặc không parse được (`GLib.shell_parse_argv`); label rỗng → `IDE`; mỗi item chạy một lần với cwd là thư mục chứa nó.
-- "Open with {git-ui-label}" (mặc định "Open with Hsx2Git"; label rỗng → `Hsx2Git`, label do `gitUiLabel()` dựng, menu vùng trống của desktop cập nhật mỗi lần mở) dùng đúng luật của `hsx2devtools --git <path>` (`git_launch.rs`): resolve symlink, rồi đi ngược lên tìm thư mục có `.git` (thư mục, hoặc file `.git` của linked worktree/submodule). Chỉ hiện khi chọn đúng 1 item nằm trong repo, `context-git-ui` bật, và chương trình của `git-ui-command` có trong `PATH`. Chạy `<git-ui-command> <repo root>` với cwd là repo root. Desktop: `findGitRoot`/`gitUiTarget` trong `app/desktopIconsUtil.js` (menu icon + menu vùng trống); Nautilus: `nautilus/git_ui.py` (`get_file_items` + `get_background_items`). Desktop bỏ `WAYLAND_SOCKET` của DING khỏi env của process con.
+- "Open with {git-ui-label}" (mặc định "Open with Hsx2Git"; label rỗng → `Hsx2Git`, label do `gitUiLabel()` dựng, menu vùng trống của desktop cập nhật mỗi lần mở) dùng đúng luật của `hsx2devtools --git <path>` (`git_launch.rs`): resolve symlink, rồi đi ngược lên tìm thư mục có `.git` (thư mục, hoặc file `.git` của linked worktree/submodule). Chỉ hiện khi chọn đúng 1 item nằm trong repo, `context-git-ui` bật, và chương trình của `git-ui-command` có trong `PATH`. Chạy `<git-ui-command> <repo root>` với cwd là repo root. Desktop: `findGitRoot` trong `app/gitPaths.js`, `gitUiTarget` trong `app/desktopIconsUtil.js` (menu icon + menu vùng trống); Nautilus: `nautilus/git_ui.py` (`get_file_items` + `get_background_items`). Desktop bỏ `WAYLAND_SOCKET` của DING khỏi env của process con.
 - Duplicate chọn nhiều item: tên đã "hứa" cho item trước được giữ lại, nên `a.txt` + `a (Duplicate).txt` ra `(Duplicate 2)` và `(Duplicate 3)`, không ghi đè nhau. Symlink tới folder được coi là folder.
 - Backup trùng giây không ghi đè nhau (thêm hậu tố `-N`).
 
@@ -216,6 +217,43 @@ nội dung folder đổi
 - **Không đủ ô** (nhiều icon hơn số ô lớn, tính theo từng màn hình): chú thích tự ẩn và grid dùng lại ô nhỏ; có chỗ trống thì chú thích hiện lại.
 - **Đếm folder**: gộp các thay đổi trong 300 ms, và nghỉ ít nhất 10 lần thời gian của lần đếm trước, nên folder thay đổi liên tục không chiếm CPU. Không đọc autofs; ổ mạng chỉ đếm khi Nautilus đặt `always`. Folder không đọc được thì dòng số item để trống.
 - GTK3 trả kích thước 0 cho widget đang ẩn và giữ font của lần đo trước: `_measure()` phải dùng label `visible`, mỗi kiểu chữ một label.
+
+### 3.7 Menu chuột phải và phím tắt so với Nautilus
+
+Menu icon (`app/fileItemMenu.js`) và menu vùng trống (`app/desktopManager.js`):
+
+| Mục | Điều kiện | Ghi chú |
+|-----|-----------|---------|
+| Move to… / Copy to… | không chọn file đặc biệt | hộp chọn folder, rồi chạy như dán |
+| Paste Into Folder | đúng 1 folder | mờ khi clipboard không có file |
+| Create Link, Paste as Link | `org.gnome.nautilus.preferences show-create-link` | tên như Nautilus: giữ tên gốc nếu còn trống, rồi `Link to a.txt`, `Link to a.txt (2)` |
+| Scripts | có script | chạy trong folder Desktop, tham số là tên tương đối, đủ biến `NAUTILUS_SCRIPT_*`; có "Open Scripts Folder" |
+| Set as Background… | đúng 1 file ảnh, có libportal | qua portal `Wallpaper`, có hộp xem trước |
+| Run as a program | file chạy được | mở trong terminal (`terminal-command`), cwd là folder chứa file |
+| Open Desktop With…, Desktop Properties | menu vùng trống | |
+
+- Copy vào chính folder chứa nguồn ra `a (Copy).txt`, `a (Copy 2).txt` (`app/newNames.js`), không hỏi ghi đè.
+- "Copy file content" chỉ hiện với file thường (pipe, socket sẽ làm treo lệnh đọc).
+- Ptyxis chỉ có một instance: phải gọi `--new-window`, không thì không có cửa sổ mới.
+
+Phím (theo cửa sổ phím tắt của Nautilus): Ctrl+M dán link, Ctrl+Shift+M link tới mục đang chọn, Ctrl+. terminal ở folder đang chọn hoặc Desktop, Ctrl+I / Alt+Return properties, Ctrl+O mở các mục đang chọn, Ctrl+Shift+I đảo chọn, Ctrl+R / F5 refresh.
+
+Kiểm bằng `bash tests/e2e/desktop-menu.sh` (chạy trong HOME, XDG_RUNTIME_DIR và Xvfb riêng).
+
+### 3.8 Emblem trạng thái git trên desktop
+
+```
+danh sách icon đổi / đổi key context-git-emblems
+  → app/desktopManager.js `_followGit()` → app/gitStatus.js `GitStatus.sync()`
+  → `git status` chạy nền, mỗi lần một repo
+  → `_showGitStates()` → `desktopIconItem.setGitState()` → app/gitEmblems.js vẽ lên icon
+```
+
+- Cùng luật và cùng emblem với `nautilus/git_status_emblems.py`: **sửa một bên thì sửa cả bên kia**. Folder hiện trạng thái cao nhất bên trong: conflict > modified > staged > untracked > clean. File bị ignore không có emblem.
+- **An toàn**: repo có thể khai báo chương trình mà `git status` sẽ chạy (`core.fsmonitor`, `filter.*`). `safeConfig()` tắt các khai báo của repo, giữ filter của user (global/system).
+- **Theo dõi**: tối đa 500 folder mỗi repo, 4000 tổng cộng (mỗi folder tốn một inotify watch). Thay đổi sâu hơn hiện ra ở lần git tự đổi index kế tiếp, hoặc khi bấm F5.
+- **Tải**: gộp thay đổi trong 300 ms, nghỉ ít nhất 10 lần thời gian của lần đọc trước, quá 30 giây thì dừng git. Không đọc autofs và ổ mạng.
+- Kiểm bằng `tests/test-git-status.js` và `tests/git-status.py`.
 
 ---
 
