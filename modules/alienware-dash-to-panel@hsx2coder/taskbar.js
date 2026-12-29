@@ -3731,11 +3731,14 @@ export const TaskbarItemContainer = GObject.registerClass(
       this._raisedClone = cloneButton.child
       this._raisedCloneContainer = cloneContainer
       _watchDestroy(cloneContainer)
+      _watchDestroy(taskbarScrollView)
       this._raisedClone.connect('destroy', () => {
         // the scrollview or the item may already be disposed (taskbar teardown),
-        // and then their handler ids are gone too
+        // and then their handler ids are gone too. A scrollview disposes its
+        // adjustments, and GJS logs a call on one instead of throwing
         try {
-          adjustment.disconnect(adjustmentChangedId)
+          if (_isSafeActor(taskbarScrollView))
+            adjustment.disconnect(adjustmentChangedId)
         } catch (_) {}
         try {
           if (this._isDestroyed !== true) this.disconnect(itemAllocationChangedId)

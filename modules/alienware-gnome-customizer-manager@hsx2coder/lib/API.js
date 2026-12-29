@@ -807,6 +807,9 @@ export class API
         let classname = this.#getAPIClassname('no-workspaces-in-app-grid');
         if (this._appButtonForComputeWorkspacesSignal) {
             showAppsButton.disconnect(this._appButtonForComputeWorkspacesSignal);
+            // the enabled case connects nothing below: a kept id would be
+            // disconnected a second time on every disable (each screen lock)
+            delete(this._appButtonForComputeWorkspacesSignal);
             this.UIStyleClassRemove(classname);
         }
 

@@ -293,6 +293,13 @@ export class AudioVisualizer {
     const view = new VisualizerView()
     const entry = { index, view, panel: null, box: null, opacity: 255, underMenu: false }
     view.setLook(this._look)
+    // the Shell destroys its actors at shutdown without disabling extensions,
+    // and timers still run while it writes its session history
+    view.connect('destroy', () => {
+      entry.box?.disconnectObject(entry)
+      this._views = this._views.filter((e) => e !== entry)
+      if (!this._views.length) this._stopClock()
+    })
     if (this._silent) view.opacity = entry.opacity = 0
     // not reactive is enough for clicks, but the Shell looks for drop targets
     // among all actors: keep the view out of every pick
