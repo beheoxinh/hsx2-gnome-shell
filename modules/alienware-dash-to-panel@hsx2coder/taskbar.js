@@ -50,6 +50,8 @@ import {
   computePageSnapState,
   computePageSnapTarget,
   computeTaskbarWidthLimit,
+  isIdlePin,
+  stackPillsForCount,
   aggregateHiddenNotifications,
 } from './taskbarOverflowLogic.js'
 
@@ -352,6 +354,7 @@ export const TaskbarActor = GObject.registerClass(
 
       let scrollview = this._delegate._scrollView
       let stackBtn = this._delegate._overflowStackBtn
+      let pinsBtn = this._delegate._overflowPinsBtn
       let prevBtn = this._delegate._prevChevronBtn
       let nextBtn = this._delegate._nextChevronBtn
       let railActor = this._delegate._railActor
@@ -387,9 +390,18 @@ export const TaskbarActor = GObject.registerClass(
             )
           : 0
 
+      let pinsSize =
+        pinsBtn && pinsBtn.visible
+          ? Math.min(
+              availVarSize,
+              Utils.finiteSize(pinsBtn[panel.sizeFunc](availFixedSize)[1], 40, 'pins-btn'),
+            )
+          : 0
+
       let prevGap = prevSize > 0 ? prevSize + 4 : 0
       let nextGap = nextSize > 0 ? nextSize + 4 : 0
       let stackGap = stackSize > 0 ? stackSize + 4 : 0
+      let pinsGap = pinsSize > 0 ? pinsSize + 4 : 0
 
       let [, rawScrollNat] = scrollview[panel.sizeFunc](availFixedSize)
       rawScrollNat = Utils.finiteSize(rawScrollNat, 0, 'taskbar-scroll')
@@ -397,7 +409,10 @@ export const TaskbarActor = GObject.registerClass(
       let scrollStart
       let scrollEnd
       if (isRtl) {
-        scrollEnd = Math.max(box[panel.varCoord.c1], box[panel.varCoord.c2] - prevGap)
+        scrollEnd = Math.max(
+          box[panel.varCoord.c1],
+          box[panel.varCoord.c2] - prevGap - pinsGap,
+        )
         let minScrollStart = Math.min(
           scrollEnd,
           box[panel.varCoord.c1] + nextGap + stackGap,
@@ -407,7 +422,7 @@ export const TaskbarActor = GObject.registerClass(
             ? Math.max(minScrollStart, scrollEnd - rawScrollNat)
             : minScrollStart
       } else {
-        scrollStart = box[panel.varCoord.c1] + prevGap
+        scrollStart = box[panel.varCoord.c1] + prevGap + pinsGap
         let maxScrollEnd = Math.max(
           scrollStart,
           box[panel.varCoord.c2] - nextGap - stackGap,
@@ -446,27 +461,42 @@ export const TaskbarActor = GObject.registerClass(
         upper > pageSize ? Math.min(28, Math.round(this._delegate.iconSize * 0.7)) : 0
       this._delegate._maybeUpdateScrollviewFade()
 
-      if (stackBtn && stackBtn.visible) {
-        let btnStart = isRtl
-          ? Math.max(box[panel.varCoord.c1], scrollStart - 4 - stackSize)
-          : Math.min(box[panel.varCoord.c2] - stackSize, scrollEnd + 4)
-        let [, crossNat] = stackBtn[isVertical ? 'get_preferred_width' : 'get_preferred_height'](
-          stackSize,
+      const allocatePill = (btn, size, start) => {
+        let [, crossNat] = btn[isVertical ? 'get_preferred_width' : 'get_preferred_height'](
+          size,
         )
         let crossH = Math.min(
           availFixedSize,
           Utils.finiteSize(crossNat, availFixedSize, 'stack-cross'),
         )
         let crossOffset = Math.max(0, Math.round((availFixedSize - crossH) * 0.5))
-        childBox[panel.varCoord.c1] = Math.max(box[panel.varCoord.c1], btnStart)
+        childBox[panel.varCoord.c1] = Math.max(box[panel.varCoord.c1], start)
         childBox[panel.varCoord.c2] = Math.min(
           box[panel.varCoord.c2],
-          childBox[panel.varCoord.c1] + stackSize,
+          childBox[panel.varCoord.c1] + size,
         )
         childBox[panel.fixedCoord.c1] = box[panel.fixedCoord.c1] + crossOffset
         childBox[panel.fixedCoord.c2] = childBox[panel.fixedCoord.c1] + crossH
         Utils.sanitizeBox(childBox, 'taskbar-stack')
-        stackBtn.allocate(childBox)
+        btn.allocate(childBox)
+      }
+      if (stackBtn && stackBtn.visible) {
+        allocatePill(
+          stackBtn,
+          stackSize,
+          isRtl
+            ? scrollStart - 4 - stackSize
+            : Math.min(box[panel.varCoord.c2] - stackSize, scrollEnd + 4),
+        )
+      }
+      if (pinsBtn && pinsBtn.visible) {
+        allocatePill(
+          pinsBtn,
+          pinsSize,
+          isRtl
+            ? Math.min(box[panel.varCoord.c2] - pinsSize, scrollEnd + 4)
+            : scrollStart - 4 - pinsSize,
+        )
       }
 
       if (prevBtn && prevBtn.visible) {
@@ -608,17 +638,8 @@ export const TaskbarActor = GObject.registerClass(
       let panel = this._delegate.dtpPanel
       let [, natWidth] = this._delegate._scrollView.get_preferred_width(forHeight)
       if (!panel.geom.vertical) {
-        const stackBtn = this._delegate._overflowStackBtn
-        const prevBtn = this._delegate._prevChevronBtn
-        const nextBtn = this._delegate._nextChevronBtn
-        if (stackBtn?.visible) {
-          natWidth += stackBtn.get_preferred_width(forHeight)[1] + 4
-        }
-        if (prevBtn?.visible) {
-          natWidth += prevBtn.get_preferred_width(forHeight)[1] + 4
-        }
-        if (nextBtn?.visible) {
-          natWidth += nextBtn.get_preferred_width(forHeight)[1] + 4
+        for (const btn of this._delegate._overflowButtons()) {
+          if (btn?.visible) natWidth += btn.get_preferred_width(forHeight)[1] + 4
         }
       }
       return [0, natWidth]
@@ -628,17 +649,8 @@ export const TaskbarActor = GObject.registerClass(
       let panel = this._delegate.dtpPanel
       let [, natHeight] = this._delegate._scrollView.get_preferred_height(forWidth)
       if (panel.geom.vertical) {
-        const stackBtn = this._delegate._overflowStackBtn
-        const prevBtn = this._delegate._prevChevronBtn
-        const nextBtn = this._delegate._nextChevronBtn
-        if (stackBtn?.visible) {
-          natHeight += stackBtn.get_preferred_height(forWidth)[1] + 4
-        }
-        if (prevBtn?.visible) {
-          natHeight += prevBtn.get_preferred_height(forWidth)[1] + 4
-        }
-        if (nextBtn?.visible) {
-          natHeight += nextBtn.get_preferred_height(forWidth)[1] + 4
+        for (const btn of this._delegate._overflowButtons()) {
+          if (btn?.visible) natHeight += btn.get_preferred_height(forWidth)[1] + 4
         }
       }
       return [0, natHeight]
@@ -751,13 +763,13 @@ export const Taskbar = class extends EventEmitter {
     this._overflowDirty = true
     this._lastLayoutAvail = -1
     this._stableAvail = null
+    this._idlePinCount = 0
     this._lastPageSnapUpper = -1
     this._lastPageSnapPage = -1
     this._squeezeState = null
     this._appliedSqueezePad = null
     this._appliedSqueezeMargin = null
     this._dividerTargetItem = null
-    this._hiddenFanItems = []
     this._pageSnapState = null
     this._pageSnapDescriptors = []
     this._cachedPageSnapOffsets = null
@@ -767,21 +779,7 @@ export const Taskbar = class extends EventEmitter {
     this._smoothScrollAcc = 0
     this._smoothScrollInputMs = 0
     this._smoothScrollLastStepMs = 0
-    this._overflowMode =
-      SETTINGS.get_string('taskbar-overflow-mode') || OverflowMode.STACKED_FAN
-    this._dividerEnabled = SETTINGS.get_boolean(
-      'taskbar-overflow-pinned-divider',
-    )
-    this._beaconEnabled =
-      SETTINGS.get_boolean('taskbar-overflow-urgent-beacon') &&
-      SETTINGS.get_boolean('progress-show-count')
-    this._mruPriorityEnabled = SETTINGS.get_boolean(
-      'taskbar-overflow-mru-priority',
-    )
-    this._fanHoverOpenEnabled = SETTINGS.get_boolean(
-      'taskbar-overflow-fan-hover-open',
-    )
-
+    this._syncOverflowSettingsCache()
     this._initOverflowWidgets(isVertical)
 
     this.overflowFan = new OverflowFan.OverflowFanOverlay(panel)
@@ -885,6 +883,7 @@ export const Taskbar = class extends EventEmitter {
           'changed::taskbar-overflow-pinned-divider',
           'changed::taskbar-overflow-urgent-beacon',
           'changed::taskbar-overflow-mru-priority',
+          'changed::taskbar-overflow-fan-layout',
           'changed::taskbar-overflow-fan-max-items',
           'changed::taskbar-overflow-fan-hover-open',
           'changed::taskbar-overflow-squeeze-min-icon-size',
@@ -2181,7 +2180,14 @@ export const Taskbar = class extends EventEmitter {
 
     let sizeProp = isVertical ? 'height' : 'width'
     let posProp = isVertical ? 'y' : 'x'
-    let pos = isVertical ? y : x
+    // from the taskbar's coordinates to the icon box's: the left pill comes
+    // before the scroll view
+    const adjustment = isVertical
+      ? this._scrollView.vadjustment
+      : this._scrollView.hadjustment
+    const scrollBox = this._scrollView.get_allocation_box()
+    let pos =
+      (isVertical ? y - scrollBox.y1 : x - scrollBox.x1) + adjustment.value
 
     const allAppIcons = this._getAppIcons()
     const currentAppIcons = allAppIcons.filter(
@@ -2469,6 +2475,7 @@ export const Taskbar = class extends EventEmitter {
     this._fanHoverOpenEnabled = SETTINGS.get_boolean(
       'taskbar-overflow-fan-hover-open',
     )
+    this._fanLayout = SETTINGS.get_string('taskbar-overflow-fan-layout')
   }
 
   _getOverflowMode() {
@@ -2520,84 +2527,11 @@ export const Taskbar = class extends EventEmitter {
     })
     this._container.add_child(this._pinnedDivider)
 
-    // Stacked Fan mini-stack trigger pill (2x2 mini icon grid + "+N" badge + ambient beacon)
-    this._overflowStackGrid = new St.Widget({
-      style_class: 'dtp-overflow-mini-grid',
-      layout_manager: new Clutter.GridLayout({
-        row_spacing: 2,
-        column_spacing: 2,
-      }),
-      y_align: Clutter.ActorAlign.CENTER,
-      x_align: Clutter.ActorAlign.CENTER,
-    })
-    this._overflowStackCountLabel = new St.Label({
-      style_class: 'dtp-overflow-count-badge',
-      text: '+0',
-      y_align: Clutter.ActorAlign.CENTER,
-      x_align: Clutter.ActorAlign.CENTER,
-    })
-    const stackBox = new St.BoxLayout({
-      style_class: 'dtp-overflow-stack-box',
-      vertical: isVertical,
-      y_align: Clutter.ActorAlign.CENTER,
-      x_align: Clutter.ActorAlign.CENTER,
-    })
-    stackBox.add_child(this._overflowStackGrid)
-    stackBox.add_child(this._overflowStackCountLabel)
-
-    this._overflowStackBeaconDot = new St.Widget({
-      style_class: 'dtp-urgent-beacon-dot',
-      visible: false,
-      x_align: Clutter.ActorAlign.END,
-      y_align: Clutter.ActorAlign.START,
-    })
-    const stackOverlay = new St.Widget({
-      layout_manager: new Clutter.BinLayout(),
-    })
-    stackOverlay.add_child(stackBox)
-    stackOverlay.add_child(this._overflowStackBeaconDot)
-
-    this._overflowStackBtn = new St.Button({
-      style_class: 'dtp-overflow-stack-pill',
-      child: stackOverlay,
-      reactive: true,
-      track_hover: true,
-      visible: false,
-    })
-    this._overflowStackBtn.connect('clicked', () => {
-      if (this.overflowFan?.opened) {
-        if (this.overflowFan._openedByHover) {
-          this.overflowFan.promoteFromHover()
-        } else {
-          this.overflowFan.close(false)
-        }
-      } else if (this._hiddenFanItems.length > 0) {
-        this.overflowFan?.open({
-          items: this._hiddenFanItems,
-          anchorActor: this._overflowStackBtn,
-          triggerSide: this._getFanTriggerSide('END'),
-          openedByHover: false,
-        })
-      }
-    })
-    this._overflowStackBtn.connect('notify::hover', () => {
-      if (!this._fanHoverOpenEnabled) return
-      if (this._overflowStackBtn.hover) {
-        if (this._hiddenFanItems.length > 0) {
-          this.overflowFan?.requestOpen(
-            {
-              items: this._hiddenFanItems,
-              anchorActor: this._overflowStackBtn,
-              triggerSide: this._getFanTriggerSide('END'),
-            },
-            180,
-          )
-        }
-      } else {
-        this.overflowFan?.cancelOpen()
-        this.overflowFan?.scheduleClose(220)
-      }
-    })
+    // Stacked Fan pills: one after the icons, and one before them for the
+    // layouts that keep idle pins in a fan of their own.
+    this._overflowPinsBtn = this._makeStackPill('START', isVertical)
+    this._overflowStackBtn = this._makeStackPill('END', isVertical)
+    this._container.add_child(this._overflowPinsBtn)
     this._container.add_child(this._overflowStackBtn)
 
     // Page Snap floating glass chevron pills
@@ -2692,6 +2626,94 @@ export const Taskbar = class extends EventEmitter {
     this._container.add_child(this._railActor)
   }
 
+  // Everything that sits beside the icons and takes room of its own.
+  _overflowButtons() {
+    return [
+      this._overflowPinsBtn,
+      this._overflowStackBtn,
+      this._prevChevronBtn,
+      this._nextChevronBtn,
+    ]
+  }
+
+  // A "+N" pill: a 2x2 preview of what its fan holds, the count and the
+  // notification beacon. `side` is the end of the taskbar it sits at, which is
+  // also the way its fan leans.
+  _makeStackPill(side, isVertical) {
+    const grid = new St.Widget({
+      style_class: 'dtp-overflow-mini-grid',
+      layout_manager: new Clutter.GridLayout({
+        row_spacing: 2,
+        column_spacing: 2,
+      }),
+      y_align: Clutter.ActorAlign.CENTER,
+      x_align: Clutter.ActorAlign.CENTER,
+    })
+    const countLabel = new St.Label({
+      style_class: 'dtp-overflow-count-badge',
+      text: '+0',
+      y_align: Clutter.ActorAlign.CENTER,
+      x_align: Clutter.ActorAlign.CENTER,
+    })
+    const box = new St.BoxLayout({
+      style_class: 'dtp-overflow-stack-box',
+      vertical: isVertical,
+      y_align: Clutter.ActorAlign.CENTER,
+      x_align: Clutter.ActorAlign.CENTER,
+    })
+    box.add_child(grid)
+    box.add_child(countLabel)
+
+    const beaconDot = new St.Widget({
+      style_class: 'dtp-urgent-beacon-dot',
+      visible: false,
+      x_align: Clutter.ActorAlign.END,
+      y_align: Clutter.ActorAlign.START,
+    })
+    const overlay = new St.Widget({ layout_manager: new Clutter.BinLayout() })
+    overlay.add_child(box)
+    overlay.add_child(beaconDot)
+
+    const pill = new St.Button({
+      style_class: 'dtp-overflow-stack-pill',
+      child: overlay,
+      reactive: true,
+      track_hover: true,
+      visible: false,
+    })
+    pill._grid = grid
+    pill._countLabel = countLabel
+    pill._beaconDot = beaconDot
+    pill._items = []
+    pill._previewKey = ''
+
+    const fanParams = () => ({
+      items: pill._items,
+      anchorActor: pill,
+      triggerSide: this._getFanTriggerSide(side),
+    })
+    pill.connect('clicked', () => {
+      const fan = this.overflowFan
+      if (fan?.opened && fan._triggerActor === pill) {
+        if (fan._openedByHover) fan.promoteFromHover()
+        else fan.close(false)
+      } else if (pill._items.length > 0) {
+        fan?.open(fanParams())
+      }
+    })
+    pill.connect('notify::hover', () => {
+      if (!this._fanHoverOpenEnabled) return
+      if (pill.hover) {
+        if (pill._items.length > 0)
+          this.overflowFan?.requestOpen(fanParams(), 180)
+      } else {
+        this.overflowFan?.cancelOpen()
+        this.overflowFan?.scheduleClose(220)
+      }
+    })
+    return pill
+  }
+
   _getFanTriggerSide(side) {
     if (
       !this.dtpPanel.geom.vertical &&
@@ -2704,6 +2726,8 @@ export const Taskbar = class extends EventEmitter {
 
   _onOverflowSettingChanged(key) {
     this._syncOverflowSettingsCache()
+    // the open fan's pill may be gone, or hold other apps now
+    if (key === 'taskbar-overflow-fan-layout') this.overflowFan?.close(true)
     if (key === 'taskbar-overflow-mode') {
       this.overflowFan?.close(true)
       const orientation = this.dtpPanel.getOrientation()
@@ -2858,20 +2882,22 @@ export const Taskbar = class extends EventEmitter {
     const mon = this.dtpPanel?.panelManager?.notificationsMonitor
     const mode = this._getOverflowMode()
     if (
-      (mode === OverflowMode.STACKED_FAN ||
-        (mode === OverflowMode.ELASTIC_SQUEEZE && this._squeezeState?.needsFallback)) &&
-      this._hiddenFanItems.length > 0
+      mode === OverflowMode.STACKED_FAN ||
+      (mode === OverflowMode.ELASTIC_SQUEEZE && this._squeezeState?.needsFallback)
     ) {
-      for (const item of this._hiddenFanItems) {
-        item.notifState = mon?.getState?.(item.app) ?? null
-      }
-      this._updateBeaconWidget(
-        this._overflowStackBtn,
-        this._overflowStackBeaconDot,
-        this._hiddenFanItems.map((i) => i.notifState),
-      )
-      if (this.overflowFan?.opened && this.overflowFan._triggerActor === this._overflowStackBtn) {
-        this.overflowFan.updateItems(this._hiddenFanItems)
+      for (const pill of [this._overflowPinsBtn, this._overflowStackBtn]) {
+        if (!pill?._items.length) continue
+        for (const item of pill._items) {
+          item.notifState = mon?.getState?.(item.app) ?? null
+        }
+        this._updateBeaconWidget(
+          pill,
+          pill._beaconDot,
+          pill._items.map((i) => i.notifState),
+        )
+        if (this.overflowFan?.opened && this.overflowFan._triggerActor === pill) {
+          this.overflowFan.updateItems(pill._items)
+        }
       }
     } else if (mode === OverflowMode.PAGE_SNAP) {
       this._schedulePageSnapRefresh()
@@ -3059,14 +3085,14 @@ export const Taskbar = class extends EventEmitter {
     return null
   }
 
-  _updateOverflowStackButton(hiddenDescriptors) {
+  _updateStackPill(pill, hiddenDescriptors) {
     const miniIconSize = 11
     const preview = hiddenDescriptors.slice(0, 4)
     const key =
       preview.map((d) => d.app?.get_id?.() || d.id).join('|') +
       ':' +
       miniIconSize
-    this._hiddenFanItems = hiddenDescriptors.map((d) => ({
+    pill._items = hiddenDescriptors.map((d) => ({
       app: d.app,
       window: d.window,
       appIcon: d.delegate,
@@ -3077,10 +3103,10 @@ export const Taskbar = class extends EventEmitter {
       notifState: d.notifState,
     }))
 
-    if (key !== this._lastStackKey) {
-      this._lastStackKey = key
-      this._overflowStackGrid.destroy_all_children()
-      const layout = this._overflowStackGrid.layout_manager
+    if (key !== pill._previewKey) {
+      pill._previewKey = key
+      pill._grid.destroy_all_children()
+      const layout = pill._grid.layout_manager
       preview.forEach((d, idx) => {
         const icon = d.app.create_icon_texture(miniIconSize)
         layout.attach(icon, idx % 2, Math.floor(idx / 2), 1, 1)
@@ -3088,21 +3114,41 @@ export const Taskbar = class extends EventEmitter {
     }
 
     const nextText = `+${hiddenDescriptors.length}`
-    if (this._overflowStackCountLabel.text !== nextText) {
-      this._overflowStackCountLabel.text = nextText
+    if (pill._countLabel.text !== nextText) {
+      pill._countLabel.text = nextText
     }
     this._updateBeaconWidget(
-      this._overflowStackBtn,
-      this._overflowStackBeaconDot,
+      pill,
+      pill._beaconDot,
       hiddenDescriptors.map((d) => d.notifState),
     )
-    this._overflowStackBtn.visible = hiddenDescriptors.length > 0
+    pill.visible = hiddenDescriptors.length > 0
   }
 
-  // Room the "+N" pill takes next to the icons, spacing included. It is wider
+  // Shows the pill with what its fan now holds, or takes it away with its fan.
+  _applyStackPill(pill, hiddenDescriptors) {
+    const fan = this.overflowFan
+    const ownsFan = fan?.opened && fan._triggerActor === pill
+    if (hiddenDescriptors.length > 0) {
+      this._updateStackPill(pill, hiddenDescriptors)
+      if (ownsFan) fan.updateItems(pill._items)
+    } else {
+      pill.visible = false
+      pill._items = []
+      if (ownsFan) fan.close(false)
+    }
+  }
+
+  // Modes without the fans: no pills, and no fan hanging from one.
+  _hideStackPills() {
+    this._applyStackPill(this._overflowPinsBtn, [])
+    this._applyStackPill(this._overflowStackBtn, [])
+  }
+
+  // Room a "+N" pill takes next to the icons, spacing included. It is wider
   // than one icon and grows with its count.
-  _getStackTriggerSize() {
-    const [, natural] = this._overflowStackBtn[this.dtpPanel.sizeFunc](-1)
+  _getStackTriggerSize(pill) {
+    const [, natural] = pill[this.dtpPanel.sizeFunc](-1)
     return Math.max(MIN_STACK_TRIGGER_SIZE, Math.ceil(natural) + 4)
   }
 
@@ -3133,9 +3179,21 @@ export const Taskbar = class extends EventEmitter {
       }
 
       if (items.length > count) {
-        if (mode === OverflowMode.STACKED_FAN)
-          controlsSize = this._getStackTriggerSize()
-        else if (mode === OverflowMode.PAGE_SNAP)
+        if (mode === OverflowMode.STACKED_FAN) {
+          const pills = stackPillsForCount({
+            total: items.length,
+            idle: this._idlePinCount,
+            count: settings.icons,
+            layout: this._fanLayout,
+          })
+          controlsSize =
+            (pills.start
+              ? this._getStackTriggerSize(this._overflowPinsBtn)
+              : 0) +
+            (pills.end
+              ? this._getStackTriggerSize(this._overflowStackBtn)
+              : 0)
+        } else if (mode === OverflowMode.PAGE_SNAP)
           controlsSize = [this._prevChevronBtn, this._nextChevronBtn].reduce(
             (size, btn) => size + btn[this.dtpPanel.sizeFunc](-1)[1] + 4,
             0,
@@ -3154,24 +3212,46 @@ export const Taskbar = class extends EventEmitter {
   }
 
   _applyStackedFanPartition(descriptors, availableSize, slotSize, dividerWidth) {
-    const partition = (triggerSize) =>
+    const layout = this._fanLayout
+    const pinsPill = this._overflowPinsBtn
+    const endPill = this._overflowStackBtn
+    const limit = this.dtpPanel._taskbarWidthSettings
+    // a squeezing taskbar shows more, smaller icons than the limit counts
+    const maxVisible =
+      limit?.mode === 'ICONS' &&
+      this._getOverflowMode() === OverflowMode.STACKED_FAN
+        ? limit.icons
+        : Infinity
+    this._idlePinCount = descriptors.filter(isIdlePin).length
+    const partition = (startTriggerSize, triggerSize) =>
       partitionStackedFanItems({
         items: descriptors,
         availableSize,
         slotSize,
+        startTriggerSize,
         triggerSize,
         dividerSize: dividerWidth,
-        preferMru: Boolean(this._mruPriorityEnabled),
+        // the single right fan holds what sits at the right end, nothing else
+        preferMru: layout !== 'SINGLE' && Boolean(this._mruPriorityEnabled),
+        layout,
+        maxVisible,
       })
 
-    // The pill's width is only known once it shows its count, so make room for
+    // A pill's width is only known once it shows its count, so make room for
     // the real one in a second pass when it turns out wider.
-    let triggerSize = this._getStackTriggerSize()
-    let part = partition(triggerSize)
+    const pinsSize = this._getStackTriggerSize(pinsPill)
+    const endSize = this._getStackTriggerSize(endPill)
+    let part = partition(pinsSize, endSize)
     if (part.showTrigger) {
-      this._updateOverflowStackButton(part.hiddenItems)
-      const needed = this._getStackTriggerSize()
-      if (needed > triggerSize) part = partition(needed)
+      if (part.showStartTrigger) this._updateStackPill(pinsPill, part.hiddenStart)
+      if (part.showEndTrigger) this._updateStackPill(endPill, part.hiddenEnd)
+      const pinsNeeded = this._getStackTriggerSize(pinsPill)
+      const endNeeded = this._getStackTriggerSize(endPill)
+      if (pinsNeeded > pinsSize || endNeeded > endSize)
+        part = partition(
+          Math.max(pinsSize, pinsNeeded),
+          Math.max(endSize, endNeeded),
+        )
     }
 
     const visibleSet = new Set(part.visibleItems.map((d) => d.itemContainer))
@@ -3206,21 +3286,8 @@ export const Taskbar = class extends EventEmitter {
       part.dividerBeforeId,
     )
 
-    if (part.showTrigger && part.hiddenItems.length > 0) {
-      this._updateOverflowStackButton(part.hiddenItems)
-      if (
-        this.overflowFan?.opened &&
-        this.overflowFan._triggerActor === this._overflowStackBtn
-      ) {
-        this.overflowFan.updateItems(this._hiddenFanItems)
-      }
-    } else {
-      this._overflowStackBtn.visible = false
-      this._hiddenFanItems = []
-      if (this.overflowFan?.opened) {
-        this.overflowFan.close(false)
-      }
-    }
+    this._applyStackPill(pinsPill, part.hiddenStart)
+    this._applyStackPill(endPill, part.hiddenEnd)
 
     if (visibilityChanged) {
       this._box.queue_relayout()
@@ -3460,7 +3527,7 @@ export const Taskbar = class extends EventEmitter {
       descriptors.forEach((d) => {
         if (!d.itemContainer.visible) d.itemContainer.visible = true
       })
-      this._overflowStackBtn.visible = false
+      this._hideStackPills()
       this._prevChevronBtn.visible = false
       this._nextChevronBtn.visible = false
       this._railActor.visible = false
@@ -3494,7 +3561,7 @@ export const Taskbar = class extends EventEmitter {
       descriptors.forEach((d) => {
         if (!d.itemContainer.visible) d.itemContainer.visible = true
       })
-      this._overflowStackBtn.visible = false
+      this._hideStackPills()
       const divId = dividerEnabled ? this._findDividerBefore(descriptors) : null
       this._applyDividerTarget(descriptors, divId !== null, divId)
       this._updatePageSnapState(descriptors)
@@ -3605,11 +3672,9 @@ export const Taskbar = class extends EventEmitter {
         descriptors.forEach((d) => {
           if (!d.itemContainer.visible) d.itemContainer.visible = true
         })
-        this._overflowStackBtn.visible = false
-        this._hiddenFanItems = []
+        this._hideStackPills()
         const divId = dividerEnabled ? this._findDividerBefore(descriptors) : null
         this._applyDividerTarget(descriptors, divId !== null, divId)
-        if (this.overflowFan?.opened) this.overflowFan.close(false)
       }
       this._maybeUpdateScrollviewFade()
     }

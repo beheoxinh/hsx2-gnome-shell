@@ -75,6 +75,11 @@
     <value value='2' nick='PAGE_SNAP'/>
     <value value='3' nick='ELASTIC_SQUEEZE'/>
   </enum>
+  <enum id='org.gnome.shell.extensions.dash-to-panel.taskbarOverflowFanLayout'>
+    <value value='0' nick='SINGLE'/>
+    <value value='1' nick='PINNED'/>
+    <value value='2' nick='SPLIT'/>
+  </enum>
   <enum id='org.gnome.shell.extensions.dash-to-panel.taskbarWidthLimit'>
     <value value='0' nick='NONE'/>
     <value value='1' nick='ICONS'/>
@@ -1492,7 +1497,12 @@
     <key type="b" name="taskbar-overflow-mru-priority">
       <default>true</default>
       <summary>Prioritize active and MRU apps</summary>
-      <description>Keep focused and most recently used running apps visible on the taskbar in Stacked Fan mode.</description>
+      <description>Keep focused and most recently used running apps visible on the taskbar in Stacked Fan mode. Not used with the SINGLE fan layout.</description>
+    </key>
+    <key name="taskbar-overflow-fan-layout" enum="org.gnome.shell.extensions.dash-to-panel.taskbarOverflowFanLayout">
+      <default>'SPLIT'</default>
+      <summary>Stacked Fan layout</summary>
+      <description>SINGLE: one fan after the icons holds the right-most apps. PINNED: once the taskbar is full, every pinned app that is not open moves to a fan before the icons, and open apps that still do not fit go to a fan after them. SPLIT: apps leave one at a time, pinned apps that are not open first, into the fan before the icons; open apps into the fan after them.</description>
     </key>
     <key type="i" name="taskbar-overflow-squeeze-min-icon-size">
       <default>22</default>

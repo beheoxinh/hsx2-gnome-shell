@@ -886,6 +886,8 @@ export const Panel = GObject.registerClass(
           ],
           () => {
             this._readTaskbarWidthSettings()
+            // a count limit can change what shows without changing the room
+            if (this.taskbar) this.taskbar._overflowDirty = true
             this.queue_relayout()
           },
         ],

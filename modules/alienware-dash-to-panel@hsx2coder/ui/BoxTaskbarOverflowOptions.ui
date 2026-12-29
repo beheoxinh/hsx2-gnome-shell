@@ -75,6 +75,23 @@
 
         <child>
           <object class="AdwActionRow">
+            <property name="title" translatable="yes">Fan layout</property>
+            <property name="subtitle" translatable="yes">Where apps go when they do not fit in Stacked Fan mode</property>
+            <child>
+              <object class="GtkComboBoxText" id="taskbar_overflow_fan_layout_combo">
+                <property name="valign">center</property>
+                <items>
+                  <item id="SINGLE" translatable="yes">Right only</item>
+                  <item id="PINNED" translatable="yes">Pins first</item>
+                  <item id="SPLIT" translatable="yes">One by one</item>
+                </items>
+              </object>
+            </child>
+          </object>
+        </child>
+
+        <child>
+          <object class="AdwActionRow">
             <property name="title" translatable="yes">Prioritize focused and recent apps</property>
             <property name="subtitle" translatable="yes">Keep focused and recently used apps visible on the taskbar in Stacked Fan mode</property>
             <child>

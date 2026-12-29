@@ -66,6 +66,9 @@ const choiceDetails = () => (choiceDetailsCache ??= {
   LAUNCH: { icon: 'list-add-symbolic', description: _('Open another window of the app') },
   QUIT: { icon: 'application-exit-symbolic', description: _('Close every window of the app') },
   NOTHING: { icon: 'action-unavailable-symbolic', description: _('Ignore this action') },
+  SINGLE: { description: _('Only the right-most apps go into one fan on the right') },
+  PINNED: { description: _('All closed pins go to a left fan, then open apps to a right fan') },
+  SPLIT: { description: _('Hide one app at a time: closed pins left, open apps right') },
   SWITCH_WORKSPACE: { icon: 'focus-windows-symbolic', description: _('Scroll to the previous or next workspace') },
   CYCLE_WINDOWS: { icon: 'view-refresh-symbolic', description: _('Scroll to focus the previous or next window') },
   CHANGE_VOLUME: { icon: 'audio-volume-high-symbolic', description: _('Scroll to raise or lower the sound volume') },
@@ -3131,8 +3134,14 @@ const Preferences = class {
         hasOverflowUi,
       )
       setOverflowRowSensitivity(
-        'taskbar_overflow_mru_priority_switch',
+        'taskbar_overflow_fan_layout_combo',
         usesFanPartition,
+      )
+      // the single right fan goes by position alone
+      setOverflowRowSensitivity(
+        'taskbar_overflow_mru_priority_switch',
+        usesFanPartition &&
+          this._settings.get_string('taskbar-overflow-fan-layout') !== 'SINGLE',
       )
       setOverflowRowSensitivity(
         'taskbar_overflow_fan_hover_open_switch',
@@ -3170,6 +3179,12 @@ const Preferences = class {
       'taskbar-overflow-urgent-beacon',
       this._builder.get_object('taskbar_overflow_urgent_beacon_switch'),
       'active',
+      Gio.SettingsBindFlags.DEFAULT,
+    )
+    this._settings.bind(
+      'taskbar-overflow-fan-layout',
+      this._builder.get_object('taskbar_overflow_fan_layout_combo'),
+      'active-id',
       Gio.SettingsBindFlags.DEFAULT,
     )
     this._settings.bind(
@@ -3223,6 +3238,9 @@ const Preferences = class {
         }
         updateOverflowSensitivity()
       }),
+      this._settings.connect('changed::taskbar-overflow-fan-layout', () =>
+        updateOverflowSensitivity(),
+      ),
       this._settings.connect('changed::taskbar-overflow-fan-max-items', () => {
         const val = this._settings.get_int('taskbar-overflow-fan-max-items')
         if (fanMaxSpin.get_value() !== val) {
@@ -3269,6 +3287,7 @@ const Preferences = class {
               'taskbar-overflow-elastic-centering',
               'taskbar-overflow-pinned-divider',
               'taskbar-overflow-urgent-beacon',
+              'taskbar-overflow-fan-layout',
               'taskbar-overflow-mru-priority',
               'taskbar-overflow-fan-hover-open',
               'taskbar-overflow-fan-max-items',

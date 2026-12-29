@@ -16,6 +16,8 @@ import {
     computeFanSizeMetrics,
     fanIconSizeFor,
     computeTaskbarWidthLimit,
+    isIdlePin,
+    stackPillsForCount,
 } from '../modules/alienware-dash-to-panel@hsx2coder/taskbarOverflowLogic.js';
 
 function assertClose(assert, actual, expected, eps, msg) {
@@ -56,6 +58,21 @@ function sliceBetween(src, startMarker, endMarker) {
     if (end === -1)
         throw new Error(`End marker not found: ${endMarker}`);
     return src.slice(start, end);
+}
+
+const ids = list => list.map(it => it.id).join(',');
+
+// Idle pins, a pinned app that is open, then open apps: 7 icons and a divider.
+function fanLayoutItems() {
+    return [
+        {id: 'p1', isPinned: true, isRunning: false},
+        {id: 'p2', isPinned: true, isRunning: false},
+        {id: 'p3', isPinned: true, isRunning: false},
+        {id: 'p4', isPinned: true, isRunning: true, lastActiveSeq: 5},
+        {id: 'u1', isPinned: false, isRunning: true, lastActiveSeq: 10},
+        {id: 'u2', isPinned: false, isRunning: true, isFocused: true, lastActiveSeq: 2},
+        {id: 'u3', isPinned: false, isRunning: true, lastActiveSeq: 30},
+    ];
 }
 
 export function run({ assert, assertEqual }) {
@@ -695,6 +712,136 @@ export function run({ assert, assertEqual }) {
                 2,
                 'no lost or duplicated items on oversized input',
             );
+        }],
+
+        // ── Fan layouts: which fan takes what does not fit ─────────────────
+        ['partitionStackedFanItems: SPLIT moves apps out one at a time, idle pins first', () => {
+            const at = availableSize => partitionStackedFanItems({
+                items: fanLayoutItems(), availableSize, slotSize: 50,
+                triggerSize: 40, dividerSize: 10, layout: 'SPLIT',
+            });
+            const fit = at(360);
+            assertEqual(`${fit.showStartTrigger}${fit.showEndTrigger}`, 'falsefalse', 'all fit: no fan');
+
+            const one = at(350);
+            assertEqual(ids(one.hiddenStart), 'p3', 'the last idle pin leaves first, to the left fan');
+            assertEqual(ids(one.hiddenEnd), '', 'no right fan yet');
+            assertEqual(ids(one.visibleItems), 'p1,p2,p4,u1,u2,u3', 'one app out, the bar stays full');
+
+            const tight = at(200);
+            assertEqual(ids(tight.hiddenStart), 'p1,p2,p3', 'idle pins in bar order');
+            assertEqual(ids(tight.hiddenEnd), 'u1,p4', 'open apps go right, likeliest first');
+            assertEqual(ids(tight.visibleItems), 'u2,u3', 'focused and most recent stay');
+        }],
+
+        ['partitionStackedFanItems: PINNED moves every idle pin left as soon as something does not fit', () => {
+            const at = availableSize => partitionStackedFanItems({
+                items: fanLayoutItems(), availableSize, slotSize: 50,
+                triggerSize: 40, dividerSize: 10, layout: 'PINNED',
+            });
+            assertEqual(ids(at(360).hiddenItems), '', 'all fit: pins stay on the bar');
+
+            const over = at(350);
+            assertEqual(ids(over.hiddenStart), 'p1,p2,p3', 'every idle pin, not just one');
+            assertEqual(ids(over.hiddenEnd), '', 'open apps still fit');
+            assertEqual(ids(over.visibleItems), 'p4,u1,u2,u3', 'open apps keep their order');
+            assertEqual(over.dividerBeforeId, 'u1', 'divider after the open pinned app');
+
+            const both = at(180);
+            assertEqual(ids(both.hiddenStart), 'p1,p2,p3', 'left fan unchanged');
+            assertEqual(ids(both.hiddenEnd), 'u1,p4', 'second fan for the open apps');
+            assertEqual(ids(both.visibleItems), 'u2,u3', 'focused and most recent stay');
+        }],
+
+        ['partitionStackedFanItems: END without priorities hides only the right-most apps', () => {
+            const res = partitionStackedFanItems({
+                items: fanLayoutItems(), availableSize: 250, slotSize: 50,
+                triggerSize: 40, dividerSize: 10, layout: 'SINGLE', preferMru: false,
+            });
+            assertEqual(ids(res.visibleItems), 'p1,p2,p3,p4', 'the left part of the bar');
+            assertEqual(ids(res.hiddenEnd), 'u1,u2,u3', 'the right part, in bar order');
+            assertEqual(res.showStartTrigger, false, 'no left fan');
+        }],
+
+        ['partitionStackedFanItems: a launcher counts as an idle pin even while its app is focused', () => {
+            const items = [
+                {id: 'launcher', isPinned: true, isLauncher: true, isRunning: true, isFocused: true},
+                {id: 'window', isPinned: false, isRunning: true, lastActiveSeq: 1},
+                {id: 'other', isPinned: false, isRunning: true, lastActiveSeq: 2},
+            ];
+            const res = partitionStackedFanItems({
+                items, availableSize: 140, slotSize: 50, triggerSize: 40, layout: 'SPLIT',
+            });
+            assertEqual(ids(res.hiddenStart), 'launcher', 'left fan');
+            assertEqual(ids(res.visibleItems), 'window,other', 'windows stay');
+        }],
+
+        ['partitionStackedFanItems: every layout fits its room and keeps its stable ranges', () => {
+            const items = [
+                {id: 'a', isPinned: true, isRunning: false, width: 60},
+                {id: 'b', isPinned: true, isRunning: true, width: 40, lastActiveSeq: 3},
+                {id: 'f', isPinned: true, isRunning: false, width: 45},
+                {id: 'c', isPinned: false, isRunning: true, width: 70, lastActiveSeq: 99},
+                {id: 'd', isPinned: false, isRunning: true, width: 50, lastActiveSeq: 1},
+                {id: 'e', isPinned: false, isRunning: true, width: 30, isFocused: true},
+            ];
+            for (const layout of ['SINGLE', 'PINNED', 'SPLIT']) {
+                for (const preferMru of [true, false]) {
+                    const splits = [];
+                    for (let size = 0; size <= 420; size++) {
+                        splits.push(partitionStackedFanItems({
+                            items, availableSize: size, slotSize: 50, triggerSize: 40,
+                            startTriggerSize: 36, dividerSize: 10, preferMru, layout,
+                        }));
+                    }
+                    const key = r => `${ids(r.visibleItems)}|${ids(r.hiddenStart)}|${ids(r.hiddenEnd)}|${r.dividerBeforeId}`;
+                    splits.forEach((r, size) => {
+                        const name = `${layout}/${preferMru}/${size}`;
+                        const used = r.visibleItems.reduce((n, it) => n + it.width, 0) +
+                            (r.showDivider ? 10 : 0) +
+                            (r.showStartTrigger ? 36 : 0) + (r.showEndTrigger ? 40 : 0);
+                        // one app stays on the bar however little room there is
+                        assert(used <= size || r.visibleItems.length <= 1, `${name}: ${used} fits`);
+                        assertEqual(r.visibleItems.length + r.hiddenItems.length, items.length, `${name}: nothing lost`);
+                        if (layout === 'SINGLE')
+                            assertEqual(r.hiddenStart.length, 0, `${name}: one fan`);
+                        else
+                            assert(r.hiddenStart.every(it => it.isPinned && !it.isRunning) &&
+                                r.hiddenEnd.every(it => it.isRunning), `${name}: each in its own fan`);
+                        const {from, below} = r.stable;
+                        assert(from <= size && size < below, `${name}: lies in its own range [${from}, ${below})`);
+                        for (let other = from; other < Math.min(below, splits.length); other++)
+                            assertEqual(key(splits[other]), key(r), `${name}: ${other} splits alike`);
+                    });
+                }
+            }
+        }],
+
+        ['partitionStackedFanItems: a count limit holds even when the pixels would fit', () => {
+            const items = fanLayoutItems();
+            const room = {items, availableSize: 2000, slotSize: 48, preferMru: false};
+            for (const layout of ['SINGLE', 'PINNED', 'SPLIT']) {
+                const part = partitionStackedFanItems({...room, layout, maxVisible: items.length - 1});
+                assert(part.visibleItems.length <= items.length - 1, `${layout} shows no more than the limit`);
+                assert(part.hiddenItems.length >= 1, `${layout} puts the rest in a fan`);
+                const all = partitionStackedFanItems({...room, layout, maxVisible: items.length});
+                assertEqual(all.hiddenItems.length, 0, `${layout} hides nothing at the limit itself`);
+            }
+        }],
+
+        ['stackPillsForCount matches what the partition hides under a count limit', () => {
+            const items = fanLayoutItems();
+            const idle = items.filter(isIdlePin).length;
+            for (const layout of ['SINGLE', 'PINNED', 'SPLIT']) {
+                for (let count = 1; count <= items.length + 1; count++) {
+                    const part = partitionStackedFanItems({
+                        items, availableSize: 2000, slotSize: 48, layout, maxVisible: count,
+                    });
+                    const pills = stackPillsForCount({total: items.length, idle, count, layout});
+                    assertEqual(pills.start, part.showStartTrigger, `${layout} ${count}: left pill`);
+                    assertEqual(pills.end, part.showEndTrigger, `${layout} ${count}: right pill`);
+                }
+            }
         }],
 
         // ── 6. computePageSnapState ────────────────────────────────────────
@@ -1698,10 +1845,16 @@ export function run({ assert, assertEqual }) {
                 '_applyOverflowLayout prunes stale _mruSeq keys',
             );
 
-            const stackBtn = sliceBetween(src, '_updateOverflowStackButton(hiddenDescriptors) {', '_syncNotifSubscriptions(');
+            const stackPill = sliceBetween(src, '_updateStackPill(pill, hiddenDescriptors) {', '_applyStackPill(');
             assert(
-                stackBtn.includes('hiddenDescriptors.slice(0, 4)') && stackBtn.includes('this._lastStackKey'),
-                '_updateOverflowStackButton keys 4-item preview via _lastStackKey',
+                stackPill.includes('hiddenDescriptors.slice(0, 4)') && stackPill.includes('pill._previewKey'),
+                '_updateStackPill keys 4-item preview per pill',
+            );
+            assert(
+                src.includes("'changed::taskbar-overflow-fan-layout'") &&
+                    src.includes("this._makeStackPill('START', isVertical)") &&
+                    src.includes("this._makeStackPill('END', isVertical)"),
+                'taskbar.js follows the fan layout and has a pill at each end',
             );
 
             const dragOver = sliceBetween(src, 'handleDragOver(source, actor, x, y) {', 'acceptDrop(source) {');
@@ -2003,7 +2156,7 @@ export function run({ assert, assertEqual }) {
             const taskbarSrc = readModuleText('modules/alienware-dash-to-panel@hsx2coder/taskbar.js');
             const stackBody = sliceBetween(
                 taskbarSrc,
-                '_updateOverflowStackButton(hiddenDescriptors) {',
+                '_updateStackPill(pill, hiddenDescriptors) {',
                 '_syncNotifSubscriptions(',
             );
             const pageSnapHiddenBody = sliceBetween(
@@ -2011,7 +2164,7 @@ export function run({ assert, assertEqual }) {
                 '_getPageSnapHiddenFanItems(side) {',
                 '_snapPage(direction) {',
             );
-            assert(stackBody.includes('appIcon: d.delegate'), '_updateOverflowStackButton passes appIcon: d.delegate');
+            assert(stackBody.includes('appIcon: d.delegate'), '_updateStackPill passes appIcon: d.delegate');
             assert(
                 pageSnapHiddenBody.includes('appIcon: d.delegate'),
                 '_getPageSnapHiddenFanItems passes appIcon: d.delegate',

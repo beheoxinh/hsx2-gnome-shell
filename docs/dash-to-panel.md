@@ -146,7 +146,8 @@ Sub-schema: `org.gnome.shell.extensions.advanced-media-controller` (~30 keys)
 | `taskbar-overflow-elastic-centering` | b | true | Trượt đàn hồi về khoảng trống lệch bên khi căn giữa (`CENTERED_MONITOR`) trước khi nén/tràn |
 | `taskbar-overflow-pinned-divider` | b | true | Vách kính mảnh phân tách nhóm Pinned \| Running |
 | `taskbar-overflow-urgent-beacon` | b | true | Nút tràn phát sáng/hiện chấm đỏ khi app ẩn có thông báo hoặc urgent |
-| `taskbar-overflow-mru-priority` | b | true | Ưu tiên giữ app đang focus / vừa chạy trên thanh chính ở chế độ Stacked Fan |
+| `taskbar-overflow-fan-layout` | s | 'SPLIT' | Bố cục quạt: `SINGLE` một quạt bên phải cho các app ngoài cùng; `PINNED` khi đầy thì mọi app ghim chưa mở vào quạt trái, app đang mở còn thừa vào quạt phải; `SPLIT` ẩn từng app, app ghim chưa mở trước (quạt trái), app đang mở sau (quạt phải) |
+| `taskbar-overflow-mru-priority` | b | true | Ưu tiên giữ app đang focus / vừa chạy trên thanh chính ở chế độ Stacked Fan (không dùng với bố cục `SINGLE`) |
 | `taskbar-overflow-fan-hover-open` | b | true | Mở Curved Fan Tree khi rê chuột vào nút Mini-Stack hoặc chevron mép |
 | `taskbar-overflow-fan-max-items` | i (5–15) | 10 | Số mục tối đa hiển thị trên một trang cung quạt |
 | `taskbar-overflow-fan-icon-size` | i (0–96) | 0 | Kích thước icon trong Curved Fan Tree (px); hàng và độ cong đi theo, chữ không to lên. 0: bằng icon trên taskbar |

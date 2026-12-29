@@ -468,118 +468,163 @@ function _priorityCompare(a, b, origIndexMap) {
     return (origIndexMap.get(a) ?? 0) - (origIndexMap.get(b) ?? 0);
 }
 
+// A pin with nothing open behind it: a launcher, or a favorite that is not
+// running. These are what the left fan holds.
+export function isIdlePin(item) {
+    return Boolean(item?.isPinned && (item.isLauncher || !item.isRunning));
+}
+
 /**
  * Partition taskbar items into visible bar items vs Stacked Fan overflow items,
  * accounting for divider width and optional MRU prioritization.
  *
- * `stable` is the range of availableSize, [from, below), over which the same
- * split comes out, so a caller can skip partitioning again inside it.
+ * `layout` says which fan takes what does not fit:
+ * - SINGLE: one fan after the icons, holding the right-most ones;
+ * - PINNED: once something does not fit, every idle pin moves to the fan before
+ *   the icons; open apps that still do not fit go to the fan after them;
+ * - SPLIT: apps leave one at a time, idle pins first, each into the fan of its
+ *   kind.
+ *
+ * `hiddenStart` and `hiddenEnd` are what each fan holds. `stable` is the range
+ * of availableSize, [from, below), over which the same split comes out, so a
+ * caller can skip partitioning again inside it.
  *
  * @param {object} params
- * @returns {{visibleItems: Array, hiddenItems: Array, visibleIds: Array, hiddenIds: Array, showTrigger: boolean, showDivider: boolean, dividerBeforeId: *, stable: {from: number, below: number}}}
  */
 export function partitionStackedFanItems({
     items = [],
     availableSize = 0,
     slotSize = 48,
     triggerSize = 40,
+    startTriggerSize = triggerSize,
     dividerSize = 0,
     preferMru = true,
+    layout = 'SINGLE',
+    maxVisible = Infinity,
 }) {
-    if (!Array.isArray(items) || items.length === 0) {
-        return {
-            visibleItems: [],
-            hiddenItems: [],
-            visibleIds: [],
-            hiddenIds: [],
-            showTrigger: false,
-            showDivider: false,
-            dividerBeforeId: null,
-            stable: {from: 0, below: Infinity},
-        };
-    }
-
+    const list = Array.isArray(items) ? items : [];
     const divSize = Math.max(0, dividerSize || 0);
-    const fullDividerId = _dividerBefore(items);
-    const totalFullSize = items.reduce((acc, it) => acc + _itemWidth(it, slotSize), 0) +
+    const fullDividerId = _dividerBefore(list);
+    const totalFullSize = list.reduce((acc, it) => acc + _itemWidth(it, slotSize), 0) +
         (fullDividerId !== null ? divSize : 0);
 
-    if (totalFullSize <= availableSize) {
-        return {
-            visibleItems: [...items],
-            hiddenItems: [],
-            visibleIds: items.map((it) => it.id),
-            hiddenIds: [],
-            showTrigger: false,
-            showDivider: fullDividerId !== null,
-            dividerBeforeId: fullDividerId,
-            stable: {from: totalFullSize, below: Infinity},
-        };
+    if (list.length === 0 ||
+        (totalFullSize <= availableSize && list.length <= maxVisible)) {
+        return _partitionResult([...list], [], [], fullDividerId,
+            {from: totalFullSize, below: Infinity});
     }
 
-    const trigger = Math.max(0, triggerSize || 0);
-    const budget = Math.max(0, availableSize - trigger);
-    let holdsFrom = 0; // what the visible items take
-    let holdsBelow = Infinity; // the least room a hidden one would have needed
-    const fits = need => {
+    const endTrigger = Math.max(0, triggerSize || 0);
+    const startTrigger = Math.max(0, startTriggerSize || 0);
+    const split = layout === 'PINNED' || layout === 'SPLIT';
+    const toStart = split ? isIdlePin : () => false;
+    const origIndex = new Map(list.map((it, idx) => [it, idx]));
+    const byPriority = (a, b) => _priorityCompare(a, b, origIndex);
+    const forced = new Set(layout === 'PINNED' ? list.filter(isIdlePin) : []);
+    const pool = list.filter((it) => !forced.has(it));
+
+    // Who is picked first. Layouts with a left fan give up idle pins before any
+    // open app, whatever decides among the open ones.
+    const ordered = (some) => preferMru ? [...some].sort(byPriority) : some;
+    const ranked = split
+        ? [...ordered(pool.filter((it) => !isIdlePin(it))), ...ordered(pool.filter(isIdlePin))]
+        : ordered(pool);
+
+    let holdsFrom = 0; // what the visible items and triggers take
+    let holdsBelow = totalFullSize; // the least room a different split needs
+
+    // A trigger takes room only once its fan has something in it, which is only
+    // known after picking: pick again with the triggers that turned out needed.
+    let needStart = forced.size > 0;
+    let needEnd = !split;
+    let picked;
+    for (;;) {
+        const reserved = (needStart ? startTrigger : 0) + (needEnd ? endTrigger : 0);
+        picked = _pickFitting(list, ranked, {
+            budget: Math.max(0, availableSize - reserved),
+            slotSize,
+            divSize,
+            // without priorities the bar keeps an unbroken run from its start
+            stopAtFirstMisfit: !preferMru,
+            maxVisible,
+        });
+        // The answer holds while every pass comes out the same.
+        if (picked.from > 0) holdsFrom = Math.max(holdsFrom, picked.from + reserved);
+        holdsBelow = Math.min(holdsBelow, picked.below + reserved);
+        const left = pool.filter((it) => !picked.set.has(it));
+        const moreStart = !needStart && left.some(toStart);
+        const moreEnd = !needEnd && left.some((it) => !toStart(it));
+        if (!moreStart && !moreEnd) break;
+        needStart ||= moreStart;
+        needEnd ||= moreEnd;
+    }
+
+    const visibleItems = list.filter((it) => picked.set.has(it));
+    const hidden = list.filter((it) => !picked.set.has(it));
+    // the left fan keeps the bar's order, the right one puts the likeliest first
+    const hiddenStart = hidden.filter(toStart);
+    const hiddenEnd = hidden.filter((it) => !toStart(it));
+    if (preferMru) hiddenEnd.sort(byPriority);
+
+    return _partitionResult(visibleItems, hiddenStart, hiddenEnd,
+        _dividerBefore(visibleItems),
+        {from: holdsFrom, below: Math.min(holdsBelow, totalFullSize)});
+}
+
+// Takes items in ranked order while they fit, at least one of them when nothing
+// else is on the bar. `from` is the room they take, `below` the least room one
+// that was left out would have needed.
+function _pickFitting(items, ranked,
+    {budget, slotSize, divSize, stopAtFirstMisfit, maxVisible}) {
+    const set = new Set();
+    let used = 0;
+    let from = 0;
+    let below = Infinity;
+    for (const it of ranked) {
+        // left out by count: no amount of room would bring it back
+        if (set.size >= maxVisible) break;
+        const w = _itemWidth(it, slotSize);
+        const candidates = items.filter((x) => set.has(x) || x === it);
+        const need = used + w + (_dividerBefore(candidates) !== null ? divSize : 0);
         if (need <= budget) {
-            holdsFrom = Math.max(holdsFrom, need);
-            return true;
+            set.add(it);
+            used += w;
+            from = Math.max(from, need);
+        } else {
+            below = Math.min(below, need);
+            if (stopAtFirstMisfit) break;
         }
-        holdsBelow = Math.min(holdsBelow, need);
-        return false;
+    }
+    if (set.size === 0 && ranked.length > 0) set.add(ranked[0]);
+    return {set, from, below};
+}
+
+// Which "+N" pills a limit of `count` icons is going to show, so that the
+// length the limit allows can include them before anything is laid out.
+export function stackPillsForCount({total = 0, idle = 0, count = Infinity, layout = 'SINGLE'}) {
+    const over = total > count;
+    const split = layout === 'PINNED' || layout === 'SPLIT';
+    return {
+        start: over && split && idle > 0,
+        end: over && (!split || total - idle > count),
     };
-    const origIndex = new Map(items.map((it, idx) => [it, idx]));
-    const picked = new Set();
+}
 
-    if (!preferMru) {
-        let used = 0;
-        for (const it of items) {
-            const w = _itemWidth(it, slotSize);
-            const candidateList = items.filter((x) => picked.has(x) || x === it);
-            const needDiv = _dividerBefore(candidateList) !== null ? divSize : 0;
-            if (fits(used + w + needDiv)) {
-                picked.add(it);
-                used += w;
-            } else {
-                break;
-            }
-        }
-        if (picked.size === 0) picked.add(items[0]);
-    } else {
-        const ranked = [...items].sort((a, b) => _priorityCompare(a, b, origIndex));
-        let used = 0;
-        for (const it of ranked) {
-            const w = _itemWidth(it, slotSize);
-            const candidateList = items.filter((x) => picked.has(x) || x === it);
-            const needDiv = _dividerBefore(candidateList) !== null ? divSize : 0;
-            if (fits(used + w + needDiv)) {
-                picked.add(it);
-                used += w;
-            }
-        }
-        if (picked.size === 0) picked.add(ranked[0]);
-    }
-
-    const visibleItems = items.filter((it) => picked.has(it));
-    let hiddenItems = items.filter((it) => !picked.has(it));
-    if (preferMru && hiddenItems.length > 1) {
-        hiddenItems = [...hiddenItems].sort((a, b) => _priorityCompare(a, b, origIndex));
-    }
-
-    const divId = _dividerBefore(visibleItems);
+function _partitionResult(visibleItems, hiddenStart, hiddenEnd, dividerId, stable) {
+    const hiddenItems = [...hiddenStart, ...hiddenEnd];
     return {
         visibleItems,
         hiddenItems,
+        hiddenStart,
+        hiddenEnd,
         visibleIds: visibleItems.map((it) => it.id),
         hiddenIds: hiddenItems.map((it) => it.id),
         showTrigger: hiddenItems.length > 0,
-        showDivider: divId !== null,
-        dividerBeforeId: divId,
-        stable: {
-            from: holdsFrom > 0 ? holdsFrom + trigger : 0,
-            below: Math.min(holdsBelow + trigger, totalFullSize),
-        },
+        showStartTrigger: hiddenStart.length > 0,
+        showEndTrigger: hiddenEnd.length > 0,
+        showDivider: dividerId !== null,
+        dividerBeforeId: dividerId,
+        stable,
     };
 }
 
