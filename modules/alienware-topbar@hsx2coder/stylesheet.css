@@ -232,14 +232,14 @@
 }
 
 .appindicator-fan-label {
-    background-color: rgba(20, 22, 28, 0.90);
+    background-color: rgba(20, 22, 28, 0.97);
     border: 1px solid rgba(255, 255, 255, 0.16);
     border-radius: 14px;
     padding: 4px 12px;
     color: rgba(255, 255, 255, 0.95);
-    font-size: 9.5pt;
+    font-size: 10.5pt;
     font-weight: 600;
-    max-width: 230px;
+    max-width: 250px;
     box-shadow: 0 4px 14px rgba(0, 0, 0, 0.40);
 }
 

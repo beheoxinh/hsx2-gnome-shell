@@ -1017,8 +1017,10 @@ export function computeFanSizeMetrics(iconSize = 32) {
     const scale = clampedIcon / 32;
     const iconBoxSize = clampedIcon + Math.max(8, Math.round(8 * scale));
     const rowHeight = iconBoxSize + Math.max(4, Math.round(6 * scale));
-    const fontSize = Math.max(10, Math.min(20, Math.round(12 * (0.65 + 0.35 * scale))));
-    const labelMaxWidth = Math.round(210 * (0.75 + 0.25 * scale));
+    // 14 px at the default size: close to the Shell's own 11 pt text, which
+    // stays readable where a fractional monitor scale softens it
+    const fontSize = Math.max(12, Math.min(22, Math.round(14 * (0.65 + 0.35 * scale))));
+    const labelMaxWidth = Math.round(240 * (0.75 + 0.25 * scale));
     const labelPadV = Math.max(3, Math.round(5 * scale));
     const labelPadH = Math.max(8, Math.round(12 * scale));
     const labelRadius = Math.max(10, Math.round(14 * scale));
