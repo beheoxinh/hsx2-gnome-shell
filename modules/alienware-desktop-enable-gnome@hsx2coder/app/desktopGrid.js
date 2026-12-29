@@ -512,15 +512,23 @@ var DesktopGrid = class extends SignalManager.SignalManager {
     /* Adds icons whose coordinates may come from a grid with other cells, and
      * keeps them in the same order. There must be room for all of them. */
     addFileItemsInOrder(fileItems) {
-        const cells = OrderedPlacement.placeInOrder(
-            fileItems.map(fileItem => this.coordinatesGlobalToLocal(...fileItem.savedCoordinates)), {
-                columns: this._maxColumns,
-                rows: this._maxRows,
-                cellWidth: this._elementWidth,
-                cellHeight: this._elementHeight,
-                corner: Prefs.get_start_corner(),
-                isFree: (column, row) => this._isEmptyAt(column, row),
-            });
+        const [wideColumns, wideRows] = this.countCells(this._desktopManager.captions.getWideCellSize());
+        const points = fileItems.map(fileItem => {
+            const [x, y] = this.coordinatesGlobalToLocal(...fileItem.savedCoordinates);
+            if (!fileItem.hasWideCaptionPlace)
+                return [x, y];
+            // the same column and row, among the cells of today
+            return [x / Math.floor(this._width / wideColumns) * this._elementWidth,
+                y / Math.floor(this._height / wideRows) * this._elementHeight];
+        });
+        const cells = OrderedPlacement.placeInOrder(points, {
+            columns: this._maxColumns,
+            rows: this._maxRows,
+            cellWidth: this._elementWidth,
+            cellHeight: this._elementHeight,
+            corner: Prefs.get_start_corner(),
+            isFree: (column, row) => this._isEmptyAt(column, row),
+        });
         fileItems.forEach((fileItem, i) =>
             this._addFileItemTo(fileItem, ...cells[i], Enums.StoredCoordinates.PRESERVE));
     }

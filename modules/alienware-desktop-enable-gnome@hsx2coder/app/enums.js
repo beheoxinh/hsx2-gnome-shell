@@ -104,7 +104,10 @@ var DEFAULT_ATTRIBUTES = 'metadata::*,standard::*,access::*,time::modified,unix:
     'time::access,time::created,recent::modified,owner::*,unix::device,unix::inode';
 // Where an icon is on the desktop, and where it is in the larger cells for captions
 var POSITION_ATTRIBUTE = 'metadata::nautilus-icon-position';
-var CAPTION_POSITION_ATTRIBUTE = 'metadata::ding-caption-position';
+var CAPTION_POSITION_ATTRIBUTE = 'metadata::ding-compact-caption-position';
+// the place among the wider cells of earlier versions, read until there is a new one
+var WIDE_CAPTION_POSITION_ATTRIBUTE = 'metadata::ding-caption-position';
+var POSITION_ATTRIBUTES = [POSITION_ATTRIBUTE, CAPTION_POSITION_ATTRIBUTE, WIDE_CAPTION_POSITION_ATTRIBUTE];
 var TERMINAL_SCHEMA = 'org.gnome.desktop.default-applications.terminal';
 var SCHEMA_NAUTILUS = 'org.gnome.nautilus.preferences';
 var SCHEMA_NAUTILUS_ICON_VIEW = 'org.gnome.nautilus.icon-view';

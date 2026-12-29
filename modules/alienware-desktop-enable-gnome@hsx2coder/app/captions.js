@@ -19,6 +19,7 @@
 const Gio = imports.gi.Gio;
 const GLib = imports.gi.GLib;
 const Gtk = imports.gi.Gtk;
+const Pango = imports.gi.Pango;
 
 const CaptionText = imports.captionText;
 const FolderCounter = imports.folderCounter;
@@ -26,8 +27,15 @@ const Prefs = imports.preferences;
 const SignalManager = imports.signalManager;
 
 const MAX_CAPTIONS = 3;
+// How much wider than its icon Nautilus makes a cell and the texts in it
+const BESIDE_ICON = 36;
 // Border, padding and margin on both sides of an icon, see .file-item
 const FRAME = 14;
+// What a cell asks for beyond its texts: the frame and the margins of the name,
+// less the room that the grid adds between two cells
+const WIDTH_FRAME = 10;
+// Captions whose text is often wider than a cell
+const TWO_LINE_TYPES = ['type', 'detailed_type', 'mime_type', 'owner'];
 
 /* The lines below the names of the icons. What they show is what the user has
  * chosen for the icon view of Nautilus, and they follow its settings live.
@@ -94,18 +102,36 @@ var Captions = class extends SignalManager.SignalManager {
         return this.wanted && this.haveRoom;
     }
 
-    /* The least size of a cell of the grid, with or without captions. */
+    /* The least size of a cell of the grid, with or without captions. With them
+     * a cell is as wide as in Nautilus, and a long date takes two lines. */
     getCellSize(shown = this.shown) {
-        const width = Prefs.get_desired_width();
-        const height = Prefs.get_desired_height();
         if (!shown)
-            return [width, height];
-        this._textSize ??= this._measure();
-        const {dateWidth, nameHeight, captionHeight} = this._textSize;
+            return [Prefs.get_desired_width(), Prefs.get_desired_height()];
+        const {labelWidth, nameHeight, captionHeight} = this._getTextSize();
+        return [labelWidth + WIDTH_FRAME, this._heightWith(nameHeight, captionHeight)];
+    }
+
+    /* The cells of the time when a date had to fit on one line. Places saved then
+     * are counted in these, see DesktopGrid.addFileItemsInOrder(). */
+    getWideCellSize() {
+        const {dateWidth, nameHeight, lineHeight} = this._getTextSize();
         return [
-            Math.max(width, dateWidth + FRAME),
-            Math.max(height, Prefs.get_icon_size() + nameHeight + FRAME) + captionHeight,
+            Math.max(Prefs.get_desired_width(), dateWidth + FRAME),
+            this._heightWith(nameHeight, lineHeight * this._types.length),
         ];
+    }
+
+    /* The width, and with it the lines of a date, follow the size of the icons */
+    _getTextSize() {
+        const iconSize = Prefs.get_icon_size();
+        if (this._textSize?.iconSize !== iconSize)
+            this._textSize = {iconSize, ...this._measure()};
+        return this._textSize;
+    }
+
+    _heightWith(nameHeight, captionHeight) {
+        return Math.max(Prefs.get_desired_height(), Prefs.get_icon_size() + nameHeight + FRAME) +
+            captionHeight;
     }
 
     /* One text for each line. A line without text stays, like in Nautilus, so
@@ -122,10 +148,20 @@ var Captions = class extends SignalManager.SignalManager {
         this._counter.sync(needed ? folders : []);
     }
 
-    static addStyle(label, darkText) {
+    /* Wraps and is cut as in Nautilus */
+    static newLabel(darkText) {
+        const label = new Gtk.Label({
+            ellipsize: Pango.EllipsizeMode.END,
+            justify: Gtk.Justification.CENTER,
+            lines: 2,
+            visible: true,
+            wrap: true,
+            wrap_mode: Pango.WrapMode.WORD_CHAR,
+        });
         const context = label.get_style_context();
         context.add_class(darkText ? 'file-label-dark' : 'file-label');
         context.add_class('file-caption');
+        return label;
     }
 
     _connect(settings, key, callback) {
@@ -159,26 +195,45 @@ var Captions = class extends SignalManager.SignalManager {
         });
     }
 
-    /* The room for a name of two lines and for the captions. Other captions than
-     * dates have no limit, so these are cut to the width of the cell. */
+    /* The room for a name of two lines and for the captions */
     _measure() {
         // Each style has a label of its own: a label keeps the font it was
         // measured with, and a hidden one has no size at all.
-        const measure = (texts, addStyle) => {
-            const label = new Gtk.Label({visible: true});
-            addStyle(label);
+        const measure = (label, texts, size) => {
             const sizes = texts.map(text => {
                 label.set_text(text);
-                return [label.get_preferred_width()[1], label.get_preferred_height()[1]];
+                return size(label);
             });
             label.destroy();
-            return [0, 1].map(i => Math.max(...sizes.map(size => size[i])));
+            return Math.max(0, ...sizes);
         };
-        const hasDate = this._types.some(type => CaptionText.CaptionText.isDate(type));
-        const [, nameHeight] = measure(['X\nX'], label => label.get_style_context().add_class('file-label'));
-        const [dateWidth, lineHeight] = measure(hasDate ? this._text.sampleDates() : [''],
-            label => Captions.addStyle(label, false));
-        return {dateWidth, nameHeight, captionHeight: lineHeight * this._types.length};
+        const nameLabel = new Gtk.Label({visible: true});
+        nameLabel.get_style_context().add_class('file-label');
+        const nameHeight = measure(nameLabel, ['X\nX'], label => label.get_preferred_height()[1]);
+
+        const singleLine = () => {
+            const label = new Gtk.Label({visible: true});
+            label.get_style_context().add_class('file-label');
+            label.get_style_context().add_class('file-caption');
+            return label;
+        };
+        const widest = texts => measure(singleLine(), texts, label => label.get_preferred_width()[1]);
+        const lineHeight = measure(singleLine(), ['X'], label => label.get_preferred_height()[1]);
+        const dates = this._types.some(type => CaptionText.CaptionText.isDate(type))
+            ? this._text.sampleDates() : [];
+        const dateWidth = widest(dates);
+        // as Nautilus, but never so narrow that a word of a date breaks in two
+        const labelWidth = Math.max(Prefs.get_icon_size() + BESIDE_ICON,
+            widest(dates.flatMap(date => date.split(' '))));
+        const dateHeight = measure(Captions.newLabel(false), dates,
+            label => label.get_preferred_height_for_width(labelWidth)[1]);
+
+        const captionHeight = this._types.reduce((sum, type) => {
+            if (CaptionText.CaptionText.isDate(type))
+                return sum + dateHeight;
+            return sum + lineHeight * (TWO_LINE_TYPES.includes(type) ? 2 : 1);
+        }, 0);
+        return {labelWidth, nameHeight, captionHeight, dateWidth, lineHeight};
     }
 
     /* "Yesterday" is only right until midnight. The clock behind the timer

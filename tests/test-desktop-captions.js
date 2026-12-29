@@ -5,7 +5,9 @@ import GLib from 'gi://GLib';
 
 const APP = `${GLib.get_current_dir()}/modules/alienware-desktop-enable-gnome@hsx2coder/app`;
 const MANAGER = `${APP}/desktopManager.js`;
+const CAPTIONS = `${APP}/captions.js`;
 const FILE_ITEM = `${APP}/fileItem.js`;
+const GRID = `${APP}/desktopGrid.js`;
 
 imports.searchPath.unshift(APP);
 const {CaptionText, toLanguageTag} = imports.captionText;
@@ -63,6 +65,35 @@ function fileInfo({type = Gio.FileType.REGULAR, content = 'text/plain', symlink 
 const texts = (options = {}, locale = 'vi-VN') =>
     Object.assign(new CaptionText({timeLocale: locale, numberLocale: locale}), options);
 const at = (...parts) => new Date(...parts).getTime();
+const ENUMS = {
+    POSITION_ATTRIBUTE: 'metadata::nautilus-icon-position',
+    CAPTION_POSITION_ATTRIBUTE: 'metadata::ding-compact-caption-position',
+    WIDE_CAPTION_POSITION_ATTRIBUTE: 'metadata::ding-caption-position',
+};
+
+// a desktop icon with only the code that keeps its places
+function placedItem(fields) {
+    const stored = {};
+    const members = ['savedCoordinates', 'savedCoordinatesFor', 'hasCaptionCoordinates', 'hasWideCaptionPlace', 'places']
+        .map(name => member(FILE_ITEM, name));
+    const Item = new Function('Gio', 'Enums', 'print', `return class {\n${members.join('\n')}\n};`)(Gio, ENUMS, print);
+    const item = Object.assign(new Item(), {
+        uri: 'file:///x',
+        _savedCoordinates: [10, 20],
+        _captionCoordinates: undefined,
+        _desktopManager: {captions: {shown: true}, noteOwnMetadataWrite() {}},
+        file: {
+            set_attributes_from_info(info) {
+                for (const name of Object.values(ENUMS)) {
+                    if (info.has_attribute(name))
+                        stored[name] = info.get_attribute_string(name);
+                }
+            },
+        },
+    }, fields);
+    return [item, stored];
+}
+
 // Intl puts a narrow no-break space before AM and PM in some languages
 const plain = text => text.replace(/\s/g, ' ');
 
@@ -199,23 +230,7 @@ export default [
         }
     }],
     ['the places with and without captions are independent', () => {
-        const stored = {};
-        const Enums = {POSITION_ATTRIBUTE: 'metadata::nautilus-icon-position', CAPTION_POSITION_ATTRIBUTE: 'metadata::ding-caption-position'};
-        const members = ['savedCoordinates', 'savedCoordinatesFor', 'hasCaptionCoordinates', 'places'].map(name => member(FILE_ITEM, name));
-        const Item = new Function('Gio', 'Enums', 'print', `return class {\n${members.join('\n')}\n};`)(Gio, Enums, print);
-        const item = new Item();
-        Object.assign(item, {
-            uri: 'file:///x',
-            _savedCoordinates: [10, 20],
-            _captionCoordinates: undefined,
-            _desktopManager: {captions: {shown: true}, noteOwnMetadataWrite() {}},
-            file: {
-                set_attributes_from_info(info) {
-                    for (const name of Object.values(Enums))
-                        stored[name] = info.get_attribute_string(name);
-                },
-            },
-        });
+        const [item, stored] = placedItem();
         const captions = item._desktopManager.captions;
         equal([item.savedCoordinates, item.hasCaptionCoordinates], [[10, 20], false], 'starts from the other layout');
         const initial = item.places;
@@ -229,7 +244,63 @@ export default [
         equal(item.savedCoordinates, null, 'cleared: any free cell, not the old place');
         item.places = initial;
         equal([item.savedCoordinates, item.hasCaptionCoordinates], [[10, 20], false], 'put back');
-        equal(Object.values(stored), ['10,20', ''], 'put back on disk');
+        equal([stored[ENUMS.POSITION_ATTRIBUTE], stored[ENUMS.CAPTION_POSITION_ATTRIBUTE]], ['10,20', ''], 'put back on disk');
+    }],
+    ['a place among the wider cells counts until there is a new one', () => {
+        const [item, stored] = placedItem({_wideCaptionCoordinates: [149, 30]});
+        equal([item.savedCoordinates, item.hasWideCaptionPlace], [[149, 30], true], 'the wide place');
+        item.savedCoordinates = [108, 30];
+        equal([item.savedCoordinates, item.hasWideCaptionPlace], [[108, 30], false], 'the new one wins');
+        equal(ENUMS.WIDE_CAPTION_POSITION_ATTRIBUTE in stored, false, 'the wide one stays on disk');
+        item.savedCoordinates = null;
+        equal([item.savedCoordinates, item._wideCaptionCoordinates, stored[ENUMS.WIDE_CAPTION_POSITION_ATTRIBUTE]],
+            [null, undefined, ''], 'taken off the grid: it does not come back');
+    }],
+    ['places from wider cells keep their column and row', () => {
+        const add = new Function('OrderedPlacement', 'Prefs', 'Enums', 'elementSpacing',
+            `return {${member(GRID, 'addFileItemsInOrder')}, ${member(GRID, 'countCells')}};`)(
+            {placeInOrder}, {get_start_corner: () => [false, false]}, {StoredCoordinates: {PRESERVE: 0}}, 2);
+        // 1920 × 1128 with captions: cells of 147 × 141 then, of 106 × 161 now
+        const cells = [[0, 0], [0, 3], [1, 0], [2, 1]];
+        const placed = wide => {
+            const result = [];
+            add.addFileItemsInOrder.call({
+                ...add, _width: 1920, _height: 1128, _maxColumns: 18, _maxRows: 7, _elementWidth: 106, _elementHeight: 161,
+                _desktopManager: {captions: {getWideCellSize: () => [139, 132]}},
+                coordinatesGlobalToLocal: (x, y) => [x, y],
+                _isEmptyAt: () => true,
+                _addFileItemTo: (_item, column, row) => result.push([column, row]),
+            }, cells.map(([column, row]) => ({
+                hasWideCaptionPlace: wide,
+                savedCoordinates: [column * 147 + 2, row * 141 + 2],
+            })));
+            return result;
+        };
+        equal(placed(true), cells, 'the same cells');
+        equal(placed(false)[3], [3, 1], 'as pixels of today they would move apart');
+    }],
+    ['cells follow the size of the icons', () => {
+        let iconSize = 48;
+        const members = ['getCellSize', '_getTextSize', '_heightWith'].map(name => member(CAPTIONS, name));
+        const captions = new Function('Prefs', 'WIDTH_FRAME', 'FRAME', `return {${members.join(',\n')}};`)(
+            {get_icon_size: () => iconSize, get_desired_width: () => 90, get_desired_height: () => 90}, 10, 14);
+        captions._textSize = null;
+        captions._measure = () => ({labelWidth: iconSize + 36, nameHeight: 38, captionHeight: 48});
+        equal(captions.getCellSize(true), [94, 148], 'small');
+        iconSize = 96;
+        equal(captions.getCellSize(true), [142, 196], 'large, measured again');
+        equal(captions.getCellSize(false), [90, 90], 'without captions');
+    }],
+    ['a name does not break right after its first characters', () => {
+        const item = new Function(`return {${member(`${APP}/desktopIconItem.js`, '_setLabelName')}};`)();
+        item._eventBox = {set_tooltip_text() {}};
+        item._label = {};
+        const shown = name => {
+            item._setLabelName(name);
+            return item._label.label;
+        };
+        equal(shown('2.Requiment_Performance.xlsx'), '2.Requiment_\u200BPerformance.\u200Bxlsx', 'number first');
+        equal(shown('claude-academy-notes'), 'claude-\u200Bacademy-\u200Bnotes', 'as before');
     }],
     ['captions only show when every icon fits', () => {
         const check = new Function(`return {${member(MANAGER, '_haveRoomForCaptions')}};`)();

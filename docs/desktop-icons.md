@@ -212,8 +212,8 @@ nội dung folder đổi
 ```
 
 - **Nội dung theo setting của Nautilus**, không có setting riêng: `org.gnome.nautilus.icon-view captions` (tối đa 3 dòng), `date-time-format`, `show-directory-item-counts`, `show-hidden` của GTK và `clock-format`. Đổi ở Nautilus thì desktop đổi theo ngay. Chữ (`app/captionText.js`) dùng bản dịch của Nautilus; ngày và số theo `LC_TIME`, `LC_NUMERIC`.
-- **Ô lớn hơn**: đủ cho tên 2 dòng, các dòng chú thích và ngày dài nhất, nên mỗi màn hình có ít ô hơn. Chú thích không phải ngày thì bị cắt bằng "…" khi dài hơn ô.
-- **Hai layout độc lập**: vị trí khi có chú thích nằm ở `metadata::ding-caption-position`, vị trí thường vẫn ở `metadata::nautilus-icon-position`. Lần đầu bật, `app/orderedPlacement.js` xếp icon sang ô mới theo đúng thứ tự cột cũ; tắt đi thì mọi icon về chỗ cũ. Vị trí mới chỉ được lưu sau 5 giây, vì lúc login kích thước desktop còn đổi khi panel hiện ra.
+- **Cỡ ô theo Nautilus**: rộng = chữ (cỡ icon + 36, hoặc từ dài nhất của ngày) + viền, tức bước cột khoảng cỡ icon + 54. Ngày tự xuống dòng như Nautilus: 2 dòng ở icon nhỏ, 1 dòng khi icon đủ lớn. Cao đủ cho tên 2 dòng (Nautilus cho 3) và các dòng chú thích; chú thích dài hơn chỗ đã chừa thì bị cắt bằng "…". Tên bị cắt ở giữa để còn phần đuôi file; tên đầy đủ nằm ở tooltip. Nautilus ở cỡ 48 px chỉ hiện 1 dòng chú thích, desktop hiện đủ các dòng đã chọn.
+- **Hai layout độc lập**: vị trí khi có chú thích nằm ở `metadata::ding-compact-caption-position` (vị trí lưu từ ô rộng trước đây, `metadata::ding-caption-position`, được đổi sang ô mới theo đúng cột và hàng), vị trí thường vẫn ở `metadata::nautilus-icon-position`. Lần đầu bật, `app/orderedPlacement.js` xếp icon sang ô mới theo đúng thứ tự cột cũ; tắt đi thì mọi icon về chỗ cũ. Vị trí mới chỉ được lưu sau 5 giây, vì lúc login kích thước desktop còn đổi khi panel hiện ra.
 - **Không đủ ô** (nhiều icon hơn số ô lớn, tính theo từng màn hình): chú thích tự ẩn và grid dùng lại ô nhỏ; có chỗ trống thì chú thích hiện lại.
 - **Đếm folder**: gộp các thay đổi trong 300 ms, và nghỉ ít nhất 10 lần thời gian của lần đếm trước, nên folder thay đổi liên tục không chiếm CPU. Không đọc autofs; ổ mạng chỉ đếm khi Nautilus đặt `always`. Folder không đọc được thì dòng số item để trống.
 - GTK3 trả kích thước 0 cho widget đang ẩn và giữ font của lần đo trước: `_measure()` phải dùng label `visible`, mỗi kiểu chữ một label.
@@ -221,6 +221,8 @@ nội dung folder đổi
 ### 3.7 Menu chuột phải và phím tắt so với Nautilus
 
 Menu icon (`app/fileItemMenu.js`) và menu vùng trống (`app/desktopManager.js`):
+
+Menu vùng trống không có Select All, Desktop Properties, Open Desktop With…; Ctrl+A chọn hết và Ctrl+I mở properties của Desktop vẫn dùng được.
 
 | Mục | Điều kiện | Ghi chú |
 |-----|-----------|---------|
@@ -230,7 +232,6 @@ Menu icon (`app/fileItemMenu.js`) và menu vùng trống (`app/desktopManager.js
 | Scripts | có script | chạy trong folder Desktop, tham số là tên tương đối, đủ biến `NAUTILUS_SCRIPT_*`; có "Open Scripts Folder" |
 | Set as Background… | đúng 1 file ảnh, có libportal | qua portal `Wallpaper`, có hộp xem trước |
 | Run as a program | file chạy được | mở trong terminal (`terminal-command`), cwd là folder chứa file |
-| Open Desktop With…, Desktop Properties | menu vùng trống | |
 
 - Copy vào chính folder chứa nguồn ra `a (Copy).txt`, `a (Copy 2).txt` (`app/newNames.js`), không hỏi ghi đè.
 - "Copy file content" chỉ hiện với file thường (pipe, socket sẽ làm treo lệnh đọc).

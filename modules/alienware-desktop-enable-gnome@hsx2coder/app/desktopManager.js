@@ -648,8 +648,8 @@ var DesktopManager = class {
                 continue;
             }
             let info = new Gio.FileInfo();
-            info.set_attribute_string(Enums.POSITION_ATTRIBUTE, '');
-            info.set_attribute_string(Enums.CAPTION_POSITION_ATTRIBUTE, '');
+            for (const name of Enums.POSITION_ATTRIBUTES)
+                info.set_attribute_string(name, '');
             if (dropCoordinates != null) {
                 info.set_attribute_string('metadata::nautilus-drop-position', `${dropCoordinates[0]},${dropCoordinates[1]}`);
             }
@@ -1004,11 +1004,6 @@ var DesktopManager = class {
                 this.dbusManager?.doNotify(_('Could not create the link'), e.message);
             }
         }
-    }
-
-    showDesktopProperties() {
-        DBusUtils.RemoteFileOperations.ShowItemPropertiesRemote(
-            [this._desktopDir.get_uri()], Gtk.get_current_event_time());
     }
 
     _consumeCutClipboard(files) {
@@ -1534,12 +1529,7 @@ var DesktopManager = class {
         this._redoMenuItem.connect('activate', () => this._doRedo());
         this._menu.add(this._redoMenuItem);
 
-        this._menu.add(new Gtk.SeparatorMenuItem());
-
-        let selectAll = this._createIconMenuItem(_('Select All'), 'edit-select-all-symbolic');
-        selectAll.connect('activate', () => this._selectAll());
-        this._menu.add(selectAll);
-
+        // starts with a separator of its own
         this._addSortingMenu();
 
         this._menu.add(new Gtk.SeparatorMenuItem());
@@ -1586,16 +1576,6 @@ var DesktopManager = class {
         this._showDesktopInFilesMenuItem = this._createIconMenuItem(_('Show Desktop in Files'), 'folder-open-symbolic');
         this._showDesktopInFilesMenuItem.connect('activate', () => this._onOpenDesktopInFilesClicked());
         this._menu.add(this._showDesktopInFilesMenuItem);
-
-        const openWith = this._createIconMenuItem(_('Open Desktop With…'), 'document-open-symbolic');
-        openWith.connect('activate', () => this.fileItemMenu.openWith([this._desktopDir], 'inode/directory', null));
-        this._menu.add(openWith);
-
-        this._menu.add(new Gtk.SeparatorMenuItem());
-
-        const properties = this._createIconMenuItem(_('Desktop Properties'), 'document-properties-symbolic');
-        properties.connect('activate', () => this.showDesktopProperties());
-        this._menu.add(properties);
 
         this._menu.show_all();
         this._prepareMenu();
@@ -2121,7 +2101,7 @@ var DesktopManager = class {
                                        Its saved coordinates are still dropped, so that if the user
                                        enables showing hidden files they won't fight with other
                                        icons for the same place. */
-                                    const positions = [Enums.POSITION_ATTRIBUTE, Enums.CAPTION_POSITION_ATTRIBUTE]
+                                    const positions = Enums.POSITION_ATTRIBUTES
                                         .filter(name => info.get_attribute_string(name));
                                     if (positions.length) {
                                         try {
@@ -2390,8 +2370,8 @@ var DesktopManager = class {
                  */
             try {
                 let info = new Gio.FileInfo();
-                info.set_attribute_string(Enums.POSITION_ATTRIBUTE, '');
-                info.set_attribute_string(Enums.CAPTION_POSITION_ATTRIBUTE, '');
+                for (const name of Enums.POSITION_ATTRIBUTES)
+                    info.set_attribute_string(name, '');
                 this.noteOwnMetadataWrite();
                 file.set_attributes_from_info(info, Gio.FileQueryInfoFlags.NONE, null);
             } catch (e) {} // can happen if a file is created and deleted very fast
@@ -2849,8 +2829,8 @@ var DesktopManager = class {
                 }
                 const info = new Gio.FileInfo();
                 info.set_attribute_string('metadata::nautilus-drop-position', `${position.join(',')}`);
-                info.set_attribute_string(Enums.POSITION_ATTRIBUTE, '');
-                info.set_attribute_string(Enums.CAPTION_POSITION_ATTRIBUTE, '');
+                for (const name of Enums.POSITION_ATTRIBUTES)
+                    info.set_attribute_string(name, '');
                 dir.set_attributes_from_info(info, Gio.FileQueryInfoFlags.NONE, null);
             } catch (e) {
                 console.error(e, 'Failed to create folder');
@@ -2917,8 +2897,8 @@ var DesktopManager = class {
                     try {
                         const info = new Gio.FileInfo();
                         info.set_attribute_string('metadata::nautilus-drop-position', dropPosition);
-                        info.set_attribute_string(Enums.POSITION_ATTRIBUTE, '');
-                        info.set_attribute_string(Enums.CAPTION_POSITION_ATTRIBUTE, '');
+                        for (const name of Enums.POSITION_ATTRIBUTES)
+                            info.set_attribute_string(name, '');
                         destination.set_attributes_from_info(info, Gio.FileQueryInfoFlags.NONE, null);
                     } catch (e) {
                         notifyFailure(e);

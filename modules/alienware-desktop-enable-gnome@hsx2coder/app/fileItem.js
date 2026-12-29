@@ -50,6 +50,8 @@ var FileItem = class extends desktopIconItem.desktopIconItem {
         this._savedCoordinates = this._readCoordinatesFromAttribute(fileInfo, Enums.POSITION_ATTRIBUTE);
         // undefined: this icon has no place yet in the layout with captions
         this._captionCoordinates = this._readCoordinatesFromAttribute(fileInfo, Enums.CAPTION_POSITION_ATTRIBUTE) ?? undefined;
+        this._wideCaptionCoordinates =
+            this._readCoordinatesFromAttribute(fileInfo, Enums.WIDE_CAPTION_POSITION_ATTRIBUTE) ?? undefined;
         this._dropCoordinates = this._readCoordinatesFromAttribute(fileInfo, 'metadata::nautilus-drop-position');
 
         this._createIconActor();
@@ -920,11 +922,20 @@ var FileItem = class extends desktopIconItem.desktopIconItem {
     }
 
     savedCoordinatesFor(captionsShown) {
-        return captionsShown && this.hasCaptionCoordinates ? this._captionCoordinates : this._savedCoordinates;
+        if (captionsShown && this.hasCaptionCoordinates)
+            return this._captionCoordinates;
+        if (captionsShown && this.hasWideCaptionPlace)
+            return this._wideCaptionCoordinates;
+        return this._savedCoordinates;
     }
 
     get hasCaptionCoordinates() {
         return this._captionCoordinates !== undefined;
+    }
+
+    /* Only a place among the wider cells: its pixels are not those of today */
+    get hasWideCaptionPlace() {
+        return !this.hasCaptionCoordinates && this._wideCaptionCoordinates !== undefined;
     }
 
     set savedCoordinates(pos) {
@@ -944,6 +955,11 @@ var FileItem = class extends desktopIconItem.desktopIconItem {
             let info = new Gio.FileInfo();
             info.set_attribute_string(Enums.POSITION_ATTRIBUTE, plain?.join(',') ?? '');
             info.set_attribute_string(Enums.CAPTION_POSITION_ATTRIBUTE, captions?.join(',') ?? '');
+            // taken off the grid: the wider place must not come back either
+            if (captions === null) {
+                this._wideCaptionCoordinates = undefined;
+                info.set_attribute_string(Enums.WIDE_CAPTION_POSITION_ATTRIBUTE, '');
+            }
             this._desktopManager.noteOwnMetadataWrite();
             this.file.set_attributes_from_info(info, Gio.FileQueryInfoFlags.NONE, null);
         } catch (e) {

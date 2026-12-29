@@ -153,7 +153,8 @@ var desktopIconItem = class desktopIconItem extends SignalManager.SignalManager 
             labelStyleContext.add_class('file-label');
         }
         labelStyleContext = undefined; // prevent memory leaks
-        this._label.set_ellipsize(Pango.EllipsizeMode.END);
+        // as Nautilus: the end of a long name, with its extension, stays
+        this._label.set_ellipsize(Pango.EllipsizeMode.MIDDLE);
         this._label.set_line_wrap(true);
         this._label.set_line_wrap_mode(Pango.WrapMode.WORD_CHAR);
         this._label.set_yalign(0.0);
@@ -299,9 +300,10 @@ var desktopIconItem = class desktopIconItem extends SignalManager.SignalManager 
                     continue;
                 }
                 /* if there is a cut element in the last four previous characters,
-                 * do not add a new cut element.
+                 * or the name has barely started, do not add a new cut element:
+                 * "2.Report" would leave "2." alone on the first line.
                  */
-                if ((lastCutPos > -1) && ((pos - lastCutPos) < 4)) {
+                if ((pos - lastCutPos) < 4) {
                     continue;
                 }
                 newText += '\u200B';
@@ -319,8 +321,7 @@ var desktopIconItem = class desktopIconItem extends SignalManager.SignalManager 
             this._captionLabels.pop().destroy();
         }
         while (this._captionLabels.length < texts.length) {
-            const label = new Gtk.Label({ellipsize: Pango.EllipsizeMode.END, visible: true});
-            Captions.Captions.addStyle(label, this._desktopManager.darkText);
+            const label = Captions.Captions.newLabel(this._desktopManager.darkText);
             this._labelContainer.pack_start(label, false, true, 0);
             this._captionLabels.push(label);
         }
@@ -726,7 +727,8 @@ var desktopIconItem = class desktopIconItem extends SignalManager.SignalManager 
                     let thumbnailPixbuf = GdkPixbuf.Pixbuf.new_from_stream(thumbnailStream, null);
 
                     if (thumbnailPixbuf != null) {
-                        let width = Prefs.get_desired_width() - 8;
+                        // never wider than a cell with captions, see captions.js
+                        let width = Math.min(Prefs.get_desired_width() - 8, Prefs.get_icon_size() + 32);
                         let height = Prefs.get_icon_size() - 8;
                         let aspectRatio = thumbnailPixbuf.width / thumbnailPixbuf.height;
                         if ((width / height) > aspectRatio) {
