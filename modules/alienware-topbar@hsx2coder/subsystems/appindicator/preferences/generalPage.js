@@ -146,7 +146,8 @@ class AppIndicatorGeneralPage extends Adw.PreferencesPage {
             _('Number of tray icons the bar shows as they are'), 1, 30);
         spin(keys.FAN_KEEP, _('Icons kept in the bar'),
             _('Beside the "+N" button; always fewer than the number above'), 0, 29);
-        spin(keys.FAN_ICON_SIZE, _('Icon size in the fan'), _('In pixels'), 16, 48);
+        spin(keys.FAN_ICON_SIZE, _('Icon size in the fan'),
+            _('In pixels; 0 follows "Icon Size" above, a step larger'), 0, 48);
 
         const alerts = new Adw.SwitchRow({
             title: _('Show a notifying icon in the bar'),

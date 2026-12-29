@@ -26,10 +26,12 @@ import {sharpenText} from '../../../../lib/sharpText.js';
 import {PanelHost} from '../panel/host.js';
 import * as AppIndicator from './appIndicator.js';
 import {isHiddenIndicator, ruleKeyFor} from './customIconMatch.js';
+import {applyBrightnessContrast, applySaturation, ICON_LOOK_KEYS} from './iconEffects.js';
 import {TrayAlerts} from './trayAlerts.js';
 import {
     computeTrayFanLayout,
     dropIndex,
+    fanIconSize,
     mergeOrder,
     moveItem,
     orderIndices,
@@ -55,12 +57,15 @@ const DROP_SLACK_X = 32;
 const DROP_SLACK_Y = 10;
 const DRAGGED_OPACITY = 90;
 
+// the rows are built with these: they are built again when one changes
+const ROW_KEYS = ['tray-fan-icon-size', 'icon-size', ...ICON_LOOK_KEYS];
+
 const SETTINGS_KEYS = [
+    ...ROW_KEYS,
     'tray-fan-enabled',
     'tray-fan-threshold',
     'tray-fan-keep',
     'tray-fan-pinned',
-    'tray-fan-icon-size',
     'tray-fan-show-alerts',
     'tray-icon-order',
     'tray-pos',
@@ -141,6 +146,15 @@ class AppIndicatorTrayFanButton extends PanelMenu.Button {
         this.add_action(click);
     }
 
+    // the count goes with the size of the icons beside it
+    setIconSize(size) {
+        const px = Math.max(9, Math.min(18, Math.round(size * 0.8)));
+        const style = `font-size: ${px}px;`;
+        const pill = this._label.get_parent();
+        if (pill.style !== style)
+            pill.style = style;
+    }
+
     setState(count, attention) {
         const text = `+${count}`;
         if (this._label.text !== text) {
@@ -166,13 +180,14 @@ class AppIndicatorTrayFanButton extends PanelMenu.Button {
  * it with the rows inside, so opening again only has to move them.
  */
 class TrayFanView {
-    constructor({getButton, iconSize, isAlerted, makeDraggable, onClosed}) {
+    constructor({getButton, iconSize, settings, isAlerted, makeDraggable, onClosed}) {
         this.opened = false;
         this._getButton = getButton;
         this._isAlerted = isAlerted;
         this._makeDraggable = makeDraggable;
         this._onClosed = onClosed;
         this._iconSize = iconSize;
+        this._settings = settings;
         this._rows = [];
         this._rowMenu = null;
         this._pendingIcons = null;
@@ -546,6 +561,9 @@ class TrayFanView {
         const iconActor = new AppIndicator.IconActor(indicator, this._iconSize, {fixedSize: true});
         iconActor.reactive = false;
         iconActor.seedFrom(icon.icon);
+        iconActor.opacity = this._settings.get_int('icon-opacity');
+        applySaturation(iconActor, this._settings);
+        applyBrightnessContrast(iconActor, this._settings);
         const iconBox = new St.Bin({
             style_class: 'appindicator-fan-icon-box',
             child: iconActor,
@@ -867,7 +885,7 @@ export class TrayFanController {
         this._alerts = new TrayAlerts(() => this._queueSync());
         this._settingsIds = SETTINGS_KEYS.map(key =>
             settings.connect(`changed::${key}`, () => {
-                if (key === 'tray-fan-icon-size')
+                if (ROW_KEYS.includes(key))
                     this._dropView();
                 this._queueSync();
             }));
@@ -932,7 +950,9 @@ export class TrayFanController {
         if (!this._view?.actor) {
             this._view = new TrayFanView({
                 getButton: () => this._button,
-                iconSize: this._settings.get_int('tray-fan-icon-size'),
+                iconSize: fanIconSize(this._settings.get_int('tray-fan-icon-size'),
+                    this._settings.get_int('icon-size')),
+                settings: this._settings,
                 isAlerted: icon => this._alerts.has(icon.indicator),
                 makeDraggable: (...args) => this._makeDraggable(...args),
                 // icons that waited for the fan to close may leave it now
@@ -1210,6 +1230,7 @@ export class TrayFanController {
             return;
         }
         this._placeButton(icons[0]);
+        this._button?.setIconSize(this._settings.get_int('icon-size') || 16);
         this._button?.setState(hidden.size, this._hidden.some(icon => alerted.has(icon)));
         this._view?.update([...this._hidden]);
         this._view?.refreshAlerts();

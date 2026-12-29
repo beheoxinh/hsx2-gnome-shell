@@ -11,6 +11,7 @@ import {
     moveItem,
     orderIndices,
     planTrayFan,
+    fanIconSize,
     staggerStep,
     trayFanLabel,
 } from '../modules/alienware-topbar@hsx2coder/subsystems/appindicator/trayFanLogic.js';
@@ -209,6 +210,14 @@ export default [
     }],
     ['no rows', () => {
         same(layout(0).rows, [], 'rows');
+    }],
+    ['the fan icons follow the size of the bar icons', () => {
+        same(fanIconSize(0, 14), 18, 'a step above the bar');
+        same(fanIconSize(0, 16), 20, 'default theme size');
+        same(fanIconSize(0, 0), 20, 'bar size left at its default');
+        same(fanIconSize(0, 8), 16, 'not below a readable size');
+        same(fanIconSize(0, 96), 48, 'capped');
+        same(fanIconSize(32, 14), 32, 'a chosen size stays');
     }],
     ['the stagger of many rows stays short', () => {
         same(staggerStep(1, 18, 90), 0, 'one row');

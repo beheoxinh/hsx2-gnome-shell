@@ -31,6 +31,7 @@ import * as SettingsManager from './settingsManager.js';
 import * as Util from './util.js';
 import * as DBusMenu from './dbusMenu.js';
 import {isHiddenIndicator} from './customIconMatch.js';
+import {applyBrightnessContrast, applySaturation} from './iconEffects.js';
 import {getTrayFan} from './trayFan.js';
 import { PanelHost } from '../../../alienware-topbar@hsx2coder/subsystems/panel/host.js';
 
@@ -238,37 +239,11 @@ class IndicatorBaseStatusIcon extends PanelMenu.Button {
     }
 
     _updateSaturation() {
-        const settings = SettingsManager.getDefaultGSettings();
-        const desaturationValue = settings.get_double('icon-saturation');
-        let desaturateEffect = this._icon.get_effect('desaturate');
-
-        if (desaturationValue > 0) {
-            if (!desaturateEffect) {
-                desaturateEffect = new Clutter.DesaturateEffect();
-                this._icon.add_effect_with_name('desaturate', desaturateEffect);
-            }
-            desaturateEffect.set_factor(desaturationValue);
-        } else if (desaturateEffect) {
-            this._icon.remove_effect(desaturateEffect);
-        }
+        applySaturation(this._icon, SettingsManager.getDefaultGSettings());
     }
 
     _updateBrightnessContrast() {
-        const settings = SettingsManager.getDefaultGSettings();
-        const brightnessValue = settings.get_double('icon-brightness');
-        const contrastValue = settings.get_double('icon-contrast');
-        let brightnessContrastEffect = this._icon.get_effect('brightness-contrast');
-
-        if (brightnessValue !== 0 | contrastValue !== 0) {
-            if (!brightnessContrastEffect) {
-                brightnessContrastEffect = new Clutter.BrightnessContrastEffect();
-                this._icon.add_effect_with_name('brightness-contrast', brightnessContrastEffect);
-            }
-            brightnessContrastEffect.set_brightness(brightnessValue);
-            brightnessContrastEffect.set_contrast(contrastValue);
-        } else if (brightnessContrastEffect) {
-            this._icon.remove_effect(brightnessContrastEffect);
-        }
+        applyBrightnessContrast(this._icon, SettingsManager.getDefaultGSettings());
     }
 });
 
