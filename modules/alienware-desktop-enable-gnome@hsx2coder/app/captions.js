@@ -50,7 +50,8 @@ var Captions = class extends SignalManager.SignalManager {
         this._text = new CaptionText.CaptionText();
         this._counter = new FolderCounter.FolderCounter(onFolderChanged);
         this._types = [];
-        this._textSize = null;
+        this._allTypes = [];
+        this._textSizes = new Map();
         this._midnightId = 0;
         // false while there is no room for captions, see _checkCaptionRoom()
         this.haveRoom = true;
@@ -59,7 +60,7 @@ var Captions = class extends SignalManager.SignalManager {
         this._readDateFormat();
 
         const layoutChanged = () => {
-            this._textSize = null;
+            this._textSizes.clear();
             this._scheduleMidnight();
             this._onLayoutChanged();
         };
@@ -77,6 +78,7 @@ var Captions = class extends SignalManager.SignalManager {
         };
         this._connect(Prefs.iconViewSettings, 'captions', typesChanged);
         this._connect(Prefs.desktopSettings, 'show-captions', typesChanged);
+        this._connect(Prefs.desktopSettings, 'hide-caption-dates', typesChanged);
         this._connect(Prefs.nautilusSettings, 'date-time-format', datesChanged);
         this._connect(Prefs.schemaGnomeDarkSettings, 'clock-format', datesChanged);
         this._connect(Prefs.nautilusSettings, 'show-directory-item-counts', countsChanged);
@@ -103,34 +105,49 @@ var Captions = class extends SignalManager.SignalManager {
     }
 
     /* The least size of a cell of the grid, with or without captions. With them
-     * a cell is as wide as in Nautilus, and a long date takes two lines. */
-    getCellSize(shown = this.shown) {
+     * a cell is as wide as in Nautilus, and a long date takes two lines. Its
+     * height has room for a name of three lines: rows are lower than that when
+     * no name in them is as long, see DesktopGrid.layoutRows(). */
+    getCellSize(shown = this.shown, types = this._types) {
         if (!shown)
             return [Prefs.get_desired_width(), Prefs.get_desired_height()];
-        const {labelWidth, nameHeight, captionHeight} = this._getTextSize();
+        const {labelWidth, nameHeight, captionHeight} = this._getTextSize(types);
         // The frame around an icon is not reserved: it is empty, and with the
         // room the grid adds between rows it takes the third line of a name, so
         // that this line does not cost the desktop a row of icons.
         return [labelWidth + WIDTH_FRAME, Prefs.get_icon_size() + nameHeight + captionHeight];
     }
 
+    /* The cells of all the captions of Nautilus, also the ones hidden here.
+     * Places saved as pixels are counted in these. */
+    getFullCellSize() {
+        return this.getCellSize(true, this._allTypes);
+    }
+
+    /* What rows are made of, see DesktopGrid.layoutRows(): the height of one
+     * line of a name, and the room for the captions below it */
+    getLineHeights() {
+        const {lineNameHeight, captionHeight} = this._getTextSize();
+        return {name: lineNameHeight, captions: captionHeight};
+    }
+
     /* The cells of the time when a date had to fit on one line. Places saved then
      * are counted in these, see DesktopGrid.addFileItemsInOrder(). */
     getWideCellSize() {
-        const {dateWidth, wideNameHeight, lineHeight} = this._getTextSize();
+        const {dateWidth, wideNameHeight, lineHeight} = this._getTextSize(this._allTypes);
         return [
             Math.max(Prefs.get_desired_width(), dateWidth + FRAME),
             Math.max(Prefs.get_desired_height(), Prefs.get_icon_size() + wideNameHeight + FRAME) +
-                lineHeight * this._types.length,
+                lineHeight * this._allTypes.length,
         ];
     }
 
     /* The width, and with it the lines of a date, follow the size of the icons */
-    _getTextSize() {
-        const iconSize = Prefs.get_icon_size();
-        if (this._textSize?.iconSize !== iconSize)
-            this._textSize = {iconSize, ...this._measure()};
-        return this._textSize;
+    _getTextSize(types = this._types) {
+        const key = `${Prefs.get_icon_size()} ${types.join()}`;
+        if (!this._textSizes.has(key))
+            this._textSizes.set(key, this._measure(types));
+        return this._textSizes.get(key);
     }
 
     /* One text for each line. A line without text stays, like in Nautilus, so
@@ -173,10 +190,14 @@ var Captions = class extends SignalManager.SignalManager {
     }
 
     _readTypes() {
-        this._types = Prefs.desktopSettings.get_boolean('show-captions')
+        // what Nautilus shows, and what of it the desktop shows
+        this._allTypes = Prefs.desktopSettings.get_boolean('show-captions')
             ? this._read(Prefs.iconViewSettings, 'captions', [])
                 .filter(type => type && type !== 'none').slice(0, MAX_CAPTIONS)
             : [];
+        this._types = this._read(Prefs.desktopSettings, 'hide-caption-dates', false)
+            ? this._allTypes.filter(type => !CaptionText.CaptionText.isDate(type))
+            : this._allTypes;
         this._readCountRules();
     }
 
@@ -195,7 +216,7 @@ var Captions = class extends SignalManager.SignalManager {
     }
 
     /* The room for a name of three lines, as in Nautilus, and for the captions */
-    _measure() {
+    _measure(types) {
         // Each style has a label of its own: a label keeps the font it was
         // measured with, and a hidden one has no size at all.
         const measure = (label, texts, size) => {
@@ -212,6 +233,7 @@ var Captions = class extends SignalManager.SignalManager {
             return measure(label, [text], shown => shown.get_preferred_height()[1]);
         };
         const nameHeight = heightOfName('X\nX\nX');
+        const lineNameHeight = heightOfName('X');
         // the wider cells reserved two lines, see getWideCellSize()
         const wideNameHeight = heightOfName('X\nX');
 
@@ -223,7 +245,7 @@ var Captions = class extends SignalManager.SignalManager {
         };
         const widest = texts => measure(singleLine(), texts, label => label.get_preferred_width()[1]);
         const lineHeight = measure(singleLine(), ['X'], label => label.get_preferred_height()[1]);
-        const dates = this._types.some(type => CaptionText.CaptionText.isDate(type))
+        const dates = types.some(type => CaptionText.CaptionText.isDate(type))
             ? this._text.sampleDates() : [];
         const dateWidth = widest(dates);
         // as Nautilus, but never so narrow that a word of a date breaks in two
@@ -232,12 +254,12 @@ var Captions = class extends SignalManager.SignalManager {
         const dateHeight = measure(Captions.newLabel(false), dates,
             label => label.get_preferred_height_for_width(labelWidth)[1]);
 
-        const captionHeight = this._types.reduce((sum, type) => {
+        const captionHeight = types.reduce((sum, type) => {
             if (CaptionText.CaptionText.isDate(type))
                 return sum + dateHeight;
             return sum + lineHeight * (TWO_LINE_TYPES.includes(type) ? 2 : 1);
         }, 0);
-        return {labelWidth, nameHeight, wideNameHeight, captionHeight, dateWidth, lineHeight};
+        return {labelWidth, nameHeight, lineNameHeight, wideNameHeight, captionHeight, dateWidth, lineHeight};
     }
 
     /* "Yesterday" is only right until midnight. The clock behind the timer

@@ -214,6 +214,14 @@ var desktopIconItem = class desktopIconItem extends SignalManager.SignalManager 
         this.connectSignal(this._labelEventBox, 'size-allocate', () => {
             this._doLabelSizeAllocated();
         });
+        // A row that grows moves the rows after it: the event boxes keep their
+        // places inside the icon then, and only this one is told
+        this.connectSignal(this.container, 'size-allocate', () => {
+            if (this._grid) {
+                this._calculateIconRectangle();
+                this._calculateLabelRectangle();
+            }
+        });
         this.connectSignal(this.container, 'drag-motion', (widget, context, x, y, time) => {
             this.highLightDropTarget(x, y);
             this._updateDragStatus(context, time);
@@ -255,6 +263,11 @@ var desktopIconItem = class desktopIconItem extends SignalManager.SignalManager 
         this.labelRectangle.y = y;
         this.labelRectangle.width = this.labelwidth;
         this.labelRectangle.height = this.labelheight;
+    }
+
+    /* The height of the name in a cell of this inner width */
+    getNameHeight(width) {
+        return this._label.get_preferred_height_for_width(width)[1];
     }
 
     setCoordinates(x, y, width, height, margin, grid, relativeX) {

@@ -208,7 +208,7 @@ var DesktopManager = class {
                 key == 'open-with-label' || key == 'open-with-command' ||
                 key == 'check-x11wayland' || key == 'use-native-progress' ||
                 key == 'desktop-search' ||
-                key == 'show-captions' || // followed by captions.js
+                key == 'show-captions' || key == 'hide-caption-dates' || // followed by captions.js
                 (key && (key.startsWith('transfer-') ||
                     key.startsWith('background-') ||
                     key.startsWith('context-'))))
@@ -666,33 +666,42 @@ var DesktopManager = class {
             return;
         }
         // Find the grid where the destination lies and aim towards the positive side, middle of grid to ensure drop in the grid
+        let target = null;
         for (let desktop of this._desktops) {
             let grid = desktop.getGridAt(xDestination, yDestination, true);
             if (grid !== null) {
-                xDestination = grid[0] + desktop._elementWidth / 2;
-                yDestination = grid[1] + desktop._elementHeight / 2;
+                [xDestination, yDestination] = desktop.pointOfCellFrom(...grid, 0, 0);
+                target = desktop;
                 break;
             }
         }
         let deltaX = xDestination - xOrigin;
         let deltaY = yDestination - yOrigin;
+        // before anything leaves its cell
+        const offsets = this._cellOffsets(this._fileList.filter(item => item.isSelected));
+        const movedTo = item => {
+            if (target?.variableRows && offsets.has(item))
+                return target.pointOfCellFrom(xDestination, yDestination, ...offsets.get(item));
+            const [x, y] = item.getCoordinates();
+            return [x + deltaX, y + deltaY];
+        };
         let fileItems = [];
         for (let item of this._fileList) {
             if (item.isSelected) {
                 if (keepArranged) {
                     if (item.isSpecial) {
                         fileItems.push(item);
+                        const place = movedTo(item);
                         item.removeFromGrid(false);
-                        let [x, y, a, b, c] = item.getCoordinates();
-                        item.savedCoordinates = [x + deltaX, y + deltaY];
+                        item.savedCoordinates = place;
                     } else {
                         continue;
                     }
                 } else {
                     fileItems.push(item);
+                    const place = movedTo(item);
                     item.removeFromGrid(false);
-                    let [x, y, a, b, c] = item.getCoordinates();
-                    item.savedCoordinates = [x + deltaX, y + deltaY];
+                    item.savedCoordinates = place;
                 }
             }
         }
@@ -708,6 +717,20 @@ var DesktopManager = class {
 
     onDragBegin(item) {
         this.dragItem = item;
+    }
+
+    /* How many [columns, rows] each icon is away from the dragged one, for
+     * those on the same grid as it */
+    _cellOffsets(items) {
+        const grid = this.dragItem?.getCoordinates()[4];
+        const origin = grid?.cellOf(this.dragItem);
+        const offsets = new Map();
+        for (const item of origin ? items : []) {
+            const cell = grid.cellOf(item);
+            if (cell)
+                offsets.set(item, [cell[0] - origin[0], cell[1] - origin[1]]);
+        }
+        return offsets;
     }
 
     onDragMotion(x, y) {
@@ -726,9 +749,10 @@ var DesktopManager = class {
             let oX = x1;
             let oY = y1;
             this._dragList = [];
+            const offsets = this._cellOffsets(itemList);
             for (let item of itemList) {
                 [x1, y1, x2, y2, c] = item.getCoordinates();
-                this._dragList.push([x1 - oX, y1 - oY]);
+                this._dragList.push([x1 - oX, y1 - oY, offsets.get(item)]);
             }
         }
         for (let desktop of this._desktops) {
@@ -2331,6 +2355,8 @@ var DesktopManager = class {
             else
                 target.addFileItemCloseTo(fileItem, x, y, storeMode);
         }
+        for (const desktop of this._desktops)
+            desktop.layoutRows();
     }
 
     _updateWritableByOthers() {

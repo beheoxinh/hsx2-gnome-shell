@@ -84,6 +84,7 @@ function preferencesFrame(_Gtk, desktopSettings, nautilusSettings, gtkSettings) 
     frame.add(buildSwitcher(desktopSettings, 'show-link-emblem', _('Add an emblem to soft links')));
 
     frame.add(buildSwitcher(desktopSettings, 'show-captions', _('Show the captions of the Nautilus icon view under the names')));
+    frame.add(buildSwitcher(desktopSettings, 'hide-caption-dates', _('Leave the date and time out of the captions')));
 
     frame.add(buildSwitcher(desktopSettings, 'dark-text-in-labels', _('Use dark text in icon labels')));
 

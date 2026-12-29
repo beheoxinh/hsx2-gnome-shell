@@ -51,6 +51,7 @@ Schema: `org.gnome.shell.extensions.ding` (58 keys)
 | `desktop-search` | b | true | Ctrl+F và gõ chữ trên desktop mở hộp "Find Files on Desktop"; tắt = cả hai không làm gì |
 | `show-link-emblem` | b | true | Show link emblem on symlinks |
 | `show-captions` | b | true | Hiện dưới tên các dòng chú thích đã chọn cho icon view của Nautilus (mục 3.6) |
+| `hide-caption-dates` | b | false | Bỏ các dòng ngày giờ khỏi chú thích, chỉ trên desktop (mục 3.6) |
 | `dark-text-in-labels` | b | false | Use dark text labels (for light wallpaper) |
 
 ### 2.2 Arrangement
@@ -204,16 +205,18 @@ clipboard đổi chủ (cắt / copy / dán xong)
 ### 3.6 Chú thích dưới tên icon
 
 ```
-setting của Nautilus / clock-format / font / show-captions đổi
+setting của Nautilus / clock-format / font / show-captions / hide-caption-dates đổi
   → app/captions.js: chọn dòng nào hiện, đo chữ → cỡ ô của grid
   → app/desktopManager.js `_relayoutIcons()` + `_updateCaptions()`
 nội dung folder đổi
   → app/folderCounter.js (Gio.FileMonitor, đếm bất đồng bộ) → `updateCaptions()` của đúng icon đó
 ```
 
-- **Nội dung theo setting của Nautilus**, không có setting riêng: `org.gnome.nautilus.icon-view captions` (tối đa 3 dòng), `date-time-format`, `show-directory-item-counts`, `show-hidden` của GTK và `clock-format`. Đổi ở Nautilus thì desktop đổi theo ngay. Chữ (`app/captionText.js`) dùng bản dịch của Nautilus; ngày và số theo `LC_TIME`, `LC_NUMERIC`.
-- **Cỡ ô theo Nautilus**: rộng = chữ (cỡ icon + 36, hoặc từ dài nhất của ngày) + viền, tức bước cột khoảng cỡ icon + 54. Ngày tự xuống dòng như Nautilus: 2 dòng ở icon nhỏ, 1 dòng khi icon đủ lớn. Cao bằng icon + tên 3 dòng (như Nautilus) + các dòng chú thích; viền quanh icon và khoảng hở giữa hai hàng không chừa thêm, dòng tên thứ 3 được dùng chỗ đó, nên tên 3 dòng không làm mất hàng nào. Không có chú thích thì dùng ô nhỏ, tên 2 dòng; chú thích dài hơn chỗ đã chừa thì bị cắt bằng "…". Tên bị cắt ở giữa để còn phần đuôi file; tên đầy đủ nằm ở tooltip. Nautilus ở cỡ 48 px chỉ hiện 1 dòng chú thích, desktop hiện đủ các dòng đã chọn.
-- **Hai layout độc lập**: vị trí khi có chú thích nằm ở `metadata::ding-compact-caption-position` (vị trí lưu từ ô rộng trước đây, `metadata::ding-caption-position`, được đổi sang ô mới theo đúng cột và hàng), vị trí thường vẫn ở `metadata::nautilus-icon-position`. Lần đầu bật, `app/orderedPlacement.js` xếp icon sang ô mới theo đúng thứ tự cột cũ; tắt đi thì mọi icon về chỗ cũ. Vị trí mới chỉ được lưu sau 5 giây, vì lúc login kích thước desktop còn đổi khi panel hiện ra.
+- **Nội dung theo setting của Nautilus**: `org.gnome.nautilus.icon-view captions` (tối đa 3 dòng), `date-time-format`, `show-directory-item-counts`, `show-hidden` của GTK và `clock-format`. Đổi ở Nautilus thì desktop đổi theo ngay. Ngoại lệ duy nhất là `hide-caption-dates` (mặc định tắt): bật lên thì desktop bỏ `date_modified`, `date_accessed`, `date_created`, `recency`, Nautilus không đổi. Chữ (`app/captionText.js`) dùng bản dịch của Nautilus; ngày và số theo `LC_TIME`, `LC_NUMERIC`.
+- **Cỡ ô theo Nautilus**: rộng = chữ (cỡ icon + 36, hoặc từ dài nhất của ngày) + viền, tức bước cột khoảng cỡ icon + 54. Ngày tự xuống dòng như Nautilus: 2 dòng ở icon nhỏ, 1 dòng khi icon đủ lớn. Cao nhất bằng icon + tên 3 dòng (như Nautilus) + các dòng chú thích; viền quanh icon và khoảng hở giữa hai hàng không chừa thêm, dòng tên thứ 3 được dùng chỗ đó.
+- **Hàng cao theo tên dài nhất, như Nautilus** (`app/rowLayout.js`, `DesktopGrid.layoutRows()`): mỗi hàng ngang (chung cho mọi cột) cao bằng icon cao nhất trong hàng, hàng trống cao bằng hàng tên 1 dòng. Phần chừa cho chú thích là số dòng đã chọn, không phụ thuộc chữ cụ thể. Desktop không cuộn được nên cột chỉ sâu đến mức mọi hàng còn nằm trong màn hình: icon nằm quá sâu được đưa lên ô trống thấp nhất của cột đó, hoặc sang ô trống kế tiếp; vị trí đã lưu của nó không bị ghi đè. Số icon tối đa vẫn tính theo ô cao nhất, nên lúc nào cũng đủ chỗ.
+- Không có chú thích thì dùng ô nhỏ, tên 2 dòng; chú thích dài hơn chỗ đã chừa thì bị cắt bằng "…". Tên bị cắt ở giữa để còn phần đuôi file; tên đầy đủ nằm ở tooltip. Nautilus ở cỡ 48 px chỉ hiện 1 dòng chú thích, desktop hiện đủ các dòng đã chọn.
+- **Hai layout độc lập**: vị trí khi có chú thích nằm ở `metadata::ding-compact-caption-position` (vị trí lưu từ ô rộng trước đây, `metadata::ding-caption-position`, được đổi sang ô mới theo đúng cột và hàng), vị trí thường vẫn ở `metadata::nautilus-icon-position`. Vị trí có chú thích ghi là `x,y,cột,hàng` (cột, hàng âm = đếm từ mép phải hoặc đáy theo `start-corner`): hàng cao thấp khác nhau nên pixel không đủ, đổi tên file hay ẩn ngày giờ thì icon vẫn ở đúng cột và hàng. Vị trí cũ chỉ có `x,y` được đổi sang ô theo cỡ ô đủ chú thích. Lần đầu bật, `app/orderedPlacement.js` xếp icon sang ô mới theo đúng thứ tự cột cũ; tắt đi thì mọi icon về chỗ cũ. Vị trí mới chỉ được lưu sau 5 giây, vì lúc login kích thước desktop còn đổi khi panel hiện ra.
 - **Không đủ ô** (nhiều icon hơn số ô lớn, tính theo từng màn hình): chú thích tự ẩn và grid dùng lại ô nhỏ; có chỗ trống thì chú thích hiện lại.
 - **Đếm folder**: gộp các thay đổi trong 300 ms, và nghỉ ít nhất 10 lần thời gian của lần đếm trước, nên folder thay đổi liên tục không chiếm CPU. Không đọc autofs; ổ mạng chỉ đếm khi Nautilus đặt `always`. Folder không đọc được thì dòng số item để trống.
 - GTK3 trả kích thước 0 cho widget đang ẩn và giữ font của lần đo trước: `_measure()` phải dùng label `visible`, mỗi kiểu chữ một label.

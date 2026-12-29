@@ -105,6 +105,11 @@
         <summary>Show captions under the icon names</summary>
         <description>Show the same details as the icon view of Nautilus (number of items, size, date...), chosen in its preferences. The icons take more room, so they have separate places with and without captions.</description>
     </key>
+    <key type="b" name="hide-caption-dates">
+        <default>false</default>
+        <summary>Leave the date and time out of the captions</summary>
+        <description>Show the captions of the Nautilus icon view without its dates (modified, accessed, created, recent). Nautilus itself is not changed. The rows are lower, so a column holds more icons.</description>
+    </key>
     <key type="b" name="dark-text-in-labels">
         <default>false</default>
         <summary>Use black for label text</summary>

@@ -263,7 +263,10 @@ var FileItem = class extends desktopIconItem.desktopIconItem {
             savedCoordinates = savedCoordinates.split(',');
             if (savedCoordinates.length >= 2) {
                 if (!isNaN(savedCoordinates[0]) && !isNaN(savedCoordinates[1])) {
-                    return [Number(savedCoordinates[0]), Number(savedCoordinates[1])];
+                    // a place among the captions also names its column and row
+                    const length = savedCoordinates.length >= 4 && !isNaN(savedCoordinates[2]) &&
+                        !isNaN(savedCoordinates[3]) ? 4 : 2;
+                    return savedCoordinates.slice(0, length).map(Number);
                 }
             }
         }
@@ -923,7 +926,7 @@ var FileItem = class extends desktopIconItem.desktopIconItem {
 
     savedCoordinatesFor(captionsShown) {
         if (captionsShown && this.hasCaptionCoordinates)
-            return this._captionCoordinates;
+            return this._captionCoordinates?.slice(0, 2) ?? null;
         if (captionsShown && this.hasWideCaptionPlace)
             return this._wideCaptionCoordinates;
         return this._savedCoordinates;
@@ -938,9 +941,19 @@ var FileItem = class extends desktopIconItem.desktopIconItem {
         return !this.hasCaptionCoordinates && this._wideCaptionCoordinates !== undefined;
     }
 
+    /* The [column, row] saved with the place among the captions, as written by
+     * DesktopGrid.cellCodeOf(). Rows differ in height, so pixels would not do. */
+    get savedCell() {
+        return this._desktopManager.captions.shown && this._captionCoordinates?.length === 4
+            ? this._captionCoordinates.slice(2) : null;
+    }
+
     set savedCoordinates(pos) {
-        const layout = this._desktopManager.captions.shown ? 'captions' : 'plain';
-        this.places = {...this.places, [layout]: pos != null ? [pos[0], pos[1]] : null};
+        const captions = this._desktopManager.captions.shown;
+        const place = pos != null ? [pos[0], pos[1]] : null;
+        if (place && captions)
+            place.push(...this._grid?.cellCodeOf(this) ?? []);
+        this.places = {...this.places, [captions ? 'captions' : 'plain']: place};
     }
 
     /* The coordinates in both layouts, to put them back later */

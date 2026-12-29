@@ -25,6 +25,7 @@ const Enums = imports.enums;
 const DesktopIconsUtil = imports.desktopIconsUtil;
 const SignalManager = imports.signalManager;
 const OrderedPlacement = imports.orderedPlacement;
+const RowLayout = imports.rowLayout;
 
 const Gettext = imports.gettext.domain('ding');
 
@@ -32,6 +33,8 @@ const _ = Gettext.gettext;
 
 
 var elementSpacing = 2;
+// border and padding on both sides of an icon, see .file-item
+const ITEM_FRAME = 10;
 
 var DesktopGrid = class extends SignalManager.SignalManager {
     constructor(desktopManager, desktopName, desktopDescription, asDesktop) {
@@ -188,6 +191,101 @@ var DesktopGrid = class extends SignalManager.SignalManager {
         [this._maxColumns, this._maxRows] = this.countCells(this._desktopManager.captions.getCellSize());
         this._elementWidth = Math.floor(this._width / this._maxColumns);
         this._elementHeight = Math.floor(this._height / this._maxRows);
+        // how many icons there is room for, whatever their names
+        this._capacity = this._maxColumns * this._maxRows;
+        this._createRows();
+    }
+
+    /* With captions a row is as high as its tallest icon, as in Nautilus: the
+     * grid then has as many rows as there is room for when all names are short.
+     * Without them all cells are alike. */
+    _createRows() {
+        const captions = this._desktopManager.captions;
+        this._variableRows = captions.shown;
+        if (!this._variableRows)
+            return;
+        const lines = captions.getLineHeights();
+        // beside its icon and texts: the margin below the name, and the room
+        // between two rows as in countCells()
+        this._belowName = lines.captions;
+        this._leastRow = Prefs.get_icon_size() + lines.name + elementSpacing + lines.captions + 4 * elementSpacing;
+        this._mostRow = captions.getCellSize()[1] + 4 * elementSpacing;
+        // the frame of an icon hangs below its row: room for that at the edge
+        this._rowsHeight = this._height - 4 * elementSpacing;
+        this._maxRows = Math.max(this._maxRows, Math.floor(this._rowsHeight / this._leastRow));
+        this._setRowHeights(new Array(this._maxRows).fill(this._leastRow));
+    }
+
+    /* `heights` are counted from the start corner, rows from the top */
+    _setRowHeights(heights) {
+        const fromBottom = Prefs.get_start_corner()[1];
+        this._rowTops = new Array(heights.length);
+        this._rowSizes = new Array(heights.length);
+        let offset = 0;
+        heights.forEach((size, i) => {
+            const row = fromBottom ? heights.length - 1 - i : i;
+            this._rowTops[row] = fromBottom ? this._rowsHeight - offset - size : offset;
+            this._rowSizes[row] = size;
+            offset += size;
+        });
+    }
+
+    _rowTop(row) {
+        return this._variableRows ? this._rowTops[row] : Math.floor(this._height * row / this._maxRows);
+    }
+
+    _rowHeight(row) {
+        return this._variableRows ? this._rowSizes[row] : this._elementHeight;
+    }
+
+    /* The row at this height inside the grid, the nearest one outside of it */
+    _rowAt(y) {
+        if (!this._variableRows)
+            return DesktopIconsUtil.clamp(Math.floor(y / this._elementHeight), 0, this._maxRows - 1);
+        const row = this._rowTops.findIndex((top, i) => y >= top && y < top + this._rowSizes[i]);
+        if (row >= 0)
+            return row;
+        return y < this._rowTops[0] ? 0 : this._maxRows - 1;
+    }
+
+    /* The top left corner of the cell at this point inside the grid */
+    _cellOrigin(x, y) {
+        const originX = this._elementWidth * Math.floor(x / this._elementWidth);
+        if (!this._variableRows)
+            return [originX, this._elementHeight * Math.floor(y / this._elementHeight)];
+        return [originX, this._rowTop(this._rowAt(y))];
+    }
+
+    get variableRows() {
+        return this._variableRows;
+    }
+
+    /* [column, row] of an icon on this grid, null if it is not here */
+    cellOf(fileItem) {
+        const entry = this._fileItems[fileItem.uri];
+        return entry && entry[2] === fileItem ? [entry[0], entry[1]] : null;
+    }
+
+    /* The cell of an icon as it is saved: counted from the right or from the
+     * bottom, as negative numbers, when the icons start there */
+    cellCodeOf(fileItem) {
+        const cell = this.cellOf(fileItem);
+        if (!cell)
+            return [];
+        const [right, bottom] = Prefs.get_start_corner();
+        return [right ? cell[0] - this._maxColumns : cell[0], bottom ? cell[1] - this._maxRows : cell[1]];
+    }
+
+    /* The middle of the cell that is `columns` and `rows` away from the one at
+     * this point of the screen */
+    pointOfCellFrom(x, y, columns, rows) {
+        const [localX, localY] = this.coordinatesGlobalToLocal(x, y);
+        let [column, row] = this._getGridCoordinates(localX, localY);
+        column = DesktopIconsUtil.clamp(column + columns, 0, this._maxColumns - 1);
+        row = DesktopIconsUtil.clamp(row + rows, 0, this._maxRows - 1);
+        return this.coordinatesLocalToGlobal(
+            Math.floor(this._width * column / this._maxColumns) + Math.floor(this._elementWidth / 2),
+            this._rowTop(row) + Math.floor(this._rowHeight(row) / 2));
     }
 
     /* How many columns and rows of cells of at least this size there would be */
@@ -229,9 +327,13 @@ var DesktopGrid = class extends SignalManager.SignalManager {
 
     setGridStatus() {
         this._fileItems = {};
+        this._emptyGridStatus();
+    }
+
+    _emptyGridStatus() {
         const total = this._maxRows * this._maxColumns;
         this._gridStatus = new Array(total).fill(false);
-        this._freeCells = total;
+        this._freeCells = this._capacity;
     }
 
     resizeGrid() {
@@ -285,18 +387,14 @@ var DesktopGrid = class extends SignalManager.SignalManager {
 
     receiveMotion(x, y, global) {
         if (!global) {
-            x = this._elementWidth * Math.floor(x / this._elementWidth);
-            y = this._elementHeight * Math.floor(y / this._elementHeight);
-            [x, y] = this.coordinatesLocalToGlobal(x, y);
+            [x, y] = this.coordinatesLocalToGlobal(...this._cellOrigin(x, y));
         }
         this._desktopManager.onDragMotion(x, y);
     }
 
     receiveDrop(context, x, y, selection, info, forceLocal, forceCopy) {
         if (!forceLocal) {
-            x = this._elementWidth * Math.floor(x / this._elementWidth);
-            y = this._elementHeight * Math.floor(y / this._elementHeight);
-            [x, y] = this.coordinatesLocalToGlobal(x, y);
+            [x, y] = this.coordinatesLocalToGlobal(...this._cellOrigin(x, y));
         }
         this._desktopManager.onDragDataReceived(context, x, y, selection, info, forceLocal, forceCopy);
         this._window.queue_draw();
@@ -314,11 +412,8 @@ var DesktopGrid = class extends SignalManager.SignalManager {
     }
 
     _getGridCoordinates(x, y) {
-        let placeX = Math.floor(x / this._elementWidth);
-        let placeY = Math.floor(y / this._elementHeight);
-        placeX = DesktopIconsUtil.clamp(placeX, 0, this._maxColumns - 1);
-        placeY = DesktopIconsUtil.clamp(placeY, 0, this._maxRows - 1);
-        return [placeX, placeY];
+        const placeX = DesktopIconsUtil.clamp(Math.floor(x / this._elementWidth), 0, this._maxColumns - 1);
+        return [placeX, this._rowAt(y)];
     }
 
     gridInUse(x, y) {
@@ -329,8 +424,7 @@ var DesktopGrid = class extends SignalManager.SignalManager {
     getGridLocalCoordinates(x, y) {
         let [column, row] = this._getGridCoordinates(x, y);
         let localX = Math.floor(this._width * column / this._maxColumns);
-        let localY = Math.floor(this._height * row / this._maxRows);
-        return [localX, localY];
+        return [localX, this._rowTop(row)];
     }
 
     _fileAt(x, y) {
@@ -345,12 +439,19 @@ var DesktopGrid = class extends SignalManager.SignalManager {
             return;
         }
         let newSelectedList = [];
-        for (let [x, y] of selectedList) {
-            x += this._elementWidth / 2;
-            y += this._elementHeight / 2;
-            x += ox;
-            y += oy;
-            let r = this.getGridAt(x, y);
+        for (let [x, y, cells] of selectedList) {
+            let r;
+            if (this._variableRows && cells) {
+                // as many cells away as among the icons being dragged
+                r = this._coordinatesBelongToThisGrid(ox, oy)
+                    ? this.getGridAt(...this.pointOfCellFrom(ox, oy, ...cells)) : null;
+            } else {
+                x += this._elementWidth / 2;
+                y += (this._variableRows ? this._leastRow : this._elementHeight) / 2;
+                x += ox;
+                y += oy;
+                r = this.getGridAt(x, y);
+            }
             if (r && !isNaN(r[0]) && !isNaN(r[1]) && (!this.gridInUse(r[0], r[1]) || this._fileAt(r[0], r[1]).isSelected)) {
                 newSelectedList.push(r);
             }
@@ -411,7 +512,8 @@ var DesktopGrid = class extends SignalManager.SignalManager {
         }
         if (this._desktopManager.showDropPlace && (this._selectedList !== null)) {
             for (let [x, y] of this._selectedList) {
-                this._squareRectangle(cr, x + 0.5, y + 0.5, this._elementWidth, this._elementHeight);
+                const height = this._rowHeight(this._rowAt(y));
+                this._squareRectangle(cr, x + 0.5, y + 0.5, this._elementWidth, height);
                 // a copy: writing alpha on the shared selectColor left it at
                 // 1.0 for every other user of that colour
                 let color = this._desktopManager.selectColor.copy();
@@ -419,7 +521,7 @@ var DesktopGrid = class extends SignalManager.SignalManager {
                 Gdk.cairo_set_source_rgba(cr, color);
                 cr.fill();
                 cr.setLineWidth(0.5);
-                this._squareRectangle(cr, x + 0.5, y + 0.5, this._elementWidth, this._elementHeight);
+                this._squareRectangle(cr, x + 0.5, y + 0.5, this._elementWidth, height);
                 color.alpha = 1.0;
                 Gdk.cairo_set_source_rgba(cr, color);
                 cr.stroke();
@@ -468,18 +570,13 @@ var DesktopGrid = class extends SignalManager.SignalManager {
             return;
         }
         let localX = Math.floor(this._width * column / this._maxColumns);
-        let localY = Math.floor(this._height * row / this._maxRows);
+        let localY = this._rowTop(row);
         this._container.put(fileItem.container, localX + elementSpacing, localY + elementSpacing);
         this._setGridUse(column, row, fileItem);
-        this._fileItems[fileItem.uri] = [column, row, fileItem];
-        let [x, y] = this.coordinatesLocalToGlobal(localX + elementSpacing, localY + elementSpacing);
-        fileItem.setCoordinates(x,
-            y,
-            this._elementWidth - 2 * elementSpacing,
-            this._elementHeight - 2 * elementSpacing,
-            elementSpacing,
-            this,
-            column / this._maxColumns);
+        const flows = coordinatesAction == Enums.StoredCoordinates.ASSIGN;
+        const entry = [column, row, fileItem, flows, false];
+        this._fileItems[fileItem.uri] = entry;
+        const [x, y] = this._setItemPlace(fileItem, column, row);
         /* If this file is new in the Desktop and hasn't yet
          * fixed coordinates, store the new possition to ensure
          * that the next time it will be shown in the same possition.
@@ -487,8 +584,73 @@ var DesktopGrid = class extends SignalManager.SignalManager {
          * and not triggered by a screen change.
          */
         if ((fileItem.savedCoordinates == null) || (coordinatesAction == Enums.StoredCoordinates.OVERWRITE)) {
-            fileItem.savedCoordinates = [x, y];
+            // rows of their own height are only known with all icons placed
+            if (this._variableRows)
+                entry[4] = true;
+            else
+                fileItem.savedCoordinates = [x, y];
         }
+    }
+
+    /* Tells an icon where its cell is, and returns that place on the screen */
+    _setItemPlace(fileItem, column, row) {
+        const [x, y] = this.coordinatesLocalToGlobal(
+            Math.floor(this._width * column / this._maxColumns) + elementSpacing,
+            this._rowTop(row) + elementSpacing);
+        fileItem.setCoordinates(x,
+            y,
+            this._elementWidth - 2 * elementSpacing,
+            this._rowHeight(row) - 2 * elementSpacing,
+            elementSpacing,
+            this,
+            column / this._maxColumns);
+        return [x, y];
+    }
+
+    /* Gives each row the height of its tallest icon and moves the icons there.
+     * For after icons have been added or taken away. */
+    layoutRows() {
+        if (!this._variableRows || this._destroying)
+            return;
+        const entries = Object.values(this._fileItems);
+        const [right, bottom] = Prefs.get_start_corner();
+        const fromCorner = ([column, row]) => [
+            right ? this._maxColumns - 1 - column : column,
+            bottom ? this._maxRows - 1 - row : row,
+        ];
+        const nameWidth = this._elementWidth - 2 * elementSpacing - ITEM_FRAME;
+        const icons = entries.map(entry => {
+            const [column, row] = fromCorner(entry);
+            const height = Prefs.get_icon_size() + entry[2].getNameHeight(nameWidth) +
+                this._belowName + 4 * elementSpacing;
+            return {column, row, flows: entry[3], height: Math.min(height, this._mostRow)};
+        });
+        const {cells, heights} = RowLayout.solve(icons, {
+            columns: this._maxColumns,
+            rows: this._maxRows,
+            height: this._rowsHeight,
+            emptyHeight: this._leastRow,
+        });
+        this._setRowHeights(heights);
+        this._emptyGridStatus();
+        entries.forEach((entry, i) => {
+            const [column, row] = fromCorner(cells[i]);
+            const fileItem = entry[2];
+            entry[0] = column;
+            entry[1] = row;
+            // it has its cell now: it stays there when others leave
+            entry[3] = false;
+            this._setGridUse(column, row, fileItem);
+            this._container.move(fileItem.container,
+                Math.floor(this._width * column / this._maxColumns) + elementSpacing,
+                this._rowTop(row) + elementSpacing);
+            const [x, y] = this._setItemPlace(fileItem, column, row);
+            if (entry[4]) {
+                entry[4] = false;
+                fileItem.savedCoordinates = [x, y];
+            }
+        });
+        this._window.queue_draw();
     }
 
     removeItem(fileItem) {
@@ -509,28 +671,45 @@ var DesktopGrid = class extends SignalManager.SignalManager {
         this._addFileItemTo(fileItem, column, row, coordinatesAction);
     }
 
-    /* Adds icons whose coordinates may come from a grid with other cells, and
-     * keeps them in the same order. There must be room for all of them. */
+    /* Adds icons whose places may come from a grid with other cells, and keeps
+     * them in the same order. There must be room for all of them. */
     addFileItemsInOrder(fileItems) {
-        const [wideColumns, wideRows] = this.countCells(this._desktopManager.captions.getWideCellSize());
-        const points = fileItems.map(fileItem => {
-            const [x, y] = this.coordinatesGlobalToLocal(...fileItem.savedCoordinates);
-            if (!fileItem.hasWideCaptionPlace)
-                return [x, y];
-            // the same column and row, among the cells of today
-            return [x / Math.floor(this._width / wideColumns) * this._elementWidth,
-                y / Math.floor(this._height / wideRows) * this._elementHeight];
-        });
-        const cells = OrderedPlacement.placeInOrder(points, {
+        const cells = OrderedPlacement.placeInOrder(fileItems.map(fileItem => this._savedCellOf(fileItem)), {
             columns: this._maxColumns,
             rows: this._maxRows,
-            cellWidth: this._elementWidth,
-            cellHeight: this._elementHeight,
+            cellWidth: 1,
+            cellHeight: 1,
             corner: Prefs.get_start_corner(),
             isFree: (column, row) => this._isEmptyAt(column, row),
         });
         fileItems.forEach((fileItem, i) =>
             this._addFileItemTo(fileItem, ...cells[i], Enums.StoredCoordinates.PRESERVE));
+    }
+
+    /* The [column, row] an icon was saved at, on this grid */
+    _savedCellOf(fileItem) {
+        const count = [this._maxColumns, this._maxRows];
+        const code = fileItem.savedCell;
+        if (code)
+            return code.map((value, i) => DesktopIconsUtil.clamp(value < 0 ? count[i] + value : value, 0, count[i] - 1));
+        // Older places are pixels, counted in the cells of their time
+        const captions = this._desktopManager.captions;
+        let size = captions.getCellSize();
+        if (fileItem.hasWideCaptionPlace)
+            size = captions.getWideCellSize();
+        else if (fileItem.hasCaptionCoordinates)
+            size = captions.getFullCellSize();
+        const [columns, rows] = this.countCells(size);
+        const [x, y] = this.coordinatesGlobalToLocal(...fileItem.savedCoordinates);
+        const column = Math.round(x / Math.floor(this._width / columns));
+        let row = DesktopIconsUtil.clamp(Math.round(y / Math.floor(this._height / rows)), 0, rows - 1);
+        // counted from the edge that the icons start at
+        if (Prefs.get_start_corner()[1])
+            row += this._maxRows - rows;
+        return [
+            DesktopIconsUtil.clamp(column, 0, this._maxColumns - 1),
+            DesktopIconsUtil.clamp(row, 0, this._maxRows - 1),
+        ];
     }
 
     _isEmptyAt(x, y) {
@@ -553,9 +732,7 @@ var DesktopGrid = class extends SignalManager.SignalManager {
         if (this._coordinatesBelongToThisGrid(x, y)) {
             [x, y] = this.coordinatesGlobalToLocal(x, y);
             if (globalCoordinates) {
-                x = this._elementWidth * Math.floor(x / this._elementWidth);
-                y = this._elementHeight * Math.floor(y / this._elementHeight);
-                [x, y] = this.coordinatesLocalToGlobal(x, y);
+                [x, y] = this.coordinatesLocalToGlobal(...this._cellOrigin(x, y));
                 return [x, y];
             } else {
                 return this.getGridLocalCoordinates(x, y);
@@ -572,16 +749,13 @@ var DesktopGrid = class extends SignalManager.SignalManager {
 
     _getEmptyPlaceClosestTo(x, y, coordinatesAction, reverseHorizontal) {
         [x, y] = this.coordinatesGlobalToLocal(x, y);
-        let placeX = Math.floor(x / this._elementWidth);
-        let placeY = Math.floor(y / this._elementHeight);
+        let [placeX, placeY] = this._getGridCoordinates(x, y);
 
         let cornerInversion = Prefs.get_start_corner();
         if (reverseHorizontal) {
             cornerInversion[0] = !cornerInversion[0];
         }
 
-        placeX = DesktopIconsUtil.clamp(placeX, 0, this._maxColumns - 1);
-        placeY = DesktopIconsUtil.clamp(placeY, 0, this._maxRows - 1);
         if (this._isEmptyAt(placeX, placeY) && (coordinatesAction != Enums.StoredCoordinates.ASSIGN)) {
             return [placeX, placeY];
         }
@@ -607,7 +781,7 @@ var DesktopGrid = class extends SignalManager.SignalManager {
                 }
 
                 let proposedX = column * this._elementWidth;
-                let proposedY = row * this._elementHeight;
+                let proposedY = this._variableRows ? this._rowTop(row) : row * this._elementHeight;
                 if (coordinatesAction == Enums.StoredCoordinates.ASSIGN) {
                     return [column, row];
                 }

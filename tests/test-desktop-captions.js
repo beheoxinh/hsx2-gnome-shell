@@ -13,6 +13,7 @@ imports.searchPath.unshift(APP);
 const {CaptionText, toLanguageTag} = imports.captionText;
 const {FolderCounter} = imports.folderCounter;
 const {placeInOrder} = imports.orderedPlacement;
+const {solve} = imports.rowLayout;
 
 function equal(actual, expected, what) {
     const [a, b] = [actual, expected].map(value => JSON.stringify(value));
@@ -74,7 +75,7 @@ const ENUMS = {
 // a desktop icon with only the code that keeps its places
 function placedItem(fields) {
     const stored = {};
-    const members = ['savedCoordinates', 'savedCoordinatesFor', 'hasCaptionCoordinates', 'hasWideCaptionPlace', 'places']
+    const members = ['savedCoordinates', 'savedCoordinatesFor', 'savedCell', 'hasCaptionCoordinates', 'hasWideCaptionPlace', 'places']
         .map(name => member(FILE_ITEM, name));
     const Item = new Function('Gio', 'Enums', 'print', `return class {\n${members.join('\n')}\n};`)(Gio, ENUMS, print);
     const item = Object.assign(new Item(), {
@@ -92,6 +93,29 @@ function placedItem(fields) {
         },
     }, fields);
     return [item, stored];
+}
+
+// a desktop of 1920 × 1128, 18 × 7 cells of 106 × 161 with captions
+function grid(fields, corner = [false, false]) {
+    const members = ['addFileItemsInOrder', '_savedCellOf', 'countCells'].map(name => member(GRID, name));
+    const Prefs = {get_start_corner: () => corner.slice()};
+    const clamp = (value, least, most) => Math.min(Math.max(value, least), most);
+    const methods = new Function('OrderedPlacement', 'Prefs', 'Enums', 'elementSpacing', 'DesktopIconsUtil',
+        `return {${members.join(',\n')}};`)({placeInOrder}, Prefs, {StoredCoordinates: {PRESERVE: 0}}, 2, {clamp});
+    return {
+        ...methods, _width: 1920, _height: 1128, _maxColumns: 18, _maxRows: 7, _elementWidth: 106, _elementHeight: 161,
+        _desktopManager: {captions: {getCellSize: () => [98, 153], getFullCellSize: () => [98, 153], getWideCellSize: () => [139, 132]}},
+        coordinatesGlobalToLocal: (x, y) => [x, y],
+        _isEmptyAt: () => true,
+        ...fields,
+    };
+}
+
+function added(screen, items) {
+    const cells = [];
+    screen._addFileItemTo = (_item, column, row) => cells.push([column, row]);
+    screen.addFileItemsInOrder(items);
+    return cells;
 }
 
 // Intl puts a narrow no-break space before AM and PM in some languages
@@ -257,42 +281,147 @@ export default [
             [null, undefined, ''], 'taken off the grid: it does not come back');
     }],
     ['places from wider cells keep their column and row', () => {
-        const add = new Function('OrderedPlacement', 'Prefs', 'Enums', 'elementSpacing',
-            `return {${member(GRID, 'addFileItemsInOrder')}, ${member(GRID, 'countCells')}};`)(
-            {placeInOrder}, {get_start_corner: () => [false, false]}, {StoredCoordinates: {PRESERVE: 0}}, 2);
         // 1920 × 1128 with captions: cells of 147 × 141 then, of 106 × 161 now
         const cells = [[0, 0], [0, 3], [1, 0], [2, 1]];
-        const placed = wide => {
-            const result = [];
-            add.addFileItemsInOrder.call({
-                ...add, _width: 1920, _height: 1128, _maxColumns: 18, _maxRows: 7, _elementWidth: 106, _elementHeight: 161,
-                _desktopManager: {captions: {getWideCellSize: () => [139, 132]}},
-                coordinatesGlobalToLocal: (x, y) => [x, y],
-                _isEmptyAt: () => true,
-                _addFileItemTo: (_item, column, row) => result.push([column, row]),
-            }, cells.map(([column, row]) => ({
-                hasWideCaptionPlace: wide,
-                savedCoordinates: [column * 147 + 2, row * 141 + 2],
-            })));
-            return result;
-        };
+        const placed = wide => added(grid(), cells.map(([column, row]) => ({
+            hasWideCaptionPlace: wide,
+            hasCaptionCoordinates: false,
+            savedCoordinates: [column * 147 + 2, row * 141 + 2],
+        })));
         equal(placed(true), cells, 'the same cells');
         equal(placed(false)[3], [3, 1], 'as pixels of today they would move apart');
     }],
+    ['pixels saved with the dates shown keep their column and row without them', () => {
+        const cells = [[0, 0], [0, 3], [1, 6], [2, 1]];
+        const low = grid({_maxRows: 9, _elementHeight: 125});
+        equal(added(low, cells.map(([column, row]) => ({
+            hasCaptionCoordinates: true,
+            savedCoordinates: [column * 106 + 2, row * 161 + 2],
+        }))), cells, 'the same cells');
+    }],
+    ['a saved cell wins over pixels, also from the far edge', () => {
+        const item = savedCell => ({savedCell, savedCoordinates: [2, 2]});
+        equal(added(grid(), [item([3, 5]), item([-1, -1]), item([40, 2])]), [[3, 5], [17, 6], [17, 2]], 'cells');
+        equal(added(grid({}, [false, true]), [{hasCaptionCoordinates: false, savedCoordinates: [2, 6 * 161 + 2]}]),
+            [[0, 6]], 'pixels on a grid that starts at the bottom');
+        equal(added(grid({_maxRows: 9}, [false, true]), [{hasCaptionCoordinates: false, savedCoordinates: [2, 6 * 161 + 2]}]),
+            [[0, 8]], 'more rows: still in the last one');
+    }],
+    ['a row is as high as its tallest icon', () => {
+        const icons = [{column: 0, row: 0, height: 120}, {column: 1, row: 0, height: 160}, {column: 0, row: 2, height: 140}];
+        equal(solve(icons, {columns: 2, rows: 5, height: 1000, emptyHeight: 120}),
+            {cells: [[0, 0], [1, 0], [0, 2]], heights: [160, 120, 140, 120, 120]}, 'heights');
+    }],
+    ['columns are as deep as the desktop is high', () => {
+        const flow = height => ({column: 0, row: 0, height, flows: true});
+        const size = {columns: 3, rows: 8, height: 1124, emptyHeight: 122};
+        const short = solve([...Array(17)].map(() => flow(122)), size);
+        equal(short.cells.filter(([column]) => column === 0).length, 8, 'short names: eight rows');
+        const long = solve([...Array(17)].map(() => flow(158)), size);
+        equal(long.cells.filter(([column]) => column === 0).length, 7, 'long names: seven');
+        equal(long.cells[7], [1, 0], 'on down the next column');
+        const one = solve([flow(122), ...[...Array(5)].map(() => flow(122)), flow(158)], size);
+        equal(one.heights[6], 158, 'only its row is higher');
+    }],
+    ['an icon that no longer fits goes up its column', () => {
+        const icons = [{column: 1, row: 0, height: 300}, {column: 0, row: 3, height: 100}, {column: 1, row: 3, height: 100}];
+        const {cells, heights} = solve(icons, {columns: 2, rows: 4, height: 500, emptyHeight: 100});
+        equal([cells, heights.slice(0, 3)], [[[1, 0], [0, 2], [1, 2]], [300, 100, 100]], 'moved up');
+        const taken = solve([{column: 0, row: 0, height: 200}, {column: 0, row: 1, height: 200},
+            {column: 0, row: 2, height: 200}], {columns: 2, rows: 3, height: 400, emptyHeight: 200});
+        equal(taken.cells, [[0, 0], [0, 1], [1, 0]], 'its column is full: the next one');
+    }],
+    ['more icons than there is room for are all seen', () => {
+        const icons = [...Array(4)].map((_, row) => ({column: 0, row, height: 200}));
+        const {cells, heights} = solve(icons, {columns: 1, rows: 4, height: 400, emptyHeight: 100});
+        equal([cells, heights], [[[0, 0], [0, 1], [0, 2], [0, 3]], [100, 100, 100, 100]], 'squeezed');
+    }],
+    ['rows move the icons and keep their cells', () => {
+        const members = ['layoutRows', '_setRowHeights', '_rowTop', '_rowHeight', '_setItemPlace', '_emptyGridStatus',
+            '_setGridUse', 'cellOf', 'cellCodeOf'].map(name => member(GRID, name));
+        for (const bottom of [false, true]) {
+            const Prefs = {get_start_corner: () => [false, bottom], get_icon_size: () => 48};
+            const Grid = new Function('Prefs', 'RowLayout', 'elementSpacing', 'ITEM_FRAME',
+                `return class {\n${members.join('\n')}\n};`)(Prefs, {solve}, 2, 10);
+            const moved = {};
+            const item = (uri, nameHeight) => ({
+                uri,
+                container: uri,
+                getNameHeight: () => nameHeight,
+                setCoordinates(x, y, width, height) {
+                    this.at = [y, height];
+                },
+            });
+            const items = [item('a', 59), item('b', 21)];
+            const screen = Object.assign(new Grid(), {
+                _variableRows: true, _width: 200, _rowsHeight: 1000, _maxColumns: 2, _maxRows: 4, _capacity: 4,
+                _elementWidth: 100, _elementHeight: 158, _belowName: 45, _leastRow: 122, _mostRow: 158,
+                _container: {move: (widget, x, y) => (moved[widget] = [x, y])},
+                _window: {queue_draw() {}},
+                coordinatesLocalToGlobal: (x, y) => [x, y],
+            });
+            const row = k => bottom ? 3 - k : k;
+            screen._fileItems = {a: [0, row(0), items[0], false, true], b: [0, row(1), items[1], false, false]};
+            screen.layoutRows();
+            equal(screen._rowTop(row(0)), bottom ? 1000 - 158 : 0, `first row, from the ${bottom ? 'bottom' : 'top'}`);
+            equal(items[1].at, [(bottom ? 1000 - 158 - 122 : 158) + 2, 118], 'the second row follows the first');
+            equal(moved.b, [2, items[1].at[0]], 'the icon is moved');
+            equal(items[0].savedCoordinates, [2, items[0].at[0]], 'its place is saved with the final pixels');
+            equal(screen.cellCodeOf(items[1]), [0, bottom ? -2 : 1], 'cells counted from the start edge');
+            equal(screen._freeCells, 2, 'two cells taken');
+            // an icon that went down a column by itself stays when the one above it leaves
+            screen._fileItems = {a: [0, row(0), items[0], true, false], b: [0, row(1), items[1], true, false]};
+            screen.layoutRows();
+            delete screen._fileItems.a;
+            screen.layoutRows();
+            equal(screen.cellOf(items[1]), [0, row(1)], 'it keeps its cell');
+        }
+    }],
+    ['dates can be left out of the captions', () => {
+        const captions = new Function('Prefs', 'CaptionText', 'MAX_CAPTIONS',
+            `return {${member(CAPTIONS, '_readTypes')}};`);
+        const read = hidden => {
+            const reader = captions({desktopSettings: {get_boolean: () => true}, iconViewSettings: 'nautilus'},
+                {CaptionText}, 3);
+            reader._read = (settings, key) => settings === 'nautilus' ? ['size', 'date_modified', 'none'] : hidden;
+            reader._readCountRules = () => {};
+            reader._readTypes();
+            return [reader._types, reader._allTypes];
+        };
+        equal(read(false), [['size', 'date_modified'], ['size', 'date_modified']], 'as Nautilus');
+        equal(read(true), [['size'], ['size', 'date_modified']], 'without the date');
+    }],
+    ['a place among the captions names its cell', () => {
+        const [item, stored] = placedItem({_grid: {cellCodeOf: () => [2, -1]}});
+        item.savedCoordinates = [30, 40];
+        equal([item.savedCoordinates, item.savedCell, stored[ENUMS.CAPTION_POSITION_ATTRIBUTE]],
+            [[30, 40], [2, -1], '30,40,2,-1'], 'cell');
+        item._desktopManager.captions.shown = false;
+        item.savedCoordinates = [50, 60];
+        equal([item.savedCell, stored[ENUMS.POSITION_ATTRIBUTE], stored[ENUMS.CAPTION_POSITION_ATTRIBUTE]],
+            [null, '50,60', '30,40,2,-1'], 'without captions only pixels');
+        const read = new Function(`return {${member(FILE_ITEM, '_readCoordinatesFromAttribute')}};`)();
+        equal(['30,40,2,-1', '30,40', '30,40,x,1', '30'].map(value =>
+            read._readCoordinatesFromAttribute({get_attribute_as_string: () => value}, 'a')),
+        [[30, 40, 2, -1], [30, 40], [30, 40], null], 'read back');
+    }],
     ['cells follow the size of the icons', () => {
         let iconSize = 48;
-        const members = ['getCellSize', 'getWideCellSize', '_getTextSize']
+        const members = ['getCellSize', 'getFullCellSize', 'getLineHeights', 'getWideCellSize', '_getTextSize']
             .map(name => member(CAPTIONS, name));
         const captions = new Function('Prefs', 'WIDTH_FRAME', 'FRAME', `return {${members.join(',\n')}};`)(
             {get_icon_size: () => iconSize, get_desired_width: () => 90, get_desired_height: () => 90}, 10, 14);
-        captions._textSize = null;
-        captions._types = ['size', 'date_modified'];
-        captions._measure = () => ({labelWidth: iconSize + 36, nameHeight: 57, wideNameHeight: 38,
-            captionHeight: 48, dateWidth: 125, lineHeight: 15});
-        equal(captions.getCellSize(true), [94, 153], 'small: the frame is not reserved');
+        captions._textSizes = new Map();
+        captions._types = ['size'];
+        captions._allTypes = ['size', 'date_modified'];
+        captions._measure = types => ({labelWidth: iconSize + 36, nameHeight: 57, lineNameHeight: 19, wideNameHeight: 38,
+            captionHeight: types.length > 1 ? 48 : 15, dateWidth: 125, lineHeight: 15});
+        equal(captions.getCellSize(true), [94, 120], 'small: the frame is not reserved');
+        equal(captions.getFullCellSize(), [94, 153], 'with all the captions of Nautilus');
+        equal(captions.getLineHeights(), {name: 19, captions: 15}, 'lines');
         equal(captions.getWideCellSize(), [139, 130], 'the wider cells had two lines of a name');
         iconSize = 96;
-        equal(captions.getCellSize(true), [142, 201], 'large, measured again');
+        equal(captions.getCellSize(true), [142, 168], 'large, measured again');
         equal(captions.getCellSize(false), [90, 90], 'without captions');
     }],
     ['a name has a third line only next to captions', () => {
