@@ -29,7 +29,7 @@ import {PanelExtension} from './subsystems/panel/extension.js';
 import {TopbarCloneSubsystem} from './subsystems/topbar-clone/main.js';
 import ClipboardIndicatorExtension from './subsystems/widgets/clipboard/extension.js';
 import CommandMenuExtension from './subsystems/widgets/command-menu/extension.js';
-import SystemMonitorExtension from './subsystems/system-monitor/extension.js';
+import SystemMonitorExtension, {unavailable as systemMonitorError} from './subsystems/system-monitor/extension.js';
 import {prefetch_sensors} from './subsystems/system-monitor/common.js';
 import AppIndicatorExtension from './subsystems/appindicator/extension.js';
 import CapsNumTouchpadExtension from './subsystems/capsnum-touchpad/extension.js';
@@ -41,6 +41,17 @@ const SUB_SCHEMAS = {
     appIndicator: 'org.gnome.shell.extensions.indicators-appindicator',
     capsNumTouchpad: 'org.gnome.shell.extensions.capsnum-touchpad',
 };
+
+let toldNoSystemMonitor = false;
+
+/** Once per Shell run: the clock stays where it is and this says why. */
+function reportNoSystemMonitor() {
+    if (toldNoSystemMonitor)
+        return;
+    toldNoSystemMonitor = true;
+    logError(systemMonitorError, '[alienware-topbar] System Monitor is off on this system');
+    Main.notify('Alienware Suite', `System Monitor is off: ${systemMonitorError.message}`);
+}
 
 export default class TopbarExtension extends Extension {
     #settingsRef = null;
@@ -262,6 +273,10 @@ export default class TopbarExtension extends Extension {
         const settings = this.#settingsRef ?? this.getSettings();
         if (!settings.get_boolean('enable-system-monitor'))
             return;
+        if (systemMonitorError) {
+            reportNoSystemMonitor();
+            return;
+        }
         const baseMeta = this.#baseMeta();
         const build = async turns => {
             try {

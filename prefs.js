@@ -12,6 +12,7 @@ import AdvancedAltTabPrefs from './modules/alienware-advanced-alt-tab@hsx2coder/
 import GnomeCustomizerManagerPrefs from './modules/alienware-gnome-customizer-manager@hsx2coder/prefs.js';
 
 import {MODULES, buildSubMetadata} from './modules.js';
+import {missingLibraries} from './lib/optional.js';
 
 const PREFS_REGISTRY = {
     'alienware-topbar@hsx2coder': TopbarPrefs,
@@ -40,6 +41,16 @@ export default class AlienwareSuitePreferences extends ExtensionPreferences {
                 'Open per-module settings with the Configure button.',
         });
         page.add(headerGroup);
+
+        // filled once the libraries have been tried; hidden when all load
+        const missingGroup = new Adw.PreferencesGroup({
+            title: _('Not available on this system'),
+            visible: false,
+        });
+        page.add(missingGroup);
+        missingLibraries()
+            .then(missing => this._showMissing(missingGroup, missing))
+            .catch(logError);
 
         const togglesGroup = new Adw.PreferencesGroup({
             title: _('Modules'),
@@ -134,6 +145,25 @@ export default class AlienwareSuitePreferences extends ExtensionPreferences {
                 followTarget();
             });
         }
+    }
+
+    /**
+     * @param {Adw.PreferencesGroup} group
+     * @param {object[]} libraries entries of OPTIONAL_LIBRARIES that did not load
+     */
+    _showMissing(group, libraries) {
+        for (const {name, lost} of libraries) {
+            const row = new Adw.ActionRow({
+                title: `${name} is not installed`,
+                subtitle: `Off without it: ${lost}`,
+            });
+            row.add_prefix(new Gtk.Image({
+                icon_name: 'dialog-warning-symbolic',
+                css_classes: ['warning'],
+            }));
+            group.add(row);
+        }
+        group.visible = libraries.length > 0;
     }
 
     /**

@@ -30,8 +30,6 @@ import GioUnix from "gi://GioUnix";
 import Shell from "gi://Shell";
 import St from "gi://St";
 import UPowerGlib from "gi://UPowerGlib";
-import GTop from "gi://GTop";
-import NM from "gi://NM";
 
 import * as ExtensionSystem from "resource:///org/gnome/shell/ui/extensionSystem.js";
 
@@ -48,6 +46,11 @@ import { PanelHost } from '../panel/host.js';
 import { DateMenuVisibility } from '../../../../lib/dateMenuVisibility.js';
 import { isLockAnimating } from '../../../../lib/shieldFx.js';
 import { GpuReader } from './gpuReader.js';
+import { libraryError, optionalLibrary } from '../../../../lib/optional.js';
+
+// neither comes with GNOME: without them the monitor is not built
+const [GTop, NM] = await Promise.all([optionalLibrary('GTop'), optionalLibrary('NM')]);
+export const unavailable = libraryError('GTop') ?? libraryError('NM');
 
 const NetworkManager = NM;
 const UPower = UPowerGlib;
