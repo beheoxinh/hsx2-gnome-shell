@@ -1005,24 +1005,39 @@ export function classifyFanPress({
 }
 
 /**
- * Compute proportional Curved Fan Tree layout & CSS dimensions from
- * a user-configured icon size in [20, 64] px (default 32 px).
+ * The size of the fan's icons: the one chosen for it, or else (0) that of the
+ * icons on the taskbar it opens from.
+ *
+ * @param {number} chosen
+ * @param {number} [taskbarSize]
+ * @returns {number}
+ */
+export function fanIconSizeFor(chosen, taskbarSize) {
+    if (chosen > 0)
+        return chosen;
+    return taskbarSize > 0 ? taskbarSize : 32;
+}
+
+/**
+ * Compute Curved Fan Tree layout & CSS dimensions from an icon size in
+ * [20, 96] px. Icons, rows and curve follow it; the text does not grow with it.
  *
  * @param {number} [iconSize=32]
  * @returns {object}
  */
 export function computeFanSizeMetrics(iconSize = 32) {
     const raw = Number.isFinite(iconSize) ? Math.round(iconSize) : 32;
-    const clampedIcon = Math.max(20, Math.min(64, raw));
+    const clampedIcon = Math.max(20, Math.min(96, raw));
     const scale = clampedIcon / 32;
+    const textScale = Math.min(1, scale);
     const iconBoxSize = clampedIcon + Math.max(8, Math.round(8 * scale));
     const rowHeight = iconBoxSize + Math.max(4, Math.round(6 * scale));
-    const fontSize = Math.max(10, Math.min(20, Math.round(12 * (0.65 + 0.35 * scale))));
-    const labelMaxWidth = Math.round(210 * (0.75 + 0.25 * scale));
-    const labelPadV = Math.max(3, Math.round(5 * scale));
-    const labelPadH = Math.max(8, Math.round(12 * scale));
-    const labelRadius = Math.max(10, Math.round(14 * scale));
-    const rowSpacing = Math.max(6, Math.round(8 * scale));
+    const fontSize = Math.max(10, Math.round(12 * (0.65 + 0.35 * textScale)));
+    const labelMaxWidth = Math.round(210 * (0.75 + 0.25 * textScale));
+    const labelPadV = Math.max(3, Math.round(5 * textScale));
+    const labelPadH = Math.max(8, Math.round(12 * textScale));
+    const labelRadius = Math.max(10, Math.round(14 * textScale));
+    const rowSpacing = Math.max(6, Math.round(8 * textScale));
     const moreIconSize = Math.max(14, Math.round(clampedIcon * 0.625));
     const curveSweepPx = Math.round(115 * (0.75 + 0.25 * scale));
 

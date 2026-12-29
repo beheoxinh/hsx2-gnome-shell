@@ -14,6 +14,7 @@ import {
     aggregateHiddenNotifications,
     classifyFanPress,
     computeFanSizeMetrics,
+    fanIconSizeFor,
     computeTaskbarWidthLimit,
 } from '../modules/alienware-dash-to-panel@hsx2coder/taskbarOverflowLogic.js';
 
@@ -1787,7 +1788,18 @@ export function run({ assert, assertEqual }) {
             assertEqual(classifyFanPress({ ...baseCtx, target: unrelated }), 'outside', 'unrelated actor returns outside');
         }],
 
-        ['computeFanSizeMetrics: baseline 32px, [20, 64] & non-finite clamping, and monotonic scaling', () => {
+        ['fanIconSizeFor: a chosen size stays, 0 follows the taskbar icons', () => {
+            assertEqual(fanIconSizeFor(0, 48), 48, 'as on the taskbar');
+            assertEqual(fanIconSizeFor(32, 48), 32, 'a chosen size stays');
+            assertEqual(fanIconSizeFor(0, undefined), 32, 'no taskbar to follow');
+            const large = computeFanSizeMetrics(48);
+            const base = computeFanSizeMetrics(32);
+            for (const key of ['fontSize', 'labelMaxWidth', 'labelPadV', 'labelPadH', 'rowSpacing']) {
+                assertEqual(large[key], base[key], `${key} does not grow with the icon`);
+            }
+        }],
+
+        ['computeFanSizeMetrics: baseline 32px, [20, 96] & non-finite clamping, and monotonic scaling', () => {
             const baseline = computeFanSizeMetrics(32);
             const expectedBaseline = {
                 iconSize: 32,
@@ -1809,10 +1821,10 @@ export function run({ assert, assertEqual }) {
             // Default argument matches 32px baseline
             assertEqual(JSON.stringify(computeFanSizeMetrics()), JSON.stringify(baseline), 'default equals 32px');
 
-            // Clamping: < 20 -> 20, > 64 -> 64, non-finite -> 32
+            // Clamping: < 20 -> 20, > 96 -> 96, non-finite -> 32
             assertEqual(computeFanSizeMetrics(10).iconSize, 20, 'clamps < 20 to 20');
             assertEqual(computeFanSizeMetrics(-5).iconSize, 20, 'clamps negative to 20');
-            assertEqual(computeFanSizeMetrics(96).iconSize, 64, 'clamps > 64 to 64');
+            assertEqual(computeFanSizeMetrics(128).iconSize, 96, 'clamps > 96 to 96');
             assertEqual(computeFanSizeMetrics(NaN).iconSize, 32, 'NaN falls back to 32');
             assertEqual(computeFanSizeMetrics(Infinity).iconSize, 32, 'Infinity falls back to 32');
             assertEqual(computeFanSizeMetrics(null).iconSize, 32, 'null falls back to 32');

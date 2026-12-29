@@ -21,6 +21,7 @@ import {
   classifyFanPress,
   computeCurvedFanLayout,
   computeFanSizeMetrics,
+  fanIconSizeFor,
 } from './taskbarOverflowLogic.js'
 
 const OPEN_ANIMATION_MS = 240
@@ -489,7 +490,7 @@ export const OverflowFanOverlay = GObject.registerClass(
       this._fanScrollLastStepMs = 0
       this._maxVisible =
         maxVisible ?? SETTINGS.get_int('taskbar-overflow-fan-max-items')
-      this._fanIconSize = SETTINGS.get_int('taskbar-overflow-fan-icon-size')
+      this._fanIconSize = this._resolveFanIconSize()
 
       if (anchorX != null && anchorY != null) {
         this._anchorX = anchorX
@@ -595,7 +596,7 @@ export const OverflowFanOverlay = GObject.registerClass(
       }
 
       const nextMaxVisible = SETTINGS.get_int('taskbar-overflow-fan-max-items')
-      const nextIconSize = SETTINGS.get_int('taskbar-overflow-fan-icon-size')
+      const nextIconSize = this._resolveFanIconSize()
       const nextFp = this._computeItemsFingerprint(
         items,
         nextMaxVisible,
@@ -723,10 +724,16 @@ export const OverflowFanOverlay = GObject.registerClass(
     }
 
     _getSizeMetrics() {
-      const configured =
-        this._fanIconSize ??
-        SETTINGS.get_int('taskbar-overflow-fan-icon-size')
-      return computeFanSizeMetrics(configured)
+      return computeFanSizeMetrics(
+        this._fanIconSize ?? this._resolveFanIconSize(),
+      )
+    }
+
+    _resolveFanIconSize() {
+      return fanIconSizeFor(
+        SETTINGS.get_int('taskbar-overflow-fan-icon-size'),
+        this._panel.taskbar?.iconSize,
+      )
     }
 
     _computeCurrentLayout(metrics = this._getSizeMetrics()) {
