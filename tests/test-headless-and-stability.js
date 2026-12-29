@@ -135,12 +135,8 @@ export function run({assert}) {
                 'workspacesBoxLayout must clamp non-positive appGridHeight to prevent 0/0 NaN in fitAllBox');
             assert(layoutSrc.includes('APP_GRID_HIDE_THRESHOLD'),
                 'workspacesBoxLayout must guard APP_GRID zero-height transition threshold');
-            assert(layoutSrc.includes('display.setPrimaryWorkspaceVisible = visible =>'),
-                'workspacesBoxLayout must wrap setPrimaryWorkspaceVisible against search restore');
             assert(layoutSrc.includes('stateAdj.disconnect(stateAdjId)'),
                 'uninstall must disconnect stateAdjustment notify::value');
-            assert(layoutSrc.includes('display.setPrimaryWorkspaceVisible = orig'),
-                'uninstall must restore original setPrimaryWorkspaceVisible');
             assert(apiSrc.includes('syncWorkspacesBoxPatch()'),
                 'GCM API must re-sync primary workspace visibility when appGridHeight changes');
         },

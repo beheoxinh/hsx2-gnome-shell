@@ -33,6 +33,7 @@ import * as PanelSettings from './panelSettings.js'
 import * as Proximity from './proximity.js'
 import * as Utils from './utils.js'
 import * as DesktopIconsIntegration from './desktopIconsIntegration.js'
+import { overridePrimaryWorkspaceVisible } from '../../lib/workspacesBoxLayout.js'
 import { DTP_EXTENSION, SETTINGS, tracker } from './extension.js'
 
 import GLib from 'gi://GLib'
@@ -335,12 +336,11 @@ export const PanelManager = class {
         Main.overview._overview._controls._workspacesDisplay,
       )
 
-    this._oldSetPrimaryWorkspaceVisible =
-      Main.overview._overview._controls._workspacesDisplay.setPrimaryWorkspaceVisible
-    Main.overview._overview._controls._workspacesDisplay.setPrimaryWorkspaceVisible =
-      this._newSetPrimaryWorkspaceVisible.bind(
-        Main.overview._overview._controls._workspacesDisplay,
-      )
+    // the top bar and the customizer filter this function too, so it has one
+    // writer (see lib/workspacesBoxLayout.js)
+    this._releasePrimaryWorkspaceVisible = overridePrimaryWorkspaceVisible(
+      this._newSetPrimaryWorkspaceVisible,
+    )
 
     activePanelManager = this
     this._injectionManager.overrideMethod(
@@ -627,8 +627,8 @@ export const PanelManager = class {
 
     Main.overview._overview._controls._workspacesDisplay._updateWorkspacesViews =
       this._oldUpdateWorkspacesViews
-    Main.overview._overview._controls._workspacesDisplay.setPrimaryWorkspaceVisible =
-      this._oldSetPrimaryWorkspaceVisible
+    this._releasePrimaryWorkspaceVisible?.()
+    this._releasePrimaryWorkspaceVisible = null
 
     if (Main.panel._clickGesture) Main.panel._clickGesture.set_enabled(true)
 
