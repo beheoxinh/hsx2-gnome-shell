@@ -602,38 +602,44 @@
     margin-top: 10px;
 }
 
+/* The button only takes the clicks; the tile is what is seen, inset so that
+   the count can sit on its corner. */
 .dtp-overflow-stack-pill {
+    background-color: transparent;
+    border-width: 0;
+    padding: 0;
+}
+
+.dtp-overflow-stack-tile {
     background-color: rgba(28, 30, 36, 0.72);
     border: 1px solid rgba(255, 255, 255, 0.16);
     border-radius: 10px;
-    padding: 4px 6px;
     transition-duration: 150ms;
 }
 
-.dtp-overflow-stack-pill:hover {
+.dtp-overflow-stack-pill:hover .dtp-overflow-stack-tile {
     background-color: rgba(48, 52, 62, 0.86);
     border-color: rgba(255, 255, 255, 0.30);
 }
 
-.dtp-overflow-stack-pill:active {
+.dtp-overflow-stack-pill:active .dtp-overflow-stack-tile {
     background-color: rgba(64, 70, 82, 0.92);
 }
 
-.dtp-overflow-stack-box {
-    spacing: 5px;
-}
-
 .dtp-overflow-mini-grid {
-    width: 24px;
-    height: 24px;
     spacing: 2px;
 }
 
 .dtp-overflow-count-badge {
-    font-size: 11px;
+    font-size: 10px;
     font-weight: 700;
-    color: rgba(255, 255, 255, 0.95);
-    padding: 0 3px;
+    color: #ffffff;
+    background-color: rgba(72, 78, 94, 0.98);
+    border: 1px solid rgba(255, 255, 255, 0.38);
+    border-radius: 4px;
+    min-width: 15px;
+    padding: 1px 0;
+    text-align: center;
 }
 
 .dtp-overflow-chevron-pill {
@@ -657,6 +663,15 @@
 }
 
 .dtp-urgent-beacon {
+    border-color: st-transparentize(-st-accent-color, 0.15);
+    box-shadow: 0 0 8px st-transparentize(-st-accent-color, 0.35);
+}
+
+.dtp-overflow-stack-pill.dtp-urgent-beacon {
+    box-shadow: none;
+}
+
+.dtp-urgent-beacon .dtp-overflow-stack-tile {
     border-color: st-transparentize(-st-accent-color, 0.15);
     box-shadow: 0 0 8px st-transparentize(-st-accent-color, 0.35);
 }

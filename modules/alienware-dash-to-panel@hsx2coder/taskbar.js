@@ -41,6 +41,7 @@ import * as PanelSettings from './panelSettings.js'
 import * as Pos from './panelPositions.js'
 import * as Utils from './utils.js'
 import * as WindowPreview from './windowPreview.js'
+import { sharpenText } from '../../lib/sharpText.js'
 import { SETTINGS, tracker } from './extension.js'
 import {
   OverflowMode,
@@ -92,7 +93,7 @@ export const DASH_ANIMATION_TIME = 0.2 // Dash.DASH_ANIMATION_TIME is now privat
 const DASH_ITEM_HOVER_TIMEOUT = 0.3 // Dash.DASH_ITEM_HOVER_TIMEOUT is now private
 export const MIN_ICON_SIZE = 4
 const PINNED_DIVIDER_SIZE = 10
-const MIN_STACK_TRIGGER_SIZE = 56
+const MIN_STACK_TRIGGER_SIZE = 40
 
 const T1 = 'ensureAppIconVisibilityTimeout'
 const T2 = 'showLabelTimeout'
@@ -637,10 +638,13 @@ export const TaskbarActor = GObject.registerClass(
     vfunc_get_preferred_width(forHeight) {
       let panel = this._delegate.dtpPanel
       let [, natWidth] = this._delegate._scrollView.get_preferred_width(forHeight)
-      if (!panel.geom.vertical) {
-        for (const btn of this._delegate._overflowButtons()) {
-          if (btn?.visible) natWidth += btn.get_preferred_width(forHeight)[1] + 4
-        }
+      for (const btn of this._delegate._overflowButtons()) {
+        if (!btn?.visible) continue
+        const width = btn.get_preferred_width(forHeight)[1]
+        // across a vertical panel: room for a button even with no icon on the bar
+        natWidth = panel.geom.vertical
+          ? Math.max(natWidth, width)
+          : natWidth + width + 4
       }
       return [0, natWidth]
     }
@@ -2529,8 +2533,8 @@ export const Taskbar = class extends EventEmitter {
 
     // Stacked Fan pills: one after the icons, and one before them for the
     // layouts that keep idle pins in a fan of their own.
-    this._overflowPinsBtn = this._makeStackPill('START', isVertical)
-    this._overflowStackBtn = this._makeStackPill('END', isVertical)
+    this._overflowPinsBtn = this._makeStackPill('START')
+    this._overflowStackBtn = this._makeStackPill('END')
     this._container.add_child(this._overflowPinsBtn)
     this._container.add_child(this._overflowStackBtn)
 
@@ -2636,10 +2640,10 @@ export const Taskbar = class extends EventEmitter {
     ]
   }
 
-  // A "+N" pill: a 2x2 preview of what its fan holds, the count and the
-  // notification beacon. `side` is the end of the taskbar it sits at, which is
+  // A "+N" pill: a square tile with a 2x2 preview of what its fan holds, the
+  // count on its top right corner and the notification beacon on the other. `side` is the end of the taskbar it sits at, which is
   // also the way its fan leans.
-  _makeStackPill(side, isVertical) {
+  _makeStackPill(side) {
     const grid = new St.Widget({
       style_class: 'dtp-overflow-mini-grid',
       layout_manager: new Clutter.GridLayout({
@@ -2649,29 +2653,33 @@ export const Taskbar = class extends EventEmitter {
       y_align: Clutter.ActorAlign.CENTER,
       x_align: Clutter.ActorAlign.CENTER,
     })
+    const tile = new St.Bin({
+      style_class: 'dtp-overflow-stack-tile',
+      child: grid,
+      y_align: Clutter.ActorAlign.CENTER,
+      x_align: Clutter.ActorAlign.CENTER,
+    })
     const countLabel = new St.Label({
       style_class: 'dtp-overflow-count-badge',
       text: '+0',
-      y_align: Clutter.ActorAlign.CENTER,
-      x_align: Clutter.ActorAlign.CENTER,
+      x_expand: true,
+      y_expand: true,
+      x_align: Clutter.ActorAlign.END,
+      y_align: Clutter.ActorAlign.START,
     })
-    const box = new St.BoxLayout({
-      style_class: 'dtp-overflow-stack-box',
-      vertical: isVertical,
-      y_align: Clutter.ActorAlign.CENTER,
-      x_align: Clutter.ActorAlign.CENTER,
-    })
-    box.add_child(grid)
-    box.add_child(countLabel)
+    sharpenText(countLabel, this.dtpPanel.monitor)
 
     const beaconDot = new St.Widget({
       style_class: 'dtp-urgent-beacon-dot',
       visible: false,
-      x_align: Clutter.ActorAlign.END,
+      x_expand: true,
+      y_expand: true,
+      x_align: Clutter.ActorAlign.START,
       y_align: Clutter.ActorAlign.START,
     })
     const overlay = new St.Widget({ layout_manager: new Clutter.BinLayout() })
-    overlay.add_child(box)
+    overlay.add_child(tile)
+    overlay.add_child(countLabel)
     overlay.add_child(beaconDot)
 
     const pill = new St.Button({
@@ -2682,10 +2690,12 @@ export const Taskbar = class extends EventEmitter {
       visible: false,
     })
     pill._grid = grid
+    pill._tile = tile
     pill._countLabel = countLabel
     pill._beaconDot = beaconDot
     pill._items = []
     pill._previewKey = ''
+    this._sizeStackTile(pill)
 
     const fanParams = () => ({
       items: pill._items,
@@ -3086,7 +3096,7 @@ export const Taskbar = class extends EventEmitter {
   }
 
   _updateStackPill(pill, hiddenDescriptors) {
-    const miniIconSize = 11
+    const miniIconSize = this._sizeStackTile(pill)
     const preview = hiddenDescriptors.slice(0, 4)
     const key =
       preview.map((d) => d.app?.get_id?.() || d.id).join('|') +
@@ -3125,6 +3135,26 @@ export const Taskbar = class extends EventEmitter {
     pill.visible = hiddenDescriptors.length > 0
   }
 
+  // A square tile inset in the room of an app icon, so the count has a corner
+  // to sit on; it follows the icons when they are resized or squeezed. Small
+  // icons leave no room to inset. Returns the size of the preview's icons.
+  _sizeStackTile(pill) {
+    const box = this.iconSize
+    const side = Math.max(box - 8, Math.min(box, 24))
+    if (pill._tileSide !== side) {
+      pill._tileSide = side
+      const margin = Math.floor((box - side) / 2)
+      // more room beside the tile lets the count hang further out and cover
+      // less of the preview; a vertical panel has none to give
+      const aside = this.dtpPanel.geom.vertical ? margin : margin + 3
+      // the CSS size leaves out the 1px border on each side
+      pill._tile.style =
+        `width: ${side - 2}px; height: ${side - 2}px; ` +
+        `margin: ${margin}px ${aside}px;`
+    }
+    return Math.max(8, Math.floor((side - 12) / 2))
+  }
+
   // Shows the pill with what its fan now holds, or takes it away with its fan.
   _applyStackPill(pill, hiddenDescriptors) {
     const fan = this.overflowFan
@@ -3145,8 +3175,7 @@ export const Taskbar = class extends EventEmitter {
     this._applyStackPill(this._overflowStackBtn, [])
   }
 
-  // Room a "+N" pill takes next to the icons, spacing included. It is wider
-  // than one icon and grows with its count.
+  // Room a "+N" pill takes next to the icons, spacing included.
   _getStackTriggerSize(pill) {
     const [, natural] = pill[this.dtpPanel.sizeFunc](-1)
     return Math.max(MIN_STACK_TRIGGER_SIZE, Math.ceil(natural) + 4)

@@ -1852,8 +1852,8 @@ export function run({ assert, assertEqual }) {
             );
             assert(
                 src.includes("'changed::taskbar-overflow-fan-layout'") &&
-                    src.includes("this._makeStackPill('START', isVertical)") &&
-                    src.includes("this._makeStackPill('END', isVertical)"),
+                    src.includes("this._makeStackPill('START')") &&
+                    src.includes("this._makeStackPill('END')"),
                 'taskbar.js follows the fan layout and has a pill at each end',
             );
 
