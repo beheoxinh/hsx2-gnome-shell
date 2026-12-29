@@ -1,7 +1,8 @@
 /**
  * Square corners without a square theme: a stylesheet for the shell
- * (square-shell.css) and a marked block in the user's gtk.css for GTK apps
- * (logic.js). Apps read gtk.css when they start.
+ * (square-shell.css), a marked block in the user's gtk.css for the inside of
+ * GTK apps (logic.js; apps read it when they start), and the windows of every
+ * app, filled in by the compositor (windows.js).
  *
  * Both stay over a lock: unloading a `*` sheet restyles every widget, and the
  * gtk.css block would be written twice for nothing.
@@ -11,7 +12,9 @@ import GLib from 'gi://GLib';
 import St from 'gi://St';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 
+import {setSquareShell} from '../../../../lib/windowShape.js';
 import {addBlock, stripBlock, BEGIN} from './logic.js';
+import {SquareWindows} from './windows.js';
 
 const KEY_SHELL = 'square-corners-shell';
 const KEY_APPS = 'square-corners-apps';
@@ -20,6 +23,7 @@ const VERSIONS = ['gtk-3.0', 'gtk-4.0'];
 export class SquareCornersSubsystem {
     #settings;
     #interface = null;
+    #windows = null;
     #sheet;
 
     constructor(settings, modulePath) {
@@ -33,13 +37,19 @@ export class SquareCornersSubsystem {
         this.#interface.connectObject('changed::gtk-theme', () => this.#syncApps(true), this);
         this.#settings.connectObject(
             `changed::${KEY_SHELL}`, () => this.#syncShell(),
-            `changed::${KEY_APPS}`, () => this.#syncApps(true),
+            `changed::${KEY_APPS}`, () => {
+                this.#syncApps(true);
+                this.#syncWindows();
+            },
             this);
         this.#syncShell();
         this.#syncApps(false);
+        this.#syncWindows();
     }
 
     stop() {
+        this.#windows?.disable();
+        this.#windows = null;
         this.#interface?.disconnectObject(this);
         this.#settings?.disconnectObject(this);
         if (!Main.sessionMode.isLocked) {
@@ -51,11 +61,23 @@ export class SquareCornersSubsystem {
         this.#settings = null;
     }
 
+    #syncWindows() {
+        const on = this.#settings.get_boolean(KEY_APPS);
+        if (on && !this.#windows) {
+            this.#windows = new SquareWindows();
+            this.#windows.enable();
+        } else if (!on && this.#windows) {
+            this.#windows.disable();
+            this.#windows = null;
+        }
+    }
+
     #syncShell() {
         this.#loadShell(this.#settings.get_boolean(KEY_SHELL));
     }
 
     #loadShell(on) {
+        setSquareShell(on);
         // GNOME carries extension stylesheets over to a newly loaded theme
         const theme = St.ThemeContext.get_for_stage(global.stage).get_theme();
         const loaded = theme.get_custom_stylesheets().find(f => f.equal(this.#sheet));

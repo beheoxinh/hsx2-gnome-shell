@@ -18,6 +18,7 @@ import St from 'gi://St';
 
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 
+import {onShapeChanged} from '../../../../lib/windowShape.js';
 import {GlowFrame, GlowTextures} from './glowFrame.js';
 import {measureCorners} from './windowCorners.js';
 
@@ -107,6 +108,9 @@ export class FocusGlow {
         this._corners = new WeakMap();
         this._window = null;
         this._measureId = 0;
+        this._unlisten = null;
+        /** counts the changes of shape, to drop a measurement that one overtook */
+        this._shapes = 0;
     }
 
     start() {
@@ -123,10 +127,19 @@ export class FocusGlow {
         this._settings.connectObject(...KEYS.flatMap(key => [`changed::${key}`, repaint]), this);
         St.Settings.get().connectObject('notify::accent-color', repaint, this);
         Main.layoutManager.connectObject('monitors-changed', () => this._dress(), this);
+        // corners filled in or given back: what was measured no longer holds
+        this._unlisten = onShapeChanged(window => {
+            this._shapes++;
+            this._corners.delete(window);
+            if (this._current?.window === window)
+                this._measureSoon();
+        });
         this._focusChanged();
     }
 
     stop() {
+        this._unlisten?.();
+        this._unlisten = null;
         global.display.disconnectObject(this);
         this._settings.disconnectObject(this);
         St.Settings.get().disconnectObject(this);
@@ -250,7 +263,10 @@ export class FocusGlow {
         // it costs a few ms, so not every time the focus comes back
         if (this._corners.get(window)?.size === size)
             return;
+        const shapes = this._shapes;
         const measured = await measureCorners(source);
+        if (shapes !== this._shapes)
+            return;
         const known = this._corners.get(window)?.radii ?? USUAL_RADII;
         const radii = measured.map((r, i) => r ?? known[i]);
         this._corners.set(window, {size, radii});

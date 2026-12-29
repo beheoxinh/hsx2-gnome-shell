@@ -14,6 +14,7 @@ import * as PopupMenu from 'resource:///org/gnome/shell/ui/popupMenu.js'
 import { gettext as _ } from 'resource:///org/gnome/shell/extensions/extension.js'
 
 import { sharpenText } from '../../lib/sharpText.js'
+import { shellRadius } from '../../lib/windowShape.js'
 import * as AppIcons from './appIcons.js'
 import * as Utils from './utils.js'
 import { SETTINGS } from './extension.js'
@@ -975,7 +976,7 @@ export const OverflowFanOverlay = GObject.registerClass(
         style:
           `max-width: ${metrics.labelMaxWidth}px; ` +
           `padding: ${metrics.labelPadV}px ${metrics.labelPadH}px; ` +
-          `border-radius: ${metrics.labelRadius}px;`,
+          `border-radius: ${shellRadius(metrics.labelRadius)}px;`,
       })
 
       const iconBox = new St.Widget({
@@ -1164,7 +1165,7 @@ export const OverflowFanOverlay = GObject.registerClass(
         style:
           `max-width: ${metrics.labelMaxWidth}px; ` +
           `padding: ${metrics.labelPadV}px ${metrics.labelPadH}px; ` +
-          `border-radius: ${metrics.labelRadius}px;`,
+          `border-radius: ${shellRadius(metrics.labelRadius)}px;`,
       })
 
       const iconBox = new St.Widget({

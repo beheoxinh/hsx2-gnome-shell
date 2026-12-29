@@ -197,7 +197,7 @@ export const PAGES = [
                 description: 'Without needing a square theme. Dots, slider knobs, radio buttons and avatars stay round.',
                 rows: [
                     ['square-corners-shell', 'GNOME Shell', 'Panels, popups, overview, dialogs, lock screen', 'b'],
-                    ['square-corners-apps', 'GTK apps', 'Writes a marked block into gtk.css; reopen an app to see it', 'b'],
+                    ['square-corners-apps', 'Apps', 'Every window; buttons and fields of GTK apps too, once reopened', 'b'],
                 ],
             },
             {
