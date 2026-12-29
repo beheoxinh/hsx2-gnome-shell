@@ -305,6 +305,18 @@
       <description>Blur radius behind the popup, in logical pixels.</description>
     </key>
 
+    <key name="square-corners-shell" type="b">
+      <default>false</default>
+      <summary>Square corners in GNOME Shell</summary>
+      <description>No rounded corners on any shell element, whatever the theme.</description>
+    </key>
+
+    <key name="square-corners-apps" type="b">
+      <default>false</default>
+      <summary>Square corners in GTK apps</summary>
+      <description>Keeps a marked block in ~/.config/gtk-3.0/gtk.css and gtk-4.0/gtk.css. Apps read it when they start.</description>
+    </key>
+
     <!-- Lock screen (subsystems/lock-screen) -->
     <key name="lock-screen-style" type="b">
       <default>true</default>

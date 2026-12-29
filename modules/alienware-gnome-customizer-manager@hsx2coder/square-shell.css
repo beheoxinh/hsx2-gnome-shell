@@ -1,0 +1,29 @@
+/* Square corners for the whole shell (subsystems/square-corners), on any
+ * theme: an extension stylesheet with !important beats every theme rule.
+ * Loaded only while "square-corners-shell" is on, hence not stylesheet.css. */
+
+* {
+    border-radius: 0 !important;
+    -arrow-border-radius: 0 !important;
+}
+
+/* dots, handles and pictures of people are round shapes, not corners */
+.workspace-dot,
+.page-indicator .page-indicator-icon,
+.screenshot-ui-capture-button,
+.screenshot-ui-capture-button .screenshot-ui-capture-button-circle,
+.screenshot-ui-area-selector-handle,
+.screenshot-ui-window-selector-check,
+.user-icon,
+.user-icon StIcon {
+    border-radius: 999px !important;
+}
+
+/* the hot corner ripple is a quarter circle */
+.ripple-box {
+    border-radius: 0 0 52px 0 !important;
+}
+
+.ripple-box:rtl {
+    border-radius: 0 0 0 52px !important;
+}

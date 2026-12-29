@@ -193,6 +193,14 @@ export const PAGES = [
                 ],
             },
             {
+                title: 'Square corners',
+                description: 'Without needing a square theme. Dots, slider knobs, radio buttons and avatars stay round.',
+                rows: [
+                    ['square-corners-shell', 'GNOME Shell', 'Panels, popups, overview, dialogs, lock screen', 'b'],
+                    ['square-corners-apps', 'GTK apps', 'Writes a marked block into gtk.css; reopen an app to see it', 'b'],
+                ],
+            },
+            {
                 title: 'Lock screen',
                 description: 'Thin-line lock screen: LED clock, status strip, framed avatar, underline password entry. Full look needs the hsx2-square-dark shell theme. Lock with Super+L to see changes.',
                 rows: [

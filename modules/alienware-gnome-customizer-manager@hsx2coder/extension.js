@@ -44,6 +44,7 @@ import {ProxyController} from './subsystems/proxy/indicator.js';
 import {FrameProbeSubsystem} from './subsystems/frame-probe/subsystem.js';
 import {KeyboardSubsystem} from './subsystems/keyboard/subsystem.js';
 import {GlassSubsystem} from './subsystems/glass/subsystem.js';
+import {SquareCornersSubsystem} from './subsystems/square-corners/subsystem.js';
 
 /**
  * slow_down_factor for animation values 2..8 (0 = off, 1 = GNOME default).
@@ -78,6 +79,7 @@ export default class GnomeCustomizerManagerExtension extends Extension {
     #frameProbe = null;
     #keyboard = null;
     #glass = null;
+    #squareCorners = null;
     #enabled = false;
     #enableGen = 0;
     #turns = null;
@@ -135,6 +137,13 @@ export default class GnomeCustomizerManagerExtension extends Extension {
     }
 
     #startStep1(settings, shellVersion) {
+        try {
+            // first, so what the next steps build is square from the start
+            this.#squareCorners = new SquareCornersSubsystem(settings, this.path);
+            this.#squareCorners.start();
+        } catch (e) {
+            logError(e, '[GCM] square corners start failed');
+        }
         this.#manager = new CustomizerManager(settings, this.#api);
         this.#manager.start();
 
@@ -229,6 +238,7 @@ export default class GnomeCustomizerManagerExtension extends Extension {
             ['frame probe', this.#frameProbe],
             ['keyboard shortcut', this.#keyboard],
             ['glass popups', this.#glass],
+            ['square corners', this.#squareCorners],
             ['notification subsystem', this.#notifications],
             ['shell theme', this.#shellTheme],
             ['lock screen', this.#lockScreen],
@@ -246,6 +256,7 @@ export default class GnomeCustomizerManagerExtension extends Extension {
         this.#frameProbe = null;
         this.#keyboard = null;
         this.#glass = null;
+        this.#squareCorners = null;
         this.#notifications = null;
         this.#shellTheme = null;
         this.#lockScreen = null;
