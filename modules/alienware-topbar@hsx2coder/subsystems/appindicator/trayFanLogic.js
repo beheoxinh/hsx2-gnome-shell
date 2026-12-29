@@ -276,12 +276,10 @@ export function computeTrayFanLayout({count, anchor, monitor, rowHeight, iconBox
     return {dirY, labelSide, rows};
 }
 
-// the fan's icons are targets on their own: a step larger than in the bar
-const FAN_ICON_SCALE = 1.25;
-
 /**
- * The size of the icons in the fan: the one chosen for it, or else (0) a step
- * above the size of the tray icons in the bar, in even pixels.
+ * The size of the icons in the fan: the one chosen for it, or else (0) the size
+ * of the tray icons in the bar. The whole row takes the click, so a small icon
+ * is no harder to hit.
  *
  * @param {number} chosen
  * @param {number} barSize - size of the icons in the bar, 0 for the default
@@ -289,8 +287,7 @@ const FAN_ICON_SCALE = 1.25;
 export function fanIconSize(chosen, barSize) {
     if (chosen > 0)
         return chosen;
-    const bar = barSize > 0 ? barSize : 16;
-    return Math.max(16, Math.min(48, 2 * Math.round(bar * FAN_ICON_SCALE / 2)));
+    return barSize > 0 ? barSize : 16;
 }
 
 /**

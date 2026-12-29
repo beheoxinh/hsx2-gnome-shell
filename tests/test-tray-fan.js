@@ -212,11 +212,8 @@ export default [
         same(layout(0).rows, [], 'rows');
     }],
     ['the fan icons follow the size of the bar icons', () => {
-        same(fanIconSize(0, 14), 18, 'a step above the bar');
-        same(fanIconSize(0, 16), 20, 'default theme size');
-        same(fanIconSize(0, 0), 20, 'bar size left at its default');
-        same(fanIconSize(0, 8), 16, 'not below a readable size');
-        same(fanIconSize(0, 96), 48, 'capped');
+        same(fanIconSize(0, 14), 14, 'as in the bar');
+        same(fanIconSize(0, 0), 16, 'bar size left at its default');
         same(fanIconSize(32, 14), 32, 'a chosen size stays');
     }],
     ['the stagger of many rows stays short', () => {

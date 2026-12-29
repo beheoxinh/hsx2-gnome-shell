@@ -78,7 +78,7 @@
       <default>0</default>
       <range min="0" max="48"/>
       <summary>Icon size in the tray fan</summary>
-      <description>0: a step larger than the tray icons in the bar (icon-size).</description>
+      <description>0: the size of the tray icons in the bar (icon-size).</description>
     </key>
     <key name="tray-fan-show-alerts" type="b">
       <default>true</default>
