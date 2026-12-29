@@ -160,7 +160,9 @@ export class SquareWindows {
 
     async #measure(window) {
         const state = this.#windows.get(window);
-        if (!state?.actor.mapped || window.fullscreen || window.is_maximized())
+        // customJS_ding: the desktop's own windows and the hidden video ones.
+        // Asked here, as the mark comes after the window does.
+        if (!state?.actor.mapped || window.customJS_ding || window.fullscreen || window.is_maximized())
             return;
         // the picture is taken before the first await, so without our shader
         state.effect?.set_enabled(false);
