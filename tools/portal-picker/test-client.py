@@ -85,7 +85,8 @@ def uri(name):
 
 folder = {'current_folder': path_bytes(FILES)}
 
-# Click the only item (default view is grid with thumbnails) and verify portal WM_CLASS.
+# Click the only item (default view is grid with thumbnails) and verify portal WM_CLASS
+# and that the window paints an opaque background (never transparent over desktop).
 open_request('OpenFile', 'open_clicked_file', dict(folder))
 found_open = windows('open_clicked_file')
 if found_open:
@@ -93,6 +94,12 @@ if found_open:
                               capture_output=True, text=True).stdout.strip()
     check('wm_class_is_portal_id', 'org.freedesktop.impl.portal.desktop.hsx2' in wm_class, wm_class)
     subprocess.run(['import', '-window', 'root', f'{SHOTS}/open.png'], check=True)
+    bg_hex = subprocess.run(
+        ['magick', f'{SHOTS}/open.png', '-format', '%[hex:p{600,300}]', 'info:'],
+        capture_output=True, text=True, check=True,
+    ).stdout.strip().upper()
+    check('window_background_opaque', not bg_hex.startswith('000000') and not bg_hex.startswith('FF00FF'),
+          f'pixel(600,300)=#{bg_hex}')
     xdo('mousemove', '260', '165', 'click', '1')
     xdo('key', 'alt+o')
     expect('open_clicked_file', 0, [uri('a.txt')])
