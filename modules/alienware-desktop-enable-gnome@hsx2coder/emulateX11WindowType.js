@@ -22,6 +22,7 @@ import Meta from 'gi://Meta'
 import St from 'gi://St'
 import * as Main from 'resource:///org/gnome/shell/ui/main.js'
 import {WARMUP_OPACITY, afterNextFrame, whenSettled} from '../../lib/shieldFx.js'
+import {keepVideosUnder} from '../../lib/liveWallpaper/hub.js'
 
 
 class ManageWindow {
@@ -57,6 +58,7 @@ class ManageWindow {
         this._signalIDs.push(window.connect_after('raised', () => {
             if (this._keepAtBottom && !this._keepAtTop) {
                 this._window.lower();
+                keepVideosUnder();
             }
         }));
         this._signalIDs.push(window.connect('position-changed', () => {
@@ -606,6 +608,7 @@ export class EmulateX11WindowType {
                         if (!window.customJS_ding) continue;
                         window.customJS_ding.refreshState(checkWorkspace);
                     }
+                    keepVideosUnder();
                     if (checkWorkspace) {
                         // activate the top-most window
                         let windows = global.display.get_tab_list(Meta.TabList.NORMAL_ALL, global.workspace_manager.get_active_workspace());

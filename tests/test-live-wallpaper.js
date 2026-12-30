@@ -180,6 +180,21 @@ export default [
         eq(/global\.get_window_actors\(\)\s*\./.test(source), false, 'reads the filtered list');
         eq(source.includes('global.display.list_all_windows()'), true, 'reads every window');
     }],
+    // An opaque video window on top of a monitor for one frame goes straight to
+    // the screen: the panels and icons flashed away at every click on the desktop.
+    ['renderer: no user stylesheet can make its window opaque', () => {
+        const [, bytes] = GLib.file_get_contents('lib/liveWallpaper/renderer.js');
+        const source = new TextDecoder().decode(bytes);
+        eq(source.includes('border-radius: 0 0 1px 0'), true, 'a corner is left open');
+        eq(source.includes('Gtk.STYLE_PROVIDER_PRIORITY_USER + 1'), true, 'above the user\'s gtk.css');
+    }],
+    ['desktop icons: the videos go back under them as they are lowered', () => {
+        const [, bytes] = GLib.file_get_contents(
+            'modules/alienware-desktop-enable-gnome@hsx2coder/emulateX11WindowType.js');
+        const source = new TextDecoder().decode(bytes);
+        eq(/this\._window\.lower\(\);\s*keepVideosUnder\(\);/.test(source), true, 'raised');
+        eq(/refreshState\(checkWorkspace\);\s*\}\s*keepVideosUnder\(\);/.test(source), true, 'refresh');
+    }],
     ['scanner: videos only when asked', async () => {
         const dir = GLib.dir_make_tmp('aw-live-XXXXXX');
         const names = ['a.png', 'b.mp4', 'c.txt', 'd.webm'];
