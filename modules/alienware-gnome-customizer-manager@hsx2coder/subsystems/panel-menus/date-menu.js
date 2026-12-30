@@ -16,9 +16,16 @@
  * @license GPL-3.0-only
  */
 
+import GLib from 'gi://GLib';
+
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 
 import {DateMenuVisibility} from '../../../../lib/dateMenuVisibility.js';
+import {
+    DateMenuPopupController,
+    collectDateMenus,
+    isDateMenuPopupActor,
+} from './date-menu-popup.js';
 
 const LOG = '[GCM date-menu]';
 
@@ -31,15 +38,11 @@ export class DateMenuCustomizer {
     #shellVersion = 0;
     #signalIds = [];
     #boxSignals = null;
-    // the world-clocks item currently hidden by us, with what to undo on it.
-    // Dash-to-Panel can rebuild its date menu (panels-created), so this is
-    // kept per item: the old code kept the ids of the first item and later
-    // disconnected them from the rebuilt one ("no handler with id").
-    #clocks = null; // {item, origSync, ownSync, showId, destroyId}
-    #calendarOrder = null;
-    #calendarMenu = null;
-    #panelsCreatedId = null;
+    #popups = new DateMenuPopupController();
+    #panelsCreatedId = 0;
     #panelsCreatedSource = null;
+    #uiGroupChildId = 0;
+    #applyIdleId = 0;
 
     /**
      * @param {Gio.Settings} settings gnome-customizer-manager settings
@@ -58,30 +61,40 @@ export class DateMenuCustomizer {
                 () => this.#run(key, () => apply(false))));
         }
         this.#applyAll();
+        this.#syncDtpWatcher();
 
-        // Dash-to-Panel builds its own date menu when its panels are created
-        // (and again if they are rebuilt); the one that is on screen is that
-        // one, so re-apply to it then.
-        // Disconnected from this object, not from whatever global.dashToPanel
-        // is at stop(): Dash-to-Panel replaces it when it is re-enabled, and
-        // the id would then hit (or miss) a handler on the new instance.
-        const dtp = global.dashToPanel;
-        if (dtp) {
-            this.#panelsCreatedSource = dtp;
-            this.#panelsCreatedId = dtp.connect('panels-created', () => this.#applyAll());
+        // Catch DateMenuButtons added after start (secondary monitors, lazy
+        // standalone menus, or Dash-to-Panel being re-enabled with a new
+        // global.dashToPanel emitter).
+        if (Main.uiGroup) {
+            const signal = this.#shellVersion >= 46 ? 'child-added' : 'actor-added';
+            this.#uiGroupChildId = Main.uiGroup.connect(signal, (_group, actor) => {
+                if (global.dashToPanel !== this.#panelsCreatedSource) {
+                    this.#syncDtpWatcher();
+                    this.#queueApply();
+                } else if (isDateMenuPopupActor(actor)) {
+                    this.#queueApply();
+                }
+            });
         }
     }
 
     stop() {
-        if (this.#panelsCreatedId) {
+        if (this.#applyIdleId) {
+            GLib.source_remove(this.#applyIdleId);
+            this.#applyIdleId = 0;
+        }
+
+        if (this.#uiGroupChildId) {
             try {
-                this.#panelsCreatedSource?.disconnect(this.#panelsCreatedId);
+                Main.uiGroup?.disconnect(this.#uiGroupChildId);
             } catch (_) {
                 /* already gone */
             }
-            this.#panelsCreatedId = null;
-            this.#panelsCreatedSource = null;
+            this.#uiGroupChildId = 0;
         }
+
+        this.#disconnectDtpWatcher();
 
         for (const id of this.#signalIds) {
             try {
@@ -96,12 +109,41 @@ export class DateMenuCustomizer {
             this.#run(key, () => apply(true));
     }
 
-    #applyAll() {
-        // a rebuilt date menu no longer contains the boxes the calendar order
-        // was taken from, so the snapshot is dropped rather than restored
-        if (this.#calendarOrder && this.#calendarMenu !== this.#dateMenu())
-            this.#calendarOrder = null;
+    #syncDtpWatcher() {
+        const dtp = global.dashToPanel ?? null;
+        if (dtp === this.#panelsCreatedSource)
+            return;
 
+        this.#disconnectDtpWatcher();
+        if (dtp) {
+            this.#panelsCreatedSource = dtp;
+            this.#panelsCreatedId = dtp.connect('panels-created', () => this.#applyAll());
+        }
+    }
+
+    #disconnectDtpWatcher() {
+        if (this.#panelsCreatedId) {
+            try {
+                this.#panelsCreatedSource?.disconnect(this.#panelsCreatedId);
+            } catch (_) {
+                /* already gone */
+            }
+            this.#panelsCreatedId = 0;
+        }
+        this.#panelsCreatedSource = null;
+    }
+
+    #queueApply() {
+        if (this.#applyIdleId)
+            return;
+        this.#applyIdleId = GLib.idle_add(GLib.PRIORITY_DEFAULT_IDLE, () => {
+            this.#applyIdleId = 0;
+            this.#applyAll();
+            return GLib.SOURCE_REMOVE;
+        });
+    }
+
+    #applyAll() {
         for (const [key, apply] of this.#table())
             this.#run(key, () => apply(false));
     }
@@ -114,14 +156,12 @@ export class DateMenuCustomizer {
             ['clock-visible', r => DateMenuVisibility.setWanted(on('clock-visible', r))],
             ['clock-position', r => this.#applyPosition(r)],
             ['clock-position-offset', r => this.#applyPosition(r)],
-            ['world-clock', r => on('world-clock', r)
-                ? this.#worldClocksShow() : this.#worldClocksHide()],
+            ['world-clock', r => this.#popups.setWorldClocksVisible(on('world-clock', r), this.#dateMenus())],
             ['weather', r => this.#styleClass('no-weather', !on('weather', r))],
             ['events-button', r => this.#styleClass('no-events-button', !on('events-button', r))],
-            ['calendar', r => on('calendar', r)
-                ? this.#dateMenu()?._calendar?.show() : this.#dateMenu()?._calendar?.hide()],
+            ['calendar', r => this.#popups.setCalendarVisible(on('calendar', r), this.#dateMenus())],
             ['invert-calendar-column-items', r =>
-                this.#setCalendarInverted(!r && s.get_boolean('invert-calendar-column-items'))],
+                this.#popups.setCalendarInverted(!r && s.get_boolean('invert-calendar-column-items'), this.#dateMenus())],
         ];
     }
 
@@ -134,13 +174,15 @@ export class DateMenuCustomizer {
     }
 
     /**
-     * The date menu the user actually sees. In Dash-to-Panel's standalone top
-     * panel that is DTP's own instance; GNOME's stock one stays hidden there,
-     * so changes made to it have no visible effect.
+     * Every DateMenuButton in the session: stock Main.panel plus every
+     * Dash-to-Panel monitor panel and any parked menu in Main.uiGroup.
      */
-    #dateMenu() {
-        const dtpPanel = global.dashToPanel?.panels?.[0];
-        return dtpPanel?.statusArea?.dateMenu ?? Main.panel?.statusArea?.dateMenu ?? null;
+    #dateMenus() {
+        return collectDateMenus({
+            mainPanel: Main.panel,
+            dashToPanel: global.dashToPanel,
+            uiGroup: Main.uiGroup,
+        });
     }
 
     #styleClass(type, add) {
@@ -175,11 +217,11 @@ export class DateMenuCustomizer {
     }
 
     /**
-     * Move the date menu to box `pos` at child index `offset`, and keep it
-     * there when other items are added to any box later.
+     * Move the stock top bar date menu to box `pos` at child index `offset`,
+     * and keep it there when other items are added to any box later.
      */
     #positionSet(pos, offset) {
-        const dateMenu = this.#dateMenu();
+        const dateMenu = Main.panel?.statusArea?.dateMenu;
         if (!dateMenu)
             return;
 
@@ -229,107 +271,5 @@ export class DateMenuCustomizer {
             } catch (_) {}
         }
         this.#boxSignals = null;
-    }
-
-    // ── world clocks ─────────────────────────────────────────────────────
-
-    #worldClocksShow() {
-        const clocks = this.#clocks;
-        if (!clocks)
-            return;
-        this.#clocks = null;
-        const {item} = clocks;
-        item.disconnect(clocks.destroyId);
-        item.disconnect(clocks.showId);
-        if (clocks.ownSync)
-            item._sync = clocks.origSync;
-        else
-            delete item._sync; // back to the class method
-        item._sync();
-    }
-
-    #worldClocksHide() {
-        const item = this.#dateMenu()?._clocksItem;
-        if (!item)
-            return;
-        if (this.#clocks?.item !== item) {
-            // a rebuilt date menu: give the previous item back first
-            this.#worldClocksShow();
-            const clocks = {
-                item,
-                ownSync: Object.hasOwn(item, '_sync'),
-                origSync: item._sync,
-                showId: 0,
-                destroyId: 0,
-            };
-            item._sync = function () {
-                this.visible = false;
-            };
-            // GNOME binds its installed-changed handler to the original
-            // _sync, so the override above is bypassed; watch visibility too
-            clocks.showId = item.connect('notify::visible', () => {
-                if (item.visible)
-                    item.visible = false;
-            });
-            clocks.destroyId = item.connect('destroy', () => {
-                if (this.#clocks === clocks)
-                    this.#clocks = null;
-            });
-            this.#clocks = clocks;
-        }
-        item._sync();
-    }
-
-    // ── calendar column order ────────────────────────────────────────────
-
-    /**
-     * Put weather/clocks/events above the calendar and the calendar above the
-     * date, or restore the order GNOME built.
-     */
-    #setCalendarInverted(inverted) {
-        if (inverted === !!this.#calendarOrder)
-            return;
-
-        const dateMenu = this.#dateMenu();
-        if (!dateMenu)
-            return;
-
-        if (!inverted) {
-            for (const [box, children] of this.#calendarOrder) {
-                children.forEach((child, index) => {
-                    if (child.get_parent() === box)
-                        box.set_child_at_index(child, index);
-                });
-            }
-            this.#calendarOrder = null;
-            return;
-        }
-
-        const {_calendar: calendar, _date: date, _eventsItem: eventsItem,
-            _clocksItem: clocksItem, _weatherItem: weatherItem} = dateMenu;
-        const displayBox = eventsItem?.get_parent();
-        const calendarBox = calendar?.get_parent();
-        this.#calendarMenu = dateMenu;
-        this.#calendarOrder = [displayBox, calendarBox]
-            .filter(Boolean)
-            .map(box => [box, box.get_children()]);
-
-        // same remove/insert sequence as upstream Just Perfection, so the
-        // resulting layout is identical; the snapshot above undoes it
-        if (displayBox && clocksItem && weatherItem) {
-            displayBox.remove_child(clocksItem);
-            displayBox.remove_child(eventsItem);
-            displayBox.remove_child(weatherItem);
-            displayBox.insert_child_at_index(weatherItem, 1);
-            displayBox.insert_child_at_index(clocksItem, 2);
-            displayBox.insert_child_at_index(eventsItem, 3);
-        }
-
-        if (calendarBox && date) {
-            calendarBox.remove_child(calendar);
-            calendarBox.remove_child(date);
-            calendarBox.insert_child_at_index(calendar, 1);
-            calendarBox.insert_child_at_index(date, 2);
-        }
     }
 }
