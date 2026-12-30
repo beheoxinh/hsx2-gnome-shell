@@ -283,6 +283,8 @@ class LockScreenStyle {
         this._prompts.clear();
         this._destroyed = true;
         this.refresh();
+        this._heldImage = null;
+        this._heldFile = null;
         this._sources?.destroy();
         this._sources = null;
         peekLiveHub()?.release(LIVE_OWNER);
@@ -566,15 +568,22 @@ class LockScreenStyle {
                 peekLiveHub()?.attach(bg, live, {monitorIndex});
         }
         // Moving pictures: a blur cannot be cached. The clock page shows them
-        // sharp, and the blurred copy is not painted until the prompt is up.
-        const moving = Boolean(live) || made.managers.some(m => m.backgroundActor?.content?.background?._hsx2Live);
+        // sharp, and the blurred copy is hidden (unmapped) until the prompt is up.
+        // When live-on-lock is off ("lock-still"), the frame stays frozen so both
+        // blurs can remain cached like a static wallpaper.
+        const hub = peekLiveHub();
+        const hasLive = Boolean(live) || made.managers.some(m => m.backgroundActor?.content?.background?._hsx2Live);
+        const moving = hasLive && Boolean(hub?.animatesOnLock);
         if (moving) {
-            pictures[0].get_effect('blur').radius = 0;
+            const blur = pictures[0].get_effect('blur');
+            blur.radius = 0;
+            blur.enabled = false;
             // the blur effect dimmed; without it the contrast effect does
             pictures[0].get_effect('contrast').set_brightness(DIM[0] - 1);
         }
         const floor = moving ? 0 : MIN_FADE;
         prompt.opacity = floor;
+        prompt.visible = floor > 0;
         prompt._hsx2Floor = floor;
 
         // dark bands top and bottom keep the clock, top bar and strip readable
@@ -597,7 +606,9 @@ class LockScreenStyle {
             const parts = holder._hsx2;
             if (!parts)
                 continue;
-            parts.prompt.opacity = Math.max(parts.prompt._hsx2Floor, Math.round(255 * p));
+            const opacity = Math.max(parts.prompt._hsx2Floor, Math.round(255 * p));
+            parts.prompt.opacity = opacity;
+            parts.prompt.visible = opacity > 0;
             parts.zoom.scale_x = parts.zoom.scale_y = 1 + BG_ZOOM * p;
             parts.glow.opacity = Math.round(255 * p);
         }
@@ -631,10 +642,16 @@ class LockScreenStyle {
             row.add_child(clock._time);
             clock.insert_child_at_index(row, 0);
             clock._time.add_style_class_name('hsx2-clock-time');
-            // runs after GNOME's own _updateClock (connected first), then re-formats
+            // runs after GNOME's own _updateClock (connected first), then re-formats;
+            // do not disconnect _wallClock on clock destroy because GNOME's
+            // Clock._onDestroy() already runs _wallClock.run_dispose() first
+            // (which disconnects all handlers in C).
             const id = clock._wallClock.connect('notify::clock', () => this._formatClock(clock));
             const allocId = clock._time.connect('notify::allocation', () => this._boldClock(clock));
-            clock._hsx2 = {row, bold, align, id, allocId};
+            const destroyId = clock.connect('destroy', () => {
+                delete clock._hsx2;
+            });
+            clock._hsx2 = {row, bold, align, id, allocId, destroyId};
         }
         clock._time.set_style(`font-size: ${z.time}px;`);
         clock._hsx2.d = Math.max(1, Math.round(z.time * CLOCK_BOLD * sf()));
@@ -682,6 +699,8 @@ class LockScreenStyle {
             return;
         const h = clock._hsx2;
         if (h) {
+            if (h.destroyId)
+                clock.disconnect(h.destroyId);
             clock._wallClock.disconnect(h.id);
             clock._time.disconnect(h.allocId);
             h.row.remove_child(clock._time);

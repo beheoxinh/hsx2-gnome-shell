@@ -229,8 +229,25 @@ export class LockStatusStrip {
         this._weather = this._item('weather-clear-symbolic', false);
         this._battery = this._item('battery-symbolic', false);
 
+        this._pollId = 0;
+        this._posCancellable = null;
+        this._posInFlight = false;
+        this._lastFillWidth = -1;
+        this._screenOff = false;
+        this._powerSaveCancellable = null;
+        this._parentActor = null;
+        this._parentOpacityId = 0;
+
+        this._monitorManager = global.backend?.get_monitor_manager?.() ?? null;
+        this._monitorManager?.connectObject('power-save-mode-changed', () => this._syncPowerSaveMode(), this);
+        this._syncPowerSaveMode();
+
         this._unsubscribe = sources.subscribe(() => this.update());
+        this.actor.connect('notify::mapped', () => this._syncPoll());
+        this.actor.connect('notify::visible', () => this._syncPoll());
+        this.actor.connect('parent-set', () => this._watchParent());
         this.actor.connect('destroy', () => this._cleanup());
+        this._watchParent();
         this.update();
     }
 
@@ -241,7 +258,65 @@ export class LockStatusStrip {
     _cleanup() {
         this._unsubscribe?.();
         this._unsubscribe = null;
+        this._unwatchParent();
+        this._monitorManager?.disconnectObject(this);
+        this._monitorManager = null;
+        this._powerSaveCancellable?.cancel();
+        this._powerSaveCancellable = null;
+        this._posCancellable?.cancel();
+        this._posCancellable = null;
+        this._posInFlight = false;
         this._stopPoll();
+    }
+
+    _watchParent() {
+        const parent = this.actor.get_parent();
+        if (parent === this._parentActor)
+            return;
+        this._unwatchParent();
+        if (!parent)
+            return;
+        this._parentActor = parent;
+        this._parentOpacityId = parent.connect('notify::opacity', () => this._syncPoll());
+    }
+
+    _unwatchParent() {
+        if (this._parentActor && this._parentOpacityId) {
+            try {
+                this._parentActor.disconnect(this._parentOpacityId);
+            } catch {}
+        }
+        this._parentActor = null;
+        this._parentOpacityId = 0;
+    }
+
+    _syncPowerSaveMode() {
+        this._powerSaveCancellable?.cancel();
+        const cancellable = new Gio.Cancellable();
+        this._powerSaveCancellable = cancellable;
+        Gio.DBus.session.call(
+            'org.gnome.Mutter.DisplayConfig',
+            '/org/gnome/Mutter/DisplayConfig',
+            'org.freedesktop.DBus.Properties',
+            'Get',
+            new GLib.Variant('(ss)', ['org.gnome.Mutter.DisplayConfig', 'PowerSaveMode']),
+            null,
+            Gio.DBusCallFlags.NO_AUTO_START,
+            500,
+            cancellable,
+            (conn, res) => {
+                if (cancellable.is_cancelled() || !this._unsubscribe)
+                    return;
+                try {
+                    const [mode] = conn.call_finish(res).recursiveUnpack();
+                    const off = Number(mode) !== 0;
+                    if (off !== this._screenOff) {
+                        this._screenOff = off;
+                        this._syncPoll();
+                    }
+                } catch {}
+            },
+        );
     }
 
     _item(iconName, withProgress) {
@@ -297,12 +372,9 @@ export class LockStatusStrip {
             m.title.text = music.title;
             m.sub.text = music.playing ? music.artist : [TEXT.paused, music.artist].filter(Boolean).join(' · ');
             m.prog.visible = music.length > 0;
-            if (music.playing && music.length > 0)
-                this._startPoll();
-            else
-                this._stopPoll();
             this._position();
         } else {
+            this._lastFillWidth = -1;
             this._stopPoll();
         }
 
@@ -335,13 +407,44 @@ export class LockStatusStrip {
             }
         }
         this.actor.visible = !first;
+        this._syncPoll();
     }
 
-    // MPRIS does not signal Position changes, so poll it once a second while playing
+    _shouldPoll() {
+        if (!this._unsubscribe || this._screenOff)
+            return false;
+        const track = this._track;
+        if (!track?.playing || !(track.length > 0))
+            return false;
+        if (!this.actor.visible || !this.actor.mapped)
+            return false;
+        const parent = this.actor.get_parent();
+        if (parent && parent.opacity === 0)
+            return false;
+        return true;
+    }
+
+    _syncPoll() {
+        if (this._shouldPoll()) {
+            const wasPolling = this._pollId !== 0;
+            this._startPoll();
+            if (!wasPolling)
+                this._position();
+        } else {
+            this._stopPoll();
+        }
+    }
+
+    // MPRIS does not signal Position changes, so poll it once a second while
+    // playing AND visible on an active display (never when DPMS-off or hidden).
     _startPoll() {
         if (this._pollId)
             return;
         this._pollId = GLib.timeout_add_seconds(GLib.PRIORITY_DEFAULT, 1, () => {
+            if (!this._shouldPoll()) {
+                this._pollId = 0;
+                return GLib.SOURCE_REMOVE;
+            }
             this._position();
             return GLib.SOURCE_CONTINUE;
         });
@@ -355,17 +458,26 @@ export class LockStatusStrip {
 
     _position() {
         const track = this._track;
-        if (!track?.busName || !(track.length > 0))
+        if (!track?.busName || !(track.length > 0) || this._screenOff || this._posInFlight)
             return;
+        this._posCancellable?.cancel();
+        const cancellable = new Gio.Cancellable();
+        this._posCancellable = cancellable;
+        this._posInFlight = true;
         Gio.DBus.session.call(track.busName, MPRIS_PATH, 'org.freedesktop.DBus.Properties', 'Get',
             new GLib.Variant('(ss)', [MPRIS_PLAYER, 'Position']), null,
-            Gio.DBusCallFlags.NONE, 500, null, (conn, res) => {
-                if (!this._unsubscribe)
+            Gio.DBusCallFlags.NONE, 500, cancellable, (conn, res) => {
+                this._posInFlight = false;
+                if (cancellable.is_cancelled() || !this._unsubscribe)
                     return;
                 try {
                     const [pos] = conn.call_finish(res).recursiveUnpack();
                     const frac = Math.max(0, Math.min(1, Number(pos) / track.length));
-                    this._music.fill.width = Math.round(this._px(120) * sf() * frac);
+                    const w = Math.round(this._px(120) * sf() * frac);
+                    if (w !== this._lastFillWidth) {
+                        this._lastFillWidth = w;
+                        this._music.fill.width = w;
+                    }
                 } catch {}
             });
     }

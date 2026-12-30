@@ -626,8 +626,12 @@ export class BackgroundController {
         }
 
         if (key === BG_KEYS.LIVE_ENABLED) {
-            if (this._settings.get_boolean(key))
+            if (this._settings.get_boolean(key)) {
                 this._claimHub();
+            } else {
+                this._cancelVideoWait();
+                this._releaseHub();
+            }
             this._refreshFoldersAndSlots();
             this._syncDisplay(false);
             return;
