@@ -276,6 +276,11 @@ lại sau một lần disable sẽ thành một bản rò rỉ cho mỗi lần k
 
 ## 7. Kiểm tra
 
+Lỗi đã xảy ra trên máy thật: `tools/diag/suite-report.py [--since "-7 days"] [--full]`
+gom lỗi của suite trong journal theo module, crash của gnome-shell, thời gian
+login/unlock, và số đo mỗi phút của `lib/metrics.js` (RSS, CPU, fd, actor) ở
+`~/.local/state/hsx2-suite/metrics.csv`.
+
 ```bash
 ./tools/check-all.sh
 ```

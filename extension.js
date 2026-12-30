@@ -4,6 +4,7 @@
 // patched function.
 import {guardClass} from './lib/guard.js';
 import {installPanelKeeper, uninstallPanelKeeper} from './lib/panelKeeper.js';
+import {Metrics} from './lib/metrics.js';
 
 import Clutter from 'gi://Clutter';
 import Gio from 'gi://Gio';
@@ -196,6 +197,8 @@ export default class AlienwareSuiteExtension extends Extension {
 
     enable() {
         this.initTranslations();
+        this._metrics ??= new Metrics();
+        this._metrics.start();
         // lock/unlock fades; they stay installed across a locked disable()
         installShieldFx();
         setSuiteActive(true);
@@ -842,6 +845,8 @@ export default class AlienwareSuiteExtension extends Extension {
     }
 
     disable() {
+        this._metrics?.stop();
+        this._metrics = null;
         this._stopWaitingForSession();
         if (this._themeChangedId) {
             try {
