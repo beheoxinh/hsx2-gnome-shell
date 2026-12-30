@@ -38,6 +38,7 @@
 
 import Clutter from 'gi://Clutter';
 import GLib from 'gi://GLib';
+import GObject from 'gi://GObject';
 import Mtk from 'gi://Mtk';
 import St from 'gi://St';
 
@@ -54,6 +55,22 @@ export const LEAVE_CAP = 600;
 export const ICONS_CAP = 300;
 /** how long after its end an effect is given up on, ms */
 const GUARD = 1000;
+
+/**
+ * A clone of the desktop with its own answer to how far it paints: the size of
+ * the screen. A clone asks its source, and Mutter measures a hidden
+ * window_group as painting nowhere and keeps that. The clone was then left out,
+ * and so was window_group when it showed again: the windows and the wallpaper
+ * were not drawn, and what had been on the screen stayed there.
+ */
+const DesktopClone = GObject.registerClass(
+class HsxDesktopClone extends Clutter.Clone {
+    vfunc_get_paint_volume(volume) {
+        volume.set_width(global.stage.width);
+        volume.set_height(global.stage.height);
+        return true;
+    }
+});
 
 export class AppScreenFx {
     /**
@@ -108,6 +125,11 @@ export class AppScreenFx {
             return stock(tracker);
         });
         Main.layoutManager.overviewGroup.connectObject('destroy', () => this._onDestroyed(), this);
+        // the clone is not all that measures it while it is hidden
+        global.window_group.connectObject('notify::visible', () => {
+            if (global.window_group.visible)
+                this._measureDesktop();
+        }, this);
         // a picture of the screens as they were fits no others
         Main.layoutManager.connectObject('monitors-changed', () => this._finish(), this);
     }
@@ -122,6 +144,9 @@ export class AppScreenFx {
         if (!this._destroyed) {
             Main.layoutManager.overviewGroup.disconnectObject(this);
             this._finish();
+            global.window_group.disconnectObject(this);
+            // nothing is left to do it when it shows
+            this._measureDesktop();
         }
         this._button.forget(this._destroyed);
         this._controls = this._adj = this._run = this._desktopActor = this._backdrop = this._screen = null;
@@ -139,6 +164,7 @@ export class AppScreenFx {
         this._run = null;
         this._desktopActor = this._backdrop = this._screen = null;
         global.stage.disconnectObject(this);
+        global.window_group.disconnectObject(this);
     }
 
     /** a method of the controls, on this object only: the stock one is handed on */
@@ -375,7 +401,7 @@ export class AppScreenFx {
         const [width, height] = global.stage.get_size();
         if (!this._desktopActor) {
             this._desktopActor = new Clutter.Actor({name: 'hsxScreenDesktop', width, height});
-            const clone = new Clutter.Clone({source});
+            const clone = new DesktopClone({source});
             // at its own size, so that it is painted as it is
             clone.set_size(...source.get_size());
             this._desktopActor.add_child(clone);
@@ -386,6 +412,15 @@ export class AppScreenFx {
             uiGroup.insert_child_below(this._backdrop, this._desktopActor);
         }
         return this._desktopActor;
+    }
+
+    /** have Mutter measure again how far window_group paints: a clip set on it does that */
+    _measureDesktop() {
+        const group = global.window_group;
+        if (group.has_clip)
+            return;
+        group.set_clip(0, 0, ...global.stage.get_size());
+        group.remove_clip();
     }
 
     _dropDesktop() {
