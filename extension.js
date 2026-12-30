@@ -3,6 +3,7 @@
 // this guarantees every GObject class in the tree is registered through the
 // patched function.
 import {guardClass} from './lib/guard.js';
+import {installPanelKeeper, uninstallPanelKeeper} from './lib/panelKeeper.js';
 
 import Clutter from 'gi://Clutter';
 import Gio from 'gi://Gio';
@@ -198,6 +199,8 @@ export default class AlienwareSuiteExtension extends Extension {
         // lock/unlock fades; they stay installed across a locked disable()
         installShieldFx();
         setSuiteActive(true);
+        // stays across a lock that keeps the modules loaded; _teardown() removes it
+        installPanelKeeper(Main.panel, Main.sessionMode);
         // The lock's disable() announced this rebuild to the unlock fade. With
         // no fade running (it already ended, or this unlock had none) nothing
         // waits for it; a fade that is still waiting hears of it from
@@ -893,6 +896,7 @@ export default class AlienwareSuiteExtension extends Extension {
             }
         });
         this._inFlightModules.clear();
+        uninstallPanelKeeper();
 
         if (this._isLockedState() && this._stylesheetsComplete && this._loadedStylesheets?.length) {
             _parkedStylesheets = {

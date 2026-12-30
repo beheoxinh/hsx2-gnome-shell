@@ -145,6 +145,7 @@ export default class CommandsUI extends Adw.PreferencesPage {
         indexRowBox.append(indexPicker);
         const indexActionRow = new Adw.ActionRow({
             title: _('Index'),
+            subtitle: _('Slot on the chosen side, counted from the left. On the left, 0 is before the Activities button and 1 right after it. Auto keeps the order of the menu list.'),
         });
         indexActionRow.add_suffix(indexRowBox);
         indexActionRow.set_activatable_widget(autoIndexSwitch);

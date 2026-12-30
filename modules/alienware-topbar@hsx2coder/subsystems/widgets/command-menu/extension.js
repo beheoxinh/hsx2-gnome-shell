@@ -8,6 +8,7 @@ import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import * as PanelMenu from 'resource:///org/gnome/shell/ui/panelMenu.js';
 import * as PopupMenu from 'resource:///org/gnome/shell/ui/popupMenu.js';
 import { Extension, gettext as _ } from 'resource:///org/gnome/shell/extensions/extension.js';
+import { menuSlots } from './slots.js';
 
 const CommandMenuPopup = GObject.registerClass(
   class CommandMenuPopup extends PanelMenu.Button {
@@ -202,17 +203,14 @@ export default class CommandMenuExtension extends Extension {
     const applyMenus = menus => {
       if (cancellable?.is_cancelled() || !this._settings)
         return;
-      menus.forEach((menu, i) => {
-        const role = `commandMenu2_${i}`;
+      menuSlots(menus).forEach(({ menu, id, side, slot }) => {
+        const role = `commandMenu2_${id}`;
         if (Main.panel.statusArea[role]) {
           try { Main.panel.statusArea[role].destroy(); } catch (_) {}
           delete Main.panel.statusArea[role];
         }
         const popup = new CommandMenuPopup(menu, this._settings);
-        // null/undefined index means "Auto" (same rule as the prefs UI); fall back to 1
-        const index = (menu.index !== undefined && menu.index !== null && Number.isInteger(+menu.index)) ? +menu.index : 1;
-        const pos = ['left', 'center', 'right'].includes(menu.position) ? menu.position : 'left';
-        Main.panel.addToStatusArea(role, popup, index, pos);
+        Main.panel.addToStatusArea(role, popup, slot, side);
         this.cmdMenus.push(popup);
       });
     };
