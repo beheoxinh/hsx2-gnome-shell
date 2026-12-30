@@ -15,12 +15,14 @@
 import Clutter from 'gi://Clutter';
 import GLib from 'gi://GLib';
 
+import {boostStep} from './resizeGeometry.js';
+
 export class PointerSpeed {
     constructor() {
         this._device = null;
         this._extra = 0;
-        // where the pointer is expected to be: where it was, and what was added to it
-        this._last = null;
+        // where the pointer is expected to be, and where a move was sent from (see boostStep)
+        this._state = null;
     }
 
     /** @param {number} factor - 2 for twice as far as the user moves the pointer */
@@ -29,13 +31,13 @@ export class PointerSpeed {
         this._extra = factor - 1;
         this._device ??= Clutter.get_default_backend().get_default_seat()
             .create_virtual_device(Clutter.InputDeviceType.POINTER_DEVICE);
-        this._last = global.get_pointer().slice(0, 2);
+        this._state = {last: global.get_pointer().slice(0, 2), sent: null};
         global.stage.connectObject('before-update', () => this._poll(), this);
     }
 
     stop() {
         global.stage.disconnectObject(this);
-        this._last = null;
+        this._state = null;
     }
 
     /** also gives up the virtual pointer */
@@ -45,17 +47,16 @@ export class PointerSpeed {
     }
 
     _poll() {
-        if (!this._last)
+        if (!this._state)
             return;
         const [x, y] = global.get_pointer();
-        const dx = x - this._last[0];
-        const dy = y - this._last[1];
-        if (dx === 0 && dy === 0)
+        const display = global.display;
+        const monitor = display.get_monitor_geometry(display.get_current_monitor());
+        const step = boostStep([x, y], this._state, this._extra, monitor);
+        if (!step)
             return;
-        // not past the screen: the pointer would stop there, and what was added would not be what is expected
-        const ex = Math.max(0, Math.min(x + dx * this._extra, global.stage.width - 1)) - x;
-        const ey = Math.max(0, Math.min(y + dy * this._extra, global.stage.height - 1)) - y;
-        this._last = [x + ex, y + ey];
-        this._device.notify_relative_motion(GLib.get_monotonic_time(), ex, ey);
+        this._state = step.state;
+        if (step.ex !== 0 || step.ey !== 0)
+            this._device.notify_relative_motion(GLib.get_monotonic_time(), step.ex, step.ey);
     }
 }

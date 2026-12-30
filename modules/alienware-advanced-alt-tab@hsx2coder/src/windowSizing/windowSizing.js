@@ -13,22 +13,17 @@ import Clutter from 'gi://Clutter';
 import Meta from 'gi://Meta';
 
 import {PointerSpeed} from './pointerSpeed.js';
-import {KEY_NAMES, SPEED, centeredPosition} from './resizeGeometry.js';
+import {KEY_NAMES, SPEED, centeredPosition, grabOpKinds} from './resizeGeometry.js';
 
 /** by the names of KEY_NAMES */
 const KEYS = {
-    shift: Clutter.ModifierType.SHIFT_MASK,
     ctrl: Clutter.ModifierType.CONTROL_MASK,
     alt: Clutter.ModifierType.MOD1_MASK,
     super: Clutter.ModifierType.SUPER_MASK | Clutter.ModifierType.MOD4_MASK,
 };
 
-/** every way of resizing a window: an edge or a corner, with the pointer or with the keyboard */
-const RESIZE_OPS = new Set(Object.entries(Meta.GrabOp)
-    .filter(([name]) => /RESIZING_/.test(name)).map(([, op]) => op));
-/** a resize with the keyboard has no pointer to speed up */
-const KEYBOARD_OPS = new Set(Object.entries(Meta.GrabOp)
-    .filter(([name]) => /KEYBOARD_RESIZING_/.test(name)).map(([, op]) => op));
+// a resize with the keyboard has no pointer to speed up
+const {isResize, isKeyboard} = grabOpKinds(Meta.GrabOp);
 
 export class WindowSizing {
     /** @param {Gio.Settings} settings - org.gnome.shell.extensions.window-sizing */
@@ -65,11 +60,12 @@ export class WindowSizing {
 
     _begin(window, op) {
         this._end();
-        const speed = this._speed !== SPEED.normal && !KEYBOARD_OPS.has(op);
-        if (!window || (this._center === 'off' && !speed) || !RESIZE_OPS.has(op) || !this._eligible(window))
+        const speed = this._speed !== SPEED.normal && !isKeyboard(op);
+        if (!window || (this._center === 'off' && !speed) || !isResize(op) || !this._eligible(window))
             return;
         const frame = window.get_frame_rect();
-        const area = window.get_work_area_current_monitor();
+        // all monitors: Mutter lets a window span them, and so must a window that grows from its center
+        const area = window.get_work_area_all_monitors();
         this._grab = {
             window,
             start: {x: frame.x, y: frame.y, width: frame.width, height: frame.height},

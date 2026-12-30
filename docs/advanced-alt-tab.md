@@ -357,14 +357,14 @@ Code ở `src/windowSizing/`, trang cài đặt "Window Sizing" trong prefs củ
 | Key | Giá trị (mặc định) | Việc |
 |---|---|---|
 | `resize-center` | `off` / `always` / `key` (`off`) | kéo một cạnh thì cạnh đối diện cũng dịch chuyển, cửa sổ giữ nguyên tâm |
-| `resize-center-key` | `shift` / `ctrl` / `alt` / `super` (`alt`) | phím giữ khi `resize-center` là `key` |
+| `resize-center-key` | `ctrl` / `alt` / `super` (`alt`) | phím giữ khi `resize-center` là `key`. Không có Shift: giữ Shift lúc kéo cạnh thì chính Mutter hút cạnh vào mép màn hình (đo ở stock: 900 px rộng nhảy thẳng lên 1420 ở bước đầu) |
 | `resize-speed` | 25..400 % (100) | cửa sổ lớn lên bao nhiêu cho mỗi quãng con trỏ di chuyển; 100 là của GNOME |
 
 Nhóm "GNOME" trên cùng trang chỉ gom ba key của chính GNOME cho tiện: `org.gnome.mutter attach-modal-dialogs`, `org.gnome.desktop.wm.preferences resize-with-right-button` và `mouse-button-modifier`.
 
 | File | Việc |
 |---|---|
-| `resizeGeometry.js` | toán thuần: cửa sổ mới kích thước này thì đặt ở đâu để giữ tâm, không rời vùng làm việc; có unit test |
+| `resizeGeometry.js` | toán thuần, có unit test: cửa sổ mới kích thước này thì đặt ở đâu để giữ tâm (không rời vùng làm việc của mọi màn hình), loại grab-op nào là resize/bàn phím, một bước chỉnh độ nhạy (`boostStep`) |
 | `windowSizing.js` | theo `grab-op-begin`/`grab-op-end` của display, chỉ trong lúc kéo cạnh/góc |
 | `pointerSpeed.js` | thay đổi độ nhạy: mỗi khung hình bù thêm (hệ số − 1) lần quãng con trỏ vừa đi, bằng con trỏ ảo |
 | `prefsPage.js` | trang cài đặt |
@@ -377,6 +377,56 @@ Không phải lỗi của extension: Mutter giữ **hộp thoại modal gắn v�
 
 - **Giữ tâm = đặt lại vị trí sau khi Mutter đã đổi kích thước.** `window.move_frame` chạy ngay trong `size-changed`, trước khi khung hình tiếp theo được vẽ, và chỉ đổi vị trí nên không phải hỏi lại ứng dụng. Đo bằng `after-paint` (shell headless, kéo cạnh E +100 px): 0/24 khung hình lệch tâm khi bật, 21/24 khi tắt.
 - **Không dùng `Meta.ExternalConstraint`.** Giao diện này có trong Mutter 50, nhưng gjs trả `info.new_rect` là bản sao và không cho gán (`Writing field Meta.ExternalConstraintInfo.new_rect is not supported`), typelib cũng không có `set_rect`. Gọi được `vfunc_constrain` nhưng không ghi lại được hình chữ nhật.
+- **Loại grab-op tính theo bit, không theo danh sách tên.** Op là tập bit (cạnh nào, bàn phím, "unconstrained"). Super + chuột phải (mặc định của Mutter) cho op `RESIZING_SE | 0x400` = 0x6401, không nằm trong các tên `RESIZING_*`; Alt+F8 bắt đầu bằng 0x701 (`KEYBOARD_RESIZING_UNKNOWN` kèm bit unconstrained). Bản đầu so với tập tên nên bỏ sót cả hai (đo bằng log `grab-op-begin`), `grabOpKinds()` giờ lấy mặt nạ bit từ chính `Meta.GrabOp`.
 - **Chỉ chạy trong lúc kéo.** Cửa sổ đã phóng to, tile, toàn màn hình hoặc không cho đổi kích thước thì không đụng tới; resize bằng bàn phím không đổi độ nhạy (không có con trỏ).
-- **Độ nhạy không nghe được sự kiện chuột.** Trong lúc kéo, Mutter đưa sự kiện cho grab của nó, nên `captured-event`/`event`/`motion-event` của stage không nhận được gì (đo: chỉ `before-update`/`after-update` chạy). `pointerSpeed.js` đọc `global.get_pointer()` ở `before-update`, bù bằng `notify_relative_motion` của con trỏ ảo, chặn trong khung stage để dự đoán vị trí không sai. Đo: hệ số 200 % cho `dw +200`, 50 % cho `dw +50` khi con trỏ đi 100 px; 200 % + giữ tâm cho `dx −100, dw +200`.
+- **Độ nhạy không nghe được sự kiện chuột.** Trong lúc kéo, Mutter đưa sự kiện cho grab của nó, nên `captured-event`/`event`/`motion-event` của stage không nhận được gì (đo: chỉ `before-update`/`after-update` chạy). `pointerSpeed.js` đọc `global.get_pointer()` ở `before-update`, bù bằng `notify_relative_motion` của con trỏ ảo, chặn trong màn hình đang chứa con trỏ (Mutter chặn con trỏ ở mép màn hình, bù quá thì vị trí dự đoán sai). Mỗi màn hình có đồng hồ khung hình riêng nên stage có thể cập nhật hai lần liền mà chưa kịp xử lý sự kiện giữa hai lần: con trỏ còn nguyên chỗ cũ sau khi vừa gửi một bước thì `boostStep` chờ, không coi đó là người dùng kéo lùi (lỗi này đo được ở hai màn hình 300 %: con trỏ giật lùi 10 px, 2/150 khung). Đo: hệ số 200 % cho `dw +200`, 50 % cho `dw +50` khi con trỏ đi 100 px; 200 % + giữ tâm cho `dx −100, dw +200`; kéo chậm 1 px/khung từ 25 % đến 400 % lệch không quá 2 px trên 100 px.
 - **Vùng bắt cạnh dày/mỏng hơn không làm được.** Trên Wayland, cửa sổ GTK4/libadwaita tự vẽ viền và tự quyết vùng kéo; compositor chỉ nhận yêu cầu `resize` từ ứng dụng. Mutter có key `draggable-border-width`; tác dụng của nó với cửa sổ Wayland tự vẽ viền **chưa kiểm chứng**, nên trang không cung cấp.
+
+### 9.4 Giới hạn đã biết
+
+- **Khung hình cuối trước lúc nhả chuột không được nhân độ nhạy** (vài px là cùng). Cảm ứng/bút không được nhân. Resize bằng bàn phím giữ nguyên. Độ nhạy của lần kéo đang chạy giữ nguyên nếu đổi cấu hình giữa chừng.
+- [Inference] Người dùng kéo lùi đúng bằng phần vừa bù trong cùng một khung hình thì bị bỏ sót một khung (không phân biệt được với "sự kiện chưa được xử lý").
+- **Phím trùng `mouse-button-modifier`** (mặc định Super): giữ từ trước khi kéo thì Mutter hiểu là kéo-di chuyển/kéo bằng chuột phải, nên phải nhấn **sau khi** đã bắt đầu kéo cạnh. Trang cài đặt có ghi chú này.
+- **Giữ phím giữa chừng**: các khung trước lúc nhấn là một phía (đúng ý), từ lúc nhấn là giữ tâm. **Nhả phím giữa chừng**: cạnh trái giữ chỗ vừa có, bề rộng theo con trỏ tiếp.
+- **Escape giữa lúc kéo**: kết quả giống hệt stock (Mutter tự trả vị trí về lúc bắt đầu sau tín hiệu của module, kích thước giữ khung hình cuối). Thử đặt lại vị trí ở `grab-op-end` không có tác dụng vì Mutter đặt lại sau đó.
+- **Cửa sổ X11 (Xwayland)**: Mutter vẫn vẽ buffer cũ cho đến khi ứng dụng vẽ xong kích thước mới, nên frame rect đã đổi mà hình vẽ chậm một khung. Đo hình vẽ thật (actor): tâm lệch tối đa 0,5 px mọi khung. Đo bằng frame rect thì sai (tưởng lệch ở 1/3 số khung).
+- Cửa sổ không rời vùng làm việc **gộp của mọi màn hình** (trước đây chỉ màn hình chứa điểm bắt đầu kéo).
+- **Chưa kiểm**: máy thật (eDP 240 Hz, ba màn hình khác tần số quét), chuột thật (gia tốc libinput; [Inference] đã áp trước `get_pointer`, độ nhạy nhân lên trên nó), cảm ứng, ứng dụng Java/IntelliJ, Electron, Wine; scale phân số chỉ thử 1,3333 trên màn hình ảo.
+- Triệu chứng "render bị dãn khi kéo cạnh trên" của báo cáo ban đầu **không tái hiện được**; chỉ đo được và đã sửa lũ cảnh báo allocation của square-corners (liên hệ giữa hai điều này là [Inference]).
+
+### 9.5 Kiểm thử và đo (shell headless, cấu hình thật của người dùng, cả bộ extension bật)
+
+Mọi ca chạy bằng con trỏ ảo (chuyển động tương đối) trong gnome-shell headless; hình vẽ đo bằng `after-paint`, vị trí actor, không phải chỉ frame rect. Mỗi lần chạy kiểm `grab-op-begin` = `grab-op-end` và không có `JS ERROR` của module.
+
+| Nhóm ca | Kết quả |
+|---|---|
+| Cạnh E/W/N/S và 4 góc, to ra và nhỏ đi, giữ tâm; `off` = stock một phía | 18/18, 0 khung lệch tâm |
+| Chạm kích thước tối thiểu của cửa sổ (4 hướng) | 4/4: tâm giữ, không nhỏ hơn tối thiểu |
+| Chạm mép vùng làm việc, to hơn màn hình | 5/5 nằm trong vùng làm việc |
+| Phím: Ctrl/Alt/Super, đúng/sai/không giữ, nhấn/nhả giữa chừng, `off`+phím, `always`, Super + chuột phải (giữ tâm và `off`) | 11/11 |
+| Độ nhạy 25/50/100/150/200/400 % (cạnh E và góc SW), kết hợp giữ tâm và chế độ phím | 14/14 đúng từng px |
+| Kéo chậm 1 px/khung: 25/50/75/125/150/200/333/400 %, đi tới đi lui 200 % | 9/9 (lệch ≤ 2 px/100 px) |
+| Alt+F8 + phím mũi tên (4 biến thể) | 1/1: giữ tâm khi bật, bỏ qua độ nhạy |
+| Escape; tắt module giữa lúc kéo, bật lại; đổi cấu hình giữa lúc kéo | 4/4, không lỗi |
+| Cửa sổ tile, phóng to | 2/2: không bị đụng |
+| Hộp thoại modal gắn với cửa sổ cha | 2/2: giữ nguyên hành vi của Mutter |
+| Hai màn hình, kéo qua đường biên, 200 % và 300 % | 2/2 (sau khi sửa lỗi giật lùi) |
+| Ứng dụng thật: Nautilus, Ptyxis, Tk (X11), 13 ca mỗi ứng dụng, kéo cạnh và Super + chuột phải | 39/39 |
+| Scale 1,3333 (kéo chậm, ma trận, độ nhạy) | 41/41 |
+| Ngẫu nhiên 3 seed (80 + 80 + 100 lần kéo: cạnh, góc, phím, độ nhạy, Escape) | 0 lỗi |
+| Ma trận cuối cùng chạy lại trên mã đã chốt | 68/68 + fuzz 100/100 + modal 2/2 + hai màn hình 2/2 |
+
+Hiệu năng (cửa sổ GTK4, kéo 300 px ≈ 120 khung, 60 Hz, CPU luồng chính; `off/100` = module nạp nhưng tắt tính năng, là mốc so sánh):
+
+| Biến thể | CPU/khung (2 lượt) | `_centerStep` | `_poll` |
+|---|---|---|---|
+| `off`, 100 % | 4,4 / 3,8 ms | — | — |
+| `always`, 100 % | 4,1 / 3,7 ms | 365 / 325 µs | — |
+| `off`, 200 % | 4,0 / 3,7 ms | — | 70 / 63 µs |
+| `always`, 200 % | 3,7 / 3,6 ms | 316 / 302 µs | 58 / 54 µs |
+| `key`, giữ phím | 4,2 / 4,7 ms | 373 / 394 µs | — |
+| `key`, không giữ | 3,6 / 4,2 ms | 16 / 21 µs | — |
+
+CPU mỗi khung nằm trong nhiễu đo (±0,5 ms) so với mốc so sánh; khoảng cách giữa hai khung vẽ giữ 16,7 ms (p50), 3–7 khung quá 25 ms trên 120 ở **mọi** biến thể kể cả `off` (khung đầu của lần kéo). `_centerStep` ~0,3 ms phần lớn là `move_frame` của Mutter; không giữ phím thì chỉ ~20 µs. Mỗi lần kéo `begin` 0,2–1,3 ms, `end` 0,1–0,4 ms. Chưa đo CPU của stock không có bộ extension.
+
+Rò rỉ (30 lần tắt/bật module, mỗi lần một lần kéo, `System.gc()` mỗi 10 lần): `WindowSizing` tạo 31, giải phóng 30 (một cái còn sống); con trỏ ảo tạo 30, giải phóng 30; số handler `grab-op-begin`/`grab-op-end` trên display và `size-changed` trên cửa sổ không đổi (3/3/3 ở lần 10, 20, 30); handler `before-update` của stage về 0 sau mỗi lần kéo; RSS cả shell 373 → 394 → 379 MB, không có xu hướng tăng. Số 3 là tổng mọi module và driver kiểm thử, chưa tách theo module.

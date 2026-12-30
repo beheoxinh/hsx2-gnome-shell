@@ -16,7 +16,7 @@ import {KEY_NAMES, MODES, SPEED} from './resizeGeometry.js';
 const CHOICE_WIDTH = 210;
 
 /** the names of keys are the same in every language */
-const KEY_LABELS = {shift: 'Shift', ctrl: 'Ctrl', alt: 'Alt', super: 'Super'};
+const KEY_LABELS = {ctrl: 'Ctrl', alt: 'Alt', super: 'Super'};
 
 function dropDownRow(title, subtitle, dropDown) {
     const row = new Adw.ActionRow({title, subtitle});
@@ -47,7 +47,7 @@ export function buildWindowSizingPage(settings, _) {
     const mode = dropDownRow(_('Resize from the Center'),
         _('Dragging one edge of a window moves the opposite edge too, so the window keeps its middle. Maximized, tiled and fullscreen windows are not changed.'),
         choiceDropDown(settings, 'resize-center', MODES.map(id => ({id, label: modeLabels[id]}))));
-    const key = dropDownRow(_('Key'), _('Hold it while dragging an edge or a corner'),
+    const key = dropDownRow(_('Key'), _('Hold it while dragging an edge or a corner. The key for dragging windows (below) works only if pressed after the drag has begun'),
         choiceDropDown(settings, 'resize-center-key', KEY_NAMES.map(id => ({id, label: KEY_LABELS[id]}))));
     follow(settings, ['resize-center'], key, () => {
         key.sensitive = settings.get_string('resize-center') === 'key';

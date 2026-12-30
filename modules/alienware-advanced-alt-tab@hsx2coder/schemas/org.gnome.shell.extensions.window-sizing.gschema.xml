@@ -9,7 +9,7 @@
     <key name="resize-center-key" type="s">
       <default>'alt'</default>
       <summary>Key that resizes from the center</summary>
-      <description>shift, ctrl, alt or super. Used when resize-center is key.</description>
+      <description>ctrl, alt or super. Used when resize-center is key. Not shift: Mutter uses it to snap an edge to the screen edge while a window is resized.</description>
     </key>
     <key name="resize-speed" type="i">
       <range min="25" max="400"/>
