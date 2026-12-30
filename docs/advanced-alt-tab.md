@@ -424,7 +424,13 @@ nên biểu tượng cuối luôn xong đúng lúc hết thời lượng, bất 
 
 `src/windowFx/screenFx.js`: hiệu ứng trên cả `overviewGroup` khi đi **từ desktop thẳng vào lưới app** và khi rời lưới. Phía dưới là một `Clutter.Clone` của `window_group`. Màn overview cửa sổ, vuốt touchpad và ô tìm kiếm vẫn là của GNOME.
 
-**Cách gắn vào.** Bọc ba hàm trên đúng một object `ControlsManager`: `animateToOverview`, `animateFromOverview`, `gestureBegin`. Hàm gốc vẫn là thứ đặt trạng thái; GNOME được báo "xong" khi hiệu ứng kết thúc.
+**Cách gắn vào.** Bọc ba hàm trên đúng một object `ControlsManager`: `animateToOverview`, `animateFromOverview`, `gestureBegin`. Hàm gốc vẫn là thứ đặt trạng thái.
+
+**Mở và đóng không đối xứng.**
+
+- Mở: hiệu ứng chạy trên `overviewGroup` thật; GNOME được báo "xong" khi hiệu ứng kết thúc.
+- Đóng: chụp stage thành một ảnh (`stage.paint_to_content`, đã ẩn mọi thứ nằm trên `overviewGroup` như panel, menu), báo GNOME "đã ẩn" **ngay**, rồi chạy hiệu ứng trên ảnh đó phía trên desktop thật. Ảnh không reactive: chuột và phím thuộc về desktop, bấm Show Apps lại thì mở được ngay. Bản đầu giữ overview (và modal grab) suốt hiệu ứng nên click bị nuốt hoặc xếp hàng rồi tự mở lại.
+- Chỉ hiệu ứng có `behind` (`push`, `depth`) cần thêm clone desktop và nền đen lúc đóng.
 
 **Thứ tự.** Hai hiệu ứng không chạy cùng lúc:
 
@@ -437,7 +443,16 @@ nên biểu tượng cuối luôn xong đúng lúc hết thời lượng, bất 
 
 **Watchdog.** Mỗi lượt có một timer (thời lượng + 1 s): không thấy hiệu ứng kết thúc thì kết thúc hộ và báo GNOME, ghi một dòng cảnh báo `[windows-fx]`.
 
-**Đo được** (headless, GPU Intel của máy, 1920×1200 logical scale 1,333 @240 Hz): 147–164 frame trong 700 ms đầu; GPU của cả một lượt (cửa sổ đo 2 s) 345–676 ms, GNOME gốc 161–185 ms với animation 250 ms; đứng yên ≤ 3 frame / 3 s. 70 lượt mở/đóng: 70/70 ảnh desktop được thu hồi, RSS 444 → 446 MB.
+**Đo được lúc đóng** (headless, GPU Intel của máy, 1920×1200 logical scale 1,333; cũ là `8c6a775`):
+
+| | GNOME về desktop sau | GPU cả lượt đóng |
+|---|---|---|
+| GNOME gốc | 267–292 ms | 83–104 ms |
+| `shatter`, cũ | 627–639 ms | 412–425 ms |
+| `shatter`, mới | 35–66 ms | 345–346 ms |
+| `grow` + icon, cũ → mới | ~705 → ~337 ms (300 ms là phần icon) | 199–267 → 168–207 ms |
+
+70 lượt mở/đóng: ảnh desktop và ảnh chụp được thu hồi hết (54/54 đếm được ở lượt 40), RSS 442 → 445 MB.
 
 ## 9. Window Sizing
 

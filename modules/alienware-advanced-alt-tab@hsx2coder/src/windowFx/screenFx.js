@@ -5,13 +5,16 @@
  * GNOME moves every part of the overview on its own way there: windows shrink,
  * the grid slides up. Here that way is taken as done at once, so that the
  * screen is complete from the first frame, and it is the screen as a whole
- * that comes. Three methods of the controls of the overview are wrapped, on that
- * one object only, and GNOME's own are still what sets its state:
+ * that comes or goes. Three methods of the controls of the overview are
+ * wrapped, on that one object only, and GNOME's own are still what sets its
+ * state:
  *
  *   animateToOverview   - GNOME's way there is ended as it starts, and GNOME
  *     is told that the screen is shown when the effect has ended.
- *   animateFromOverview - GNOME's way back is only begun when the effect has
- *     ended, and ended at once.
+ *   animateFromOverview - the screen is taken as a still picture, GNOME is
+ *     told that it is gone, and the effect plays on the picture over the
+ *     desktop. So nothing waits for the way out: the keyboard and the pointer
+ *     are the desktop's again, and the screen can be asked for again at once.
  *   gestureBegin        - an effect that runs ends first, as GNOME cuts its own
  *     way short when fingers land on the touchpad. Without that the state of
  *     the overview breaks, and it can not be opened again.
@@ -20,10 +23,11 @@
  * the grid, are touched: the window overview, a swipe on the touchpad, search
  * and the way between window overview and grid stay GNOME's.
  *
- *   - Below the screen is a clone of the windows and the wallpaper; the panels
- *     are above, as always.
+ *   - Below a screen that comes is a clone of the windows and the wallpaper,
+ *     as GNOME hides them then; below one that goes are the windows
+ *     themselves. The panels are above, as always.
  *   - Closed again while it opens, the screen goes back from where it is.
- *     Shown again while it goes, it is gone at once and GNOME takes over.
+ *     Asked for again while it goes, the picture is gone at once.
  *   - Whatever ends an effect early, GNOME is told what it waits for, once;
  *     a guard does it when the end of an effect never comes.
  *   - The icons of the grid (appGrid.js) come after the screen, and go before
@@ -34,6 +38,7 @@
 
 import Clutter from 'gi://Clutter';
 import GLib from 'gi://GLib';
+import Mtk from 'gi://Mtk';
 import St from 'gi://St';
 
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
@@ -43,7 +48,7 @@ import {AppsButton} from './appsButton.js';
 import {REST, pickClose, pickEffect} from './catalog.js';
 import {behind, enter, gone, halt, leave} from './player.js';
 
-/** the way out is no longer than this with no time set for it, ms: the keyboard is the screen's until it is gone */
+/** the way out is no longer than this with no time set for it, ms: it is in the way of what one went for */
 export const LEAVE_CAP = 600;
 /** what the icons may take before the screen goes, ms */
 export const ICONS_CAP = 300;
@@ -58,8 +63,8 @@ export class AppScreenFx {
      *   come by an effect of this
      * @param {Function} [hooks.came] - () => it has come, or the effect was cut short
      * @param {Function} [hooks.leaving] - (most ms) => the screen is about to go,
-     *   and GNOME's own state says so only when it has gone; gives the ms to
-     *   wait before it does
+     *   and GNOME's own state says so only after what this gives, the ms to
+     *   wait before its picture is taken
      */
     constructor(settings, {coming = () => {}, came = () => {}, leaving = () => 0} = {}) {
         this._settings = settings;
@@ -68,9 +73,13 @@ export class AppScreenFx {
         this._controls = null;
         this._adj = null;
         this._patched = [];
-        // the effect that runs: {leaving, pick, seed, done, token, wait, guard}
+        // the effect that runs: {leaving, pick, seed, done, told, actor, token, wait, guard}
         this._run = null;
-        this._picture = null;
+        // the desktop below a screen that comes or, for some effects, goes
+        this._desktopActor = null;
+        this._backdrop = null;
+        // the picture of a screen that goes
+        this._screen = null;
         this._token = 0;
         this._started = false;
         // the overview is destroyed at shutdown, before anything is told
@@ -99,6 +108,8 @@ export class AppScreenFx {
             return stock(tracker);
         });
         Main.layoutManager.overviewGroup.connectObject('destroy', () => this._onDestroyed(), this);
+        // a picture of the screens as they were fits no others
+        Main.layoutManager.connectObject('monitors-changed', () => this._finish(), this);
     }
 
     stop() {
@@ -107,12 +118,13 @@ export class AppScreenFx {
         // first: what GNOME is told below may come back into the wrappers
         this._started = false;
         this._unwrap();
+        Main.layoutManager.disconnectObject(this);
         if (!this._destroyed) {
             Main.layoutManager.overviewGroup.disconnectObject(this);
             this._finish();
         }
         this._button.forget(this._destroyed);
-        this._controls = this._adj = this._run = this._picture = null;
+        this._controls = this._adj = this._run = this._desktopActor = this._backdrop = this._screen = null;
     }
 
     /** whether an effect is running */
@@ -125,7 +137,7 @@ export class AppScreenFx {
         this._token++;
         this._disarm(this._run);
         this._run = null;
-        this._picture = null;
+        this._desktopActor = this._backdrop = this._screen = null;
         global.stage.disconnectObject(this);
     }
 
@@ -193,6 +205,7 @@ export class AppScreenFx {
 
     _close(stock, callback) {
         const running = this._take();
+        // the grid is on screen and at rest, or a screen on its way in
         const onGrid = running ||
             this._adj.value === ControlsState.APP_GRID && !this._adj.gestureInProgress &&
             !this._adj.get_transition('value');
@@ -219,12 +232,12 @@ export class AppScreenFx {
     /**
      * @param {object} pick - from pickEffect()
      * @param {boolean} leaving
-     * @param {Function} done - tells GNOME, once
+     * @param {Function} done - tells GNOME
      * @param {object|null} [taken] - from _take()
      */
     _start(pick, leaving, done, taken = null) {
         const seed = taken?.seed ?? Math.floor(Math.random() * 1000);
-        const run = {leaving, pick, seed, done, token: ++this._token, wait: 0, guard: 0};
+        const run = {leaving, pick, seed, done, told: false, actor: null, token: ++this._token, wait: 0, guard: 0};
         this._run = run;
         global.stage.connectObject('before-update', () => this._watch(), this);
         // the icons go before the screen; turned back half way, it goes at once
@@ -237,14 +250,16 @@ export class AppScreenFx {
             this._finish();
             return GLib.SOURCE_REMOVE;
         });
-        if (!wait) {
+        if (!leaving) {
+            run.actor = Main.layoutManager.overviewGroup;
             this._play(run, taken);
             return;
         }
+        // never inside GNOME's own call for the way out: it is not done with that yet
         run.wait = GLib.timeout_add(GLib.PRIORITY_DEFAULT, Math.round(wait * slow), () => {
             run.wait = 0;
             try {
-                this._play(run, null);
+                this._depart(run, taken);
             } catch (e) {
                 logError(e, '[windows-fx] Show Apps screen');
                 this._finish();
@@ -253,14 +268,66 @@ export class AppScreenFx {
         });
     }
 
-    /** the effect of a run, on the screen and on what is behind it */
-    _play(run, taken) {
-        const {pick, leaving, seed, token} = run;
+    /**
+     * The screen goes now: its picture takes its place, GNOME is told that it
+     * is gone, and the effect plays on the picture.
+     */
+    _depart(run, taken) {
         const group = Main.layoutManager.overviewGroup;
-        const desktop = this._desktop();
+        // the look a way in was left with goes on the picture, which is taken of the plain screen
+        const [px, py] = group.get_pivot_point();
+        const look = {
+            opacity: group.opacity, scale_x: group.scale_x, scale_y: group.scale_y,
+            translation_x: group.translation_x, translation_y: group.translation_y,
+        };
+        group.set({...REST, opacity: 255});
+        const screen = this._snapshot();
+        run.actor = this._screen = screen;
+        screen.set_pivot_point(px, py);
+        if (taken)
+            screen.set(look);
+        Main.layoutManager.uiGroup.insert_child_above(screen, group);
+        // the windows themselves are below from here on, except where the desktop moves too
+        if (run.pick.effect.behind)
+            this._desktop(true);
+        else
+            this._dropDesktop();
+        // GNOME is past this run: nothing is left to watch for
+        global.stage.disconnectObject(this);
+        this._tell(run);
+        // asked for again while it was told: all of this is gone
+        if (this._run === run)
+            this._play(run, taken);
+    }
+
+    /** the screen as it is on the stage, without what is above it: panels, menus, notifications */
+    _snapshot() {
+        const {uiGroup, overviewGroup} = Main.layoutManager;
+        const children = uiGroup.get_children();
+        const above = children.slice(children.indexOf(overviewGroup) + 1)
+            .filter(actor => actor.visible && actor.opacity)
+            .map(actor => [actor, actor.opacity]);
+        const [width, height] = global.stage.get_size();
+        const scale = Math.max(...Main.layoutManager.monitors.map(m => global.display.get_monitor_scale(m.index)));
+        let content;
+        try {
+            for (const [actor] of above)
+                actor.opacity = 0;
+            content = global.stage.paint_to_content(new Mtk.Rectangle({x: 0, y: 0, width, height}),
+                scale, global.stage.get_color_state(), Clutter.PaintFlag.NO_CURSORS);
+        } finally {
+            for (const [actor, opacity] of above)
+                actor.opacity = opacity;
+        }
+        return new Clutter.Actor({name: 'hsxScreenPicture', width, height, content});
+    }
+
+    /** the effect of a run, on the screen or its picture and on what is behind */
+    _play(run, taken) {
+        const {actor, pick, leaving, seed, token} = run;
         const button = this._button.rect();
-        const [width, height] = group.get_size();
-        const centre = [button.x + button.width / 2 - group.x, button.y + button.height / 2 - group.y];
+        const [width, height] = actor.get_size();
+        const centre = [button.x + button.width / 2 - actor.x, button.y + button.height / 2 - actor.y];
         const fromButton = pick.effect.from === 'button';
         const env = {
             settings: this._settings,
@@ -270,8 +337,17 @@ export class AppScreenFx {
             lampTarget: () => [button, Main.layoutManager.primaryMonitor],
             onDone: () => this._ended(token),
         };
-        behind(desktop, pick, leaving, taken?.resume);
-        (leaving ? leave : enter)(group, pick, env, taken?.resume ?? null);
+        if (!leaving || pick.effect.behind)
+            behind(this._desktop(leaving), pick, leaving, taken?.resume);
+        (leaving ? leave : enter)(actor, pick, env, taken?.resume ?? null);
+    }
+
+    /** GNOME is told what it waits for, once */
+    _tell(run) {
+        if (run.told)
+            return;
+        run.told = true;
+        run.done();
     }
 
     /** the timers of a run */
@@ -288,23 +364,37 @@ export class AppScreenFx {
      * The windows and the wallpaper below the screen: GNOME hides them while it
      * is shown. Above window_group, so that what is drawn over that (an audio
      * visualizer) stays over it.
+     *
+     * @param {boolean} backed - with black behind it, to hide the real ones
+     *   where this one moves away from them
      */
-    _desktop() {
-        if (!this._picture) {
-            const source = global.window_group;
-            // the box of an effect on it: the size of the desktop, which window_group does not tell
-            const [width, height] = global.stage.get_size();
-            this._picture = new Clutter.Actor({name: 'hsxScreenDesktop', width, height});
+    _desktop(backed) {
+        const uiGroup = Main.layoutManager.uiGroup;
+        const source = global.window_group;
+        // the box of an effect on it: the size of the desktop, which window_group does not tell
+        const [width, height] = global.stage.get_size();
+        if (!this._desktopActor) {
+            this._desktopActor = new Clutter.Actor({name: 'hsxScreenDesktop', width, height});
             const clone = new Clutter.Clone({source});
             // at its own size, so that it is painted as it is
             clone.set_size(...source.get_size());
-            this._picture.add_child(clone);
-            Main.layoutManager.uiGroup.insert_child_above(this._picture, source);
+            this._desktopActor.add_child(clone);
+            uiGroup.insert_child_above(this._desktopActor, source);
         }
-        return this._picture;
+        if (backed && !this._backdrop) {
+            this._backdrop = new St.Widget({name: 'hsxScreenBackdrop', style: 'background-color: black;', width, height});
+            uiGroup.insert_child_below(this._backdrop, this._desktopActor);
+        }
+        return this._desktopActor;
     }
 
-    /** the screen was asked to go while it comes, or to come while it goes */
+    _dropDesktop() {
+        this._desktopActor?.destroy();
+        this._backdrop?.destroy();
+        this._desktopActor = this._backdrop = null;
+    }
+
+    /** the screen was asked to go while it comes, or to come while it has not gone yet */
     _watch() {
         const run = this._run;
         if (!run || Main.overview._shown === !run.leaving)
@@ -314,7 +404,7 @@ export class AppScreenFx {
             return;
         }
         // GNOME calls animateFromOverview() in this: _close() takes over from where the screen is
-        run.done();
+        this._tell(run);
         if (this._run === run)
             this._finish(false);
     }
@@ -337,12 +427,13 @@ export class AppScreenFx {
         this._run = null;
         this._token++;
         this._disarm(run);
-        const group = Main.layoutManager.overviewGroup;
-        const [, height] = group.get_size();
+        global.stage.disconnectObject(this);
+        const actor = run.actor ?? Main.layoutManager.overviewGroup;
+        const [, height] = actor.get_size();
         const amount = run.pick.effect.solid
-            ? Math.min(1, Math.abs(group.translation_y) / height) : gone(group);
-        halt(group);
-        this._picture?.remove_all_transitions();
+            ? Math.min(1, Math.abs(actor.translation_y) / height) : gone(actor);
+        halt(actor);
+        this._desktopActor?.remove_all_transitions();
         return {...run, resume: {gone: amount}};
     }
 
@@ -354,7 +445,7 @@ export class AppScreenFx {
         const run = this._take();
         this._reset();
         if (run && tell) {
-            run.done();
+            this._tell(run);
             if (!run.leaving)
                 this._hooks.came();
         }
@@ -365,7 +456,8 @@ export class AppScreenFx {
         const group = Main.layoutManager.overviewGroup;
         group.set({...REST, opacity: 255});
         group.set_pivot_point(0, 0);
-        this._picture?.destroy();
-        this._picture = null;
+        this._dropDesktop();
+        this._screen?.destroy();
+        this._screen = null;
     }
 }
