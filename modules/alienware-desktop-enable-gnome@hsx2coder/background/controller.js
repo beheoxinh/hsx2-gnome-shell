@@ -643,6 +643,8 @@ export class BackgroundController {
         }
         if (key === BG_KEYS.INCLUDE_SUBFOLDERS || key === BG_KEYS.MULTI_MONITOR || key === BG_KEYS.PER_MONITOR_FOLDERS) {
             this._refreshFoldersAndSlots();
+            // other slots may have something to advance
+            this._armTimer();
             this._publishStatus();
             return;
         }
@@ -822,10 +824,13 @@ export class BackgroundController {
         }
 
         const changeOnStartup = this._settings.get_boolean(BG_KEYS.CHANGE_ON_STARTUP);
-        this._playlist.syncSlots(specs, {
+        const {changedSlots} = this._playlist.syncSlots(specs, {
             savedAssignments: this._savedAssignments,
             changeOnStartup,
         });
+        // folders already read: no rescan follows to save these
+        if (changedSlots.length > 0)
+            this._scheduleSaveState();
         this._syncDisplay(false);
         this._publishStatus();
     }
