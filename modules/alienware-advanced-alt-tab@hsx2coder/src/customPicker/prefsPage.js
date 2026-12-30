@@ -29,7 +29,7 @@ const SHORTCUTS = [
     ['Ctrl+1, Ctrl+2', 'List, grid'],
     ['Ctrl+H', 'Hidden files'],
     ['Ctrl+P', 'Preview pane'],
-    ['Ctrl+D', 'Bookmark this folder'],
+    ['Ctrl+D', 'Bookmark this folder (remove bookmarks in Files)'],
     ['Ctrl+Shift+N', 'New folder'],
     ['F2, Delete', 'Rename, move to the trash'],
     ['Ctrl+Shift+C', 'Copy the path'],

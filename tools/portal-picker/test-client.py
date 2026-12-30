@@ -320,5 +320,31 @@ expect('pref_forget', 1)
 pump(1.0)
 check('view_change_is_not_remembered', "\nview=" not in stored(), stored())
 
+# The bookmarks of Files are listed; a dialog may add one, never remove one.
+BOOKMARKS = f"{os.environ['XDG_CONFIG_HOME']}/gtk-3.0/bookmarks"
+os.makedirs(os.path.dirname(BOOKMARKS), exist_ok=True)
+listed = f'{GLib.filename_to_uri(RICH, None)} My Work\n'
+with open(BOOKMARKS, 'w') as out:
+    out.write(listed)
+
+
+def bookmarks():
+    with open(BOOKMARKS) as saved:
+        return saved.read()
+
+
+prefer()
+open_request('OpenFile', 'bookmarked_folder', dict(rich))
+shot('bookmarks')
+xdo('key', 'ctrl+d')
+check('bookmark_is_not_removed', bookmarks() == listed, repr(bookmarks()))
+xdo('key', 'Escape')
+expect('bookmarked_folder', 1)
+open_request('OpenFile', 'new_bookmark', {'current_folder': path_bytes(f'{RICH}/sub')})
+xdo('key', 'ctrl+d')
+check('bookmark_is_added', bookmarks() == f'{listed}{rich_uri("sub")}\n', repr(bookmarks()))
+xdo('key', 'Escape')
+expect('new_bookmark', 1)
+
 print('FAILED:' if failures else 'ALL PASS', ' '.join(failures))
 sys.exit(1 if failures else 0)
