@@ -228,6 +228,15 @@ pump(1.0)
 xdo('key', 'alt+p')
 expect('new_folder', 0, [rich_uri('made here')])
 
+open_request('OpenFile', 'mouse_back', {**rich, 'directory': GLib.Variant('b', True),
+                                        'accept_label': GLib.Variant('s', '_Pick')})
+xdo('key', 'alt+Up')
+pump(1.0)
+xdo('mousemove', '500', '400', 'click', '8')
+pump(1.0)
+xdo('key', 'alt+p')
+expect('mouse_back', 0, [GLib.filename_to_uri(RICH, None)])
+
 # Row order in RICH: folders (made here, sub), then b.txt, c.md, pic.png.
 ROW = {'b.txt': 162, 'pic.png': 222}
 open_request('OpenFile', 'views', dict(rich))
