@@ -138,7 +138,7 @@ const CornerClone = GObject.registerClass({
 });
 
 function cornerPatch(inward) {
-    const patch = new Clutter.Actor({clip_to_allocation: true});
+    const patch = new Clutter.Actor({name: 'hsxSquareCornerPatch', clip_to_allocation: true});
     patch.add_child(new CornerClone());
     const effect = new CornerEffect();
     effect.set_uniform_float(effect.get_uniform_location('sq_inward'), 2, inward);
@@ -293,10 +293,15 @@ export class SquareWindows {
     #show({actor, patches, shown, covered}) {
         const on = shown && !covered;
         for (const patch of patches) {
-            if (on && !patch.get_parent())
+            if (on && !patch.get_parent()) {
                 actor.add_child(patch);
-            else if (!on && patch.get_parent())
+                // #show() can run inside BEFORE_REDRAW or notify::size after
+                // layout finished; allocate immediately so Clutter does not
+                // warn "needs an allocation" on stage view updates.
+                patch.allocate_preferred_size(patch.x, patch.y);
+            } else if (!on && patch.get_parent()) {
                 actor.remove_child(patch);
+            }
         }
     }
 

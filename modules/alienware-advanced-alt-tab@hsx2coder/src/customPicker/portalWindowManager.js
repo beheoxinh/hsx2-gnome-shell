@@ -397,6 +397,9 @@ export class PortalWindowManager {
         const monitor = parent
             ? parent.get_monitor()
             : global.display.get_current_monitor();
+        const nMonitors = global.display?.get_n_monitors?.() ?? 0;
+        if (monitor < 0 || monitor >= nMonitors)
+            return;
         const ws = parent?.get_workspace?.() ?? picker.get_workspace?.();
         const workArea = ws?.get_work_area_for_monitor?.(monitor) ??
             Main.layoutManager.getWorkAreaForMonitor(monitor);

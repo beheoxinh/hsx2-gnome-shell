@@ -1033,7 +1033,10 @@ export class BackgroundController {
     }
 
     _anyMonitorFullscreen() {
-        const count = Main.layoutManager?.monitors?.length ?? 0;
+        const count = Math.min(
+            Main.layoutManager?.monitors?.length ?? 0,
+            global.display?.get_n_monitors?.() ?? 0,
+        );
         for (let i = 0; i < count; i++) {
             try {
                 if (global.display.get_monitor_in_fullscreen(i))

@@ -432,9 +432,12 @@ export class AudioVisualizer {
     let wanted = false
     let appeared = false
 
+    const nMonitors = global.display?.get_n_monitors?.() ?? 0
     for (const entry of this._views) {
       const possible =
         !this._inOverview &&
+        entry.index >= 0 &&
+        entry.index < nMonitors &&
         !global.display.get_monitor_in_fullscreen(entry.index) &&
         !maximized.includes(entry.index)
       wanted ||= possible

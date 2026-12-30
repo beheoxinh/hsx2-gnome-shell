@@ -110,6 +110,12 @@ export class VisibleArea {
     getMonitorGeometry(ws, monitorIndex) {
         try {
             const display = ws.get_display();
+            if (monitorIndex < 0 || monitorIndex >= display.get_n_monitors()) {
+                return {
+                    x: 0, y: 0, width: 0, height: 0, scale: 1,
+                    marginTop: 0, marginBottom: 0, marginLeft: 0, marginRight: 0,
+                };
+            }
             const geometry = display.get_monitor_geometry(monitorIndex);
             const scale = display.get_monitor_scale(monitorIndex);
             let area = ws.get_work_area_for_monitor(monitorIndex);
