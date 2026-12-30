@@ -6,9 +6,15 @@ set -euo pipefail
 HERE=$(cd "$(dirname "$(readlink -f "$0")")" && pwd)
 T=$(mktemp -d /tmp/hsx2-picker.XXXXXX)
 SHOTS=$(realpath -m "${1:-$T/shots}")
-mkdir -p "$T"/{home,run,config,data,state,cache,files} "$SHOTS"
+mkdir -p "$T"/{home,run,config,data,state,cache,files,bin} "$SHOTS"
 chmod 700 "$T/run"
 echo hello > "$T/files/a.txt"
+
+cat > "$T/bin/xdg-terminal-exec" <<EOF
+#!/usr/bin/env bash
+printf 'cwd=%s|args=%s|adw=%s|gdk=%s|gtk=%s\n' "\$PWD" "\$*" "\${ADW_DISABLE_PORTAL:-}" "\${GDK_DEBUG:-}" "\${GTK_USE_PORTAL:-}" >> "$T/terminal.log"
+EOF
+chmod +x "$T/bin/xdg-terminal-exec"
 
 cat > "$T/bus.conf" <<EOF
 <busconfig>
@@ -23,11 +29,11 @@ cat > "$T/bus.conf" <<EOF
 </busconfig>
 EOF
 
-ENV=(env -i PATH=/usr/bin HOME="$T/home" XDG_RUNTIME_DIR="$T/run"
+ENV=(env -i PATH="$T/bin:/usr/bin" HOME="$T/home" XDG_RUNTIME_DIR="$T/run"
     XDG_CONFIG_HOME="$T/config" XDG_DATA_HOME="$T/data" XDG_STATE_HOME="$T/state"
     XDG_CACHE_HOME="$T/cache" XDG_CURRENT_DESKTOP=GNOME XDG_SESSION_ID=hsx2-test-none
     GDK_BACKEND=x11 GSETTINGS_BACKEND=keyfile NO_AT_BRIDGE=1 GTK_A11Y=none
-    PICKER_FILES="$T/files" PICKER_SHOTS="$SHOTS")
+    PICKER_FILES="$T/files" PICKER_SHOTS="$SHOTS" PICKER_TERM_LOG="$T/terminal.log")
 
 "${ENV[@]}" "$HERE/picker-ctl.sh" install-files
 

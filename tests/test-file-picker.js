@@ -1,8 +1,8 @@
 // Logic of the portal file picker (lib/filePicker/logic.js).
 import {
-    History, compareNames, complete, matchesQuery, nameError, parseBookmarks, parseState,
-    rememberFolder, resolvePath, serializeBookmarks, splitTyped, startFolder, stemLength,
-    uniqueName,
+    History, compareNames, complete, dropTarget, matchesQuery, nameError, parseBookmarks,
+    parseDroppedPaths, parseState, rememberFolder, resolvePath, serializeBookmarks,
+    splitTyped, startFolder, stemLength, terminalArgv, uniqueName,
 } from '../lib/filePicker/logic.js';
 
 export async function run({assert, assertEqual}) {
@@ -87,6 +87,32 @@ export async function run({assert, assertEqual}) {
             assertEqual(start({}, {startIn: 'fixed', fixed: '/fix'}), '/fix');
             assertEqual(start({}, {startIn: 'fixed', fixed: '/gone'}), '/h');
             assertEqual(start({folder: '/asked'}, {startIn: 'fixed', fixed: '/fix'}), '/asked');
+        }],
+        ['dropped text/uri-list parses local URIs, comments and duplicates', () => {
+            const text = '# comment\r\nfile:///tmp/a%20b\r\nhttps://example.com\r\n~/docs\r\nfile:///tmp/a%20b\r\n';
+            same(parseDroppedPaths(text, '/work', '/home/u'), ['/tmp/a b', '/home/u/docs']);
+            same(parseDroppedPaths('  \n# only comment\n', '/work', '/home/u'), []);
+        }],
+        ['dropTarget resolves folders, single files and same-folder multi-file drops', () => {
+            const dirs = new Set(['/a', '/b']);
+            const files = new Set(['/a/one.txt', '/a/two.txt', '/b/other.txt']);
+            const isDir = p => dirs.has(p);
+            const exists = p => dirs.has(p) || files.has(p);
+            same(dropTarget(['/gone'], isDir, exists), null);
+            same(dropTarget(['/a', '/b/other.txt'], isDir, exists), {folder: '/a', files: []});
+            same(dropTarget(['/a/one.txt'], isDir, exists), {folder: '/a', files: ['/a/one.txt']});
+            same(dropTarget(['/gone', '/a/one.txt', '/a/two.txt', '/b/other.txt'], isDir, exists),
+                {folder: '/a', files: ['/a/one.txt', '/a/two.txt']});
+        }],
+        ['terminalArgv builds per-terminal working directory flags', () => {
+            same(terminalArgv('/usr/bin/ptyxis', '/tmp/x'), ['/usr/bin/ptyxis', '--new-window', '-d', '/tmp/x']);
+            same(terminalArgv('/usr/bin/xdg-terminal-exec', '/tmp/x'), ['/usr/bin/xdg-terminal-exec', '--dir=/tmp/x']);
+            same(terminalArgv('/usr/bin/gnome-terminal', '/tmp/x'), ['/usr/bin/gnome-terminal', '--working-directory', '/tmp/x']);
+            same(terminalArgv('/usr/bin/kgx', '/tmp/x'), ['/usr/bin/kgx', '--working-directory', '/tmp/x']);
+            same(terminalArgv('/usr/bin/kitty', '/tmp/x'), ['/usr/bin/kitty', '--directory', '/tmp/x']);
+            same(terminalArgv('/usr/bin/konsole', '/tmp/x'), ['/usr/bin/konsole', '--workdir', '/tmp/x']);
+            same(terminalArgv('/usr/bin/wezterm', '/tmp/x'), ['/usr/bin/wezterm', 'start', '--cwd', '/tmp/x']);
+            same(terminalArgv('/usr/bin/xterm', '/tmp/x'), ['/usr/bin/xterm']);
         }],
     ];
 }

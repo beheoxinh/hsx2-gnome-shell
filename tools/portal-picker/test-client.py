@@ -346,5 +346,72 @@ check('bookmark_is_added', bookmarks() == f'{listed}{rich_uri("sub")}\n', repr(b
 xdo('key', 'Escape')
 expect('new_bookmark', 1)
 
+# Open in Terminal launches the terminal at the current folder with clean env.
+TERM_LOG = os.environ['PICKER_TERM_LOG']
+if os.path.exists(TERM_LOG):
+    os.unlink(TERM_LOG)
+open_request('OpenFile', 'open_terminal', dict(rich))
+xdo('key', 'ctrl+shift+t')
+pump(2.0, lambda: os.path.exists(TERM_LOG))
+term_out = open(TERM_LOG).read().strip() if os.path.exists(TERM_LOG) else ''
+check('open_terminal', term_out == f'cwd={RICH}|args=--dir={RICH}|adw=|gdk=|gtk=', repr(term_out))
+xdo('key', 'Escape')
+expect('open_terminal', 1)
+
+# Drag-and-drop from another window navigates to a dropped folder or selects a dropped file.
+DRAG_HELPER = f'{FILES}/../drag-source.mjs'
+with open(DRAG_HELPER, 'w') as out:
+    out.write("""import Gdk from 'gi://Gdk?version=4.0';
+import GLib from 'gi://GLib';
+import Gtk from 'gi://Gtk?version=4.0';
+import System from 'system';
+
+Gtk.init();
+const uri = System.programArgs[0];
+const win = new Gtk.Window({title: 'hsx2_drag_source', default_width: 180, default_height: 180, decorated: false});
+const label = new Gtk.Label({label: 'DRAG', hexpand: true, vexpand: true});
+const drag = new Gtk.DragSource({actions: Gdk.DragAction.COPY});
+drag.connect('prepare', () => Gdk.ContentProvider.new_for_bytes(
+    'text/uri-list', new TextEncoder().encode(`${uri}\\r\\n`)));
+label.add_controller(drag);
+win.set_child(label);
+win.present();
+new GLib.MainLoop(null, false).run();
+""")
+
+
+def drag_uri_to_picker(uri_text):
+    proc = subprocess.Popen(['gjs', '-m', DRAG_HELPER, uri_text])
+    try:
+        pump(5.0, lambda: windows('hsx2_drag_source'))
+        src_wins = windows('hsx2_drag_source')
+        assert src_wins, 'drag helper window did not appear'
+        subprocess.run(['xdotool', 'windowmove', src_wins[0], '1080', '200'], check=True)
+        pump(0.5)
+        subprocess.run(['xdotool',
+                        'mousemove', '1150', '290', 'mousedown', '1', 'sleep', '0.15',
+                        'mousemove', '1110', '290', 'sleep', '0.15',
+                        'mousemove', '700', '290', 'sleep', '0.15',
+                        'mousemove', '500', '290', 'sleep', '0.15', 'mouseup', '1'],
+                       check=True)
+        pump(1.2)
+    finally:
+        proc.terminate()
+        proc.wait(timeout=5)
+
+
+open_request('OpenFile', 'drop_folder', {**folder, 'directory': GLib.Variant('b', True),
+                                         'accept_label': GLib.Variant('s', '_Pick')})
+drag_uri_to_picker(rich_uri('sub'))
+shot('drop-folder')
+xdo('key', 'alt+p')
+expect('drop_folder', 0, [rich_uri('sub')])
+
+open_request('OpenFile', 'drop_file', dict(folder))
+drag_uri_to_picker(rich_uri('sub/deep-note.txt'))
+shot('drop-file')
+xdo('key', 'alt+o')
+expect('drop_file', 0, [rich_uri('sub/deep-note.txt')])
+
 print('FAILED:' if failures else 'ALL PASS', ' '.join(failures))
 sys.exit(1 if failures else 0)

@@ -33,6 +33,7 @@ const SHORTCUTS = [
     ['Ctrl+Shift+N', 'New folder'],
     ['F2, Delete', 'Rename, move to the trash'],
     ['Ctrl+Shift+C', 'Copy the path'],
+    ['Ctrl+Shift+T', 'Open a terminal here'],
     ['Ctrl+A', 'Select all'],
     ['Ctrl+Return', 'Accept'],
     ['Escape', 'Close the innermost thing, then the dialog'],
