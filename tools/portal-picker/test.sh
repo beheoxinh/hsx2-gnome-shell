@@ -1,0 +1,50 @@
+#!/usr/bin/env bash
+# Isolated end-to-end test: own HOME, own D-Bus, own X server. Nothing of the
+# live session is read or written. Screenshots land in $1 (default: a temp dir).
+set -euo pipefail
+
+HERE=$(cd "$(dirname "$(readlink -f "$0")")" && pwd)
+T=$(mktemp -d /tmp/hsx2-picker.XXXXXX)
+SHOTS=$(realpath -m "${1:-$T/shots}")
+mkdir -p "$T"/{home,run,config,data,state,cache,files} "$SHOTS"
+chmod 700 "$T/run"
+echo hello > "$T/files/a.txt"
+
+cat > "$T/bus.conf" <<EOF
+<busconfig>
+  <type>session</type>
+  <listen>unix:tmpdir=$T</listen>
+  <servicedir>$T/data/dbus-1/services</servicedir>
+  <policy context="default">
+    <allow send_destination="*" eavesdrop="true"/>
+    <allow eavesdrop="true"/>
+    <allow own="*"/>
+  </policy>
+</busconfig>
+EOF
+
+ENV=(env -i PATH=/usr/bin HOME="$T/home" XDG_RUNTIME_DIR="$T/run"
+    XDG_CONFIG_HOME="$T/config" XDG_DATA_HOME="$T/data" XDG_STATE_HOME="$T/state"
+    XDG_CACHE_HOME="$T/cache" XDG_CURRENT_DESKTOP=GNOME XDG_SESSION_ID=hsx2-test-none
+    GDK_BACKEND=x11 GSETTINGS_BACKEND=memory NO_AT_BRIDGE=1 GTK_A11Y=none
+    PICKER_FILES="$T/files" PICKER_SHOTS="$SHOTS")
+
+"${ENV[@]}" "$HERE/picker-ctl.sh" install-files
+
+status=0
+"${ENV[@]}" xvfb-run -a -s '-screen 0 1280x800x24' \
+    dbus-run-session --config-file="$T/bus.conf" -- bash -c '
+        /usr/libexec/xdg-desktop-portal -v > "$1/portal.log" 2>&1 &
+        portal=$!
+        gdbus wait --session --timeout 10 org.freedesktop.portal.Desktop
+        python3 -I "$2/test-client.py"
+        status=$?
+        busctl --user list --no-legend | awk "/impl.portal.desktop.hsx2/ {print \$2}" | xargs -r kill
+        kill $portal
+        exit $status
+    ' _ "$T" "$HERE" || status=$?
+
+echo "--- request log"
+cat "$T/state/hsx2-picker/requests.log" 2>/dev/null || true
+echo "work dir: $T   screenshots: $SHOTS"
+exit "$status"
