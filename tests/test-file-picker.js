@@ -2,11 +2,11 @@
 import Gio from 'gi://Gio';
 
 import {
-    GRID_ZOOM_LEVELS, History, compareNames, complete, describeFilter, dropTarget,
-    gridZoomPercent, isAllFilesFilter, matchesQuery, nameError, parseBookmarks,
-    parseDroppedPaths, parseState, rememberFolder, resolvePath, serializeBookmarks,
-    splitTyped, startFolder, stemLength, stepGridSize, terminalArgv, uniqueName,
-    uniqueSidebarFolders,
+    GRID_ZOOM_LEVELS, History, compareNames, complete, describeFilter, dialogHeaderInfo,
+    dropTarget, formatAppName, gridZoomPercent, isAllFilesFilter, matchesQuery, nameError,
+    parseBookmarks, parseDroppedPaths, parseState, rememberFolder, resolvePath,
+    serializeBookmarks, splitTyped, startFolder, stemLength, stepGridSize, terminalArgv,
+    uniqueName, uniqueSidebarFolders,
 } from '../lib/filePicker/logic.js';
 import {CaptionFormatter, toLanguageTag} from '../lib/filePicker/metadata.js';
 
@@ -187,6 +187,32 @@ export async function run({assert, assertEqual}) {
             const earlier = new Date(2026, 11, 20, 9, 30, 0).getTime();
             assert(simple.date(today, now).includes('9:30'), simple.date(today, now));
             assert(simple.date(earlier, now).length > 0);
+        }],
+        ['dialogHeaderInfo formats app name, badge, heading and subtitle per mode', () => {
+            assertEqual(formatAppName('com.anthropic.Claude'), 'Claude');
+            assertEqual(formatAppName('org.gnome.TextEditor.desktop'), 'Text Editor');
+            assertEqual(formatAppName(''), null);
+
+            const folder = dialogHeaderInfo({
+                kind: 'OpenFile', appId: 'com.anthropic.Claude', title: 'Open workspace',
+                folderMode: true,
+            });
+            assertEqual(folder.badge, 'Folder Selector');
+            assertEqual(folder.badgeKind, 'folder');
+            assertEqual(folder.heading, 'Open workspace');
+            assert(folder.subtitle.startsWith('Claude · Choose a folder'), folder.subtitle);
+
+            const multi = dialogHeaderInfo({
+                kind: 'OpenFile', appId: 'com.google.Chrome', title: '', multiple: true,
+            });
+            assertEqual(multi.badge, 'Select Files');
+            assertEqual(multi.heading, 'Open Files');
+            assertEqual(multi.subtitle, 'Chrome · Select one or more files');
+
+            const save = dialogHeaderInfo({kind: 'SaveFile', appId: '', title: 'Export'});
+            assertEqual(save.badge, 'Save File');
+            assertEqual(save.badgeKind, 'save');
+            assertEqual(save.heading, 'Export');
         }],
     ];
 }

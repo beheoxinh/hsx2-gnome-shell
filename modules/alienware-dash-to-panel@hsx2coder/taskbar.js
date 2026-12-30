@@ -2044,9 +2044,10 @@ export const Taskbar = class extends EventEmitter {
     let apps = []
 
     for (let i = 0, l = windows.length; i < l; ++i) {
+      if (AppIcons.isPortalPickerWindow(windows[i])) continue
       let app = tracker.get_window_app(windows[i])
 
-      if (app && !seen.has(app)) {
+      if (app && !AppIcons.isPortalPickerApp(app) && !seen.has(app)) {
         seen.add(app)
         apps.push(app)
       }

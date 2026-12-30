@@ -11,6 +11,16 @@ import System from 'system';
 // very process: read GSettings instead.
 GLib.setenv('ADW_DISABLE_PORTAL', '1', true);
 
+const BUS_NAME = 'org.freedesktop.impl.portal.desktop.hsx2';
+const OBJECT_PATH = '/org/freedesktop/portal/desktop';
+const CANCELLED = 1;
+const FAILED = 2;
+
+// Set Wayland app_id / X11 WM_CLASS before Adw.init() so the shell and panel
+// recognize picker windows on frame 0 before they are ever mapped.
+GLib.set_prgname(BUS_NAME);
+GLib.set_application_name('File Picker');
+
 const START_US = GLib.get_monotonic_time();
 
 // Keep GTK4/Adwaita/EGL uninitialized at login: xdg-desktop-portal probes this
@@ -43,11 +53,6 @@ if (System.programArgs.includes('--check')) {
     pickerSettings();
     System.exit(0);
 }
-
-const BUS_NAME = 'org.freedesktop.impl.portal.desktop.hsx2';
-const OBJECT_PATH = '/org/freedesktop/portal/desktop';
-const CANCELLED = 1;
-const FAILED = 2;
 
 const method = name => `
     <method name="${name}">

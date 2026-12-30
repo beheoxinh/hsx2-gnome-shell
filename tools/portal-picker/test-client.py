@@ -85,11 +85,15 @@ def uri(name):
 
 folder = {'current_folder': path_bytes(FILES)}
 
-# Click the only item (default view is grid with thumbnails).
+# Click the only item (default view is grid with thumbnails) and verify portal WM_CLASS.
 open_request('OpenFile', 'open_clicked_file', dict(folder))
-if windows('open_clicked_file'):
+found_open = windows('open_clicked_file')
+if found_open:
+    wm_class = subprocess.run(['xprop', '-id', found_open[0], 'WM_CLASS'],
+                              capture_output=True, text=True).stdout.strip()
+    check('wm_class_is_portal_id', 'org.freedesktop.impl.portal.desktop.hsx2' in wm_class, wm_class)
     subprocess.run(['import', '-window', 'root', f'{SHOTS}/open.png'], check=True)
-    xdo('mousemove', '260', '115', 'click', '1')
+    xdo('mousemove', '260', '165', 'click', '1')
     xdo('key', 'alt+o')
     expect('open_clicked_file', 0, [uri('a.txt')])
 
@@ -237,7 +241,7 @@ xdo('key', 'alt+p')
 expect('mouse_back', 0, [GLib.filename_to_uri(RICH, None)])
 
 # Row order in RICH (list view): folders (made here, sub), then b.txt, c.md, pic.png.
-ROW = {'b.txt': 170, 'pic.png': 222}
+ROW = {'b.txt': 210, 'pic.png': 272}
 open_request('OpenFile', 'views', dict(rich))
 xdo('key', 'ctrl+1')
 pump(0.6)
@@ -250,7 +254,7 @@ shot('hidden')
 xdo('key', 'ctrl+h')
 xdo('key', 'ctrl+2')
 shot('grid')
-xdo('mousemove', '950', '28', 'click', '1')
+xdo('mousemove', '1012', '69', 'click', '1')
 pump(0.8)
 shot('hamburger')
 xdo('key', 'Escape')
@@ -267,7 +271,7 @@ typed('renamed')
 xdo('key', 'Return')
 pump(1.0)
 check('rename', os.path.exists(f'{RICH}/renamed.txt') and not os.path.exists(f'{RICH}/b.txt'))
-xdo('mousemove', '300', '206', 'click', '1')
+xdo('mousemove', '300', '242', 'click', '1')
 xdo('key', 'Delete')
 pump(1.5)
 shot('trashed')
@@ -418,14 +422,14 @@ expect('drop_file', 0, [rich_uri('sub/deep-note.txt')])
 open_request('OpenFile', 'folder_shows_files', {'current_folder': path_bytes(f'{RICH}/sub'),
                                                 'directory': GLib.Variant('b', True),
                                                 'accept_label': GLib.Variant('s', '_Pick')})
-xdo('mousemove', '260', '145', 'click', '1')  # click dimmed deep-note.txt to preview it
+xdo('mousemove', '260', '165', 'click', '1')  # click dimmed deep-note.txt to preview it
 shot('folder-with-files')
 xdo('key', 'alt+p')
 expect('folder_shows_files', 0, [rich_uri('sub')])
 
 # Ctrl+Shift+C copies a file path and Ctrl+V jumps straight to it from another folder.
 open_request('OpenFile', 'paste_path', {'current_folder': path_bytes(f'{RICH}/sub')})
-xdo('mousemove', '260', '115', 'click', '1')
+xdo('mousemove', '260', '165', 'click', '1')
 xdo('key', 'ctrl+shift+c')
 pump(0.4)
 xdo('key', 'alt+Up')

@@ -1938,7 +1938,11 @@ export const Panel = GObject.registerClass(
         let current_workspace =
           Utils.DisplayWrapper.getWorkspaceManager().get_active_workspace()
         let windows = current_workspace.list_windows().filter(function (w) {
-          return w.showing_on_its_workspace() && !w.skip_taskbar
+          return (
+            w.showing_on_its_workspace() &&
+            !w.skip_taskbar &&
+            !AppIcons.isPortalPickerWindow(w)
+          )
         })
         windows = global.display.sort_windows_by_stacking(windows)
 

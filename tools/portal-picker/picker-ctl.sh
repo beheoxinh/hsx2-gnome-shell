@@ -14,6 +14,7 @@ STATE=${XDG_STATE_HOME:-$HOME/.local/state}
 PORTAL=$DATA/xdg-desktop-portal/portals/hsx2.portal
 CONF=$CONFIG/xdg-desktop-portal/gnome-portals.conf
 SERVICE=$DATA/dbus-1/services/$NAME.service
+DESKTOP=$DATA/applications/$NAME.desktop
 MARK='# written by hsx2 picker-ctl.sh'
 SYSTEM_CONF=/usr/share/xdg-desktop-portal/gnome-portals.conf
 GTK_ENV=$CONFIG/environment.d/50-hsx2-portal.conf
@@ -39,11 +40,13 @@ install_files() {
         echo "refusing to overwrite your own $CONF" >&2
         exit 1
     fi
-    mkdir -p "${PORTAL%/*}" "${CONF%/*}" "${SERVICE%/*}"
+    mkdir -p "${PORTAL%/*}" "${CONF%/*}" "${SERVICE%/*}" "${DESKTOP%/*}"
     printf '[portal]\nDBusName=%s\nInterfaces=org.freedesktop.impl.portal.FileChooser;\n' \
         "$NAME" > "$PORTAL"
     printf '[D-BUS Service]\nName=%s\nExec=/usr/bin/env GDK_DEBUG=no-portals GTK_USE_PORTAL=0 ADW_DISABLE_PORTAL=1 MALLOC_ARENA_MAX=2 /usr/bin/gjs -m "%s"\n' \
         "$NAME" "$HERE/picker.js" > "$SERVICE"
+    printf '[Desktop Entry]\n%s\nType=Application\nName=File Picker\nIcon=folder-open-symbolic\nExec=/usr/bin/gjs -m "%s"\nStartupWMClass=%s\nNoDisplay=true\n' \
+        "$MARK" "$HERE/picker.js" "$NAME" > "$DESKTOP"
     # A user file replaces the system one, so start from the system one.
     # Written only when it differs: its time tells when the routing changed.
     local conf
@@ -159,9 +162,10 @@ case ${1:-} in
         # Until the next login the running portal still asks for this picker:
         # it must stay able to start.
         if [[ ${2:-} != --later ]]; then
-            rm -f "$PORTAL" "$SERVICE"
+            rm -f "$PORTAL" "$SERVICE" "$DESKTOP"
             reload
         else
+            rm -f "$DESKTOP"
             reload_bus 2>/dev/null || true
         fi
         echo disabled

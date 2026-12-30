@@ -2098,11 +2098,29 @@ export function closeAllWindows(app, monitor) {
     windows[i].delete(global.get_current_time())
 }
 
+export const PORTAL_PICKER_ID = 'org.freedesktop.impl.portal.desktop.hsx2'
+const PORTAL_PICKER_DESKTOP = `${PORTAL_PICKER_ID}.desktop`
+
+// Portal file-picker dialogs are identified via their Wayland app_id / WM_CLASS
+// from frame 0, so filtering here prevents them from ever flashing on the panel.
+export function isPortalPickerWindow(w) {
+  if (!w) return false
+  return (
+    w.get_wm_class?.() === PORTAL_PICKER_ID ||
+    w.get_wm_class_instance?.() === PORTAL_PICKER_ID ||
+    w.get_gtk_application_id?.() === PORTAL_PICKER_ID
+  )
+}
+
+export function isPortalPickerApp(app) {
+  return app?.get_id?.() === PORTAL_PICKER_DESKTOP
+}
+
 // Filter out unnecessary windows, for instance
-// nautilus desktop window.
+// nautilus desktop window or the custom portal file picker.
 export function getInterestingWindows(app, monitor, isolateMonitors) {
   let windows = (app ? app.get_windows() : Utils.getAllMetaWindows()).filter(
-    (w) => !w.skip_taskbar,
+    (w) => !w.skip_taskbar && !isPortalPickerWindow(w),
   )
 
   // When using workspace or monitor isolation, we filter out windows
@@ -2334,7 +2352,9 @@ export class TaskbarSecondaryMenu extends AppMenu.AppMenu {
   _getQuitWindows() {
     const shown = getInterestingWindows(this._app, this.sourceActor.dtpPanel.monitor)
     if (shown.length) return shown
-    return (this._app?.get_windows() ?? []).filter((w) => !w.skip_taskbar)
+    return (this._app?.get_windows() ?? []).filter(
+      (w) => !w.skip_taskbar && !isPortalPickerWindow(w),
+    )
   }
 
   updateQuitItems() {
