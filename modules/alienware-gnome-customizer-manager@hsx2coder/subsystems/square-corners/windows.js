@@ -25,6 +25,7 @@ import Clutter from 'gi://Clutter';
 import Cogl from 'gi://Cogl';
 import GLib from 'gi://GLib';
 import GObject from 'gi://GObject';
+import Graphene from 'gi://Graphene';
 import Meta from 'gi://Meta';
 import Shell from 'gi://Shell';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
@@ -116,9 +117,29 @@ const CornerEffect = GObject.registerClass({
     }
 });
 
+// A Clone takes the whole of what it clones as its paint volume, a clip on it
+// ignored: then any damage anywhere in the window repaints all of the window.
+// This one says it only covers its corner.
+const CornerClone = GObject.registerClass({
+    GTypeName: 'HsxSquareCornerClone',
+}, class CornerClone extends Clutter.Clone {
+    _init() {
+        super._init();
+        this.origin = new Graphene.Point3D();
+        this.side = 0;
+    }
+
+    vfunc_get_paint_volume(volume) {
+        volume.set_origin(this.origin);
+        volume.set_width(this.side);
+        volume.set_height(this.side);
+        return true;
+    }
+});
+
 function cornerPatch(inward) {
     const patch = new Clutter.Actor({clip_to_allocation: true});
-    patch.add_child(new Clutter.Clone());
+    patch.add_child(new CornerClone());
     const effect = new CornerEffect();
     effect.set_uniform_float(effect.get_uniform_location('sq_inward'), 2, inward);
     patch.add_effect(effect);
@@ -134,10 +155,12 @@ function resize(patch, side) {
     effect.queue_repaint();
 }
 
-/** desktop icons and video wallpaper are windows too */
+/** desktop icons and video wallpaper are windows too, known by their title */
+const marked = window => Boolean(window.title?.startsWith('@!'));
+
 function wanted(window) {
     return !window.fullscreen && !window.is_maximized() && !window.is_monitor_sized() &&
-        !window.customJS_ding && !window.title?.startsWith('@!');
+        !window.customJS_ding && !marked(window);
 }
 
 /** whether \`other\`, above, can hide \`window\` */
@@ -184,14 +207,21 @@ export class SquareWindows {
         const actor = window?.get_compositor_private();
         if (!actor || this.#windows.has(window) || SKIP.includes(window.window_type))
             return;
-        const state = {actor, patches: CORNERS.map(cornerPatch), shown: false, covered: false};
+        const state = {actor, patches: CORNERS.map(cornerPatch), shown: false, covered: false,
+            marked: marked(window)};
         this.#windows.set(window, state);
         const sync = () => this.#sync(window);
         const cover = () => this.#queueCover();
         window.connectObject(
             'size-changed', sync,
             'notify::fullscreen', sync,
-            'notify::title', sync,
+            // the mark may come late; other title changes (spinners) do not count
+            'notify::title', () => {
+                if (marked(window) !== state.marked) {
+                    state.marked = !state.marked;
+                    sync();
+                }
+            },
             'position-changed', cover,
             'notify::minimized', cover,
             'workspace-changed', cover,
@@ -239,6 +269,13 @@ export class SquareWindows {
                 patch.set_position(x, y);
                 const clone = patch.first_child;
                 clone.source = source;
+                clone.origin.x = x - source.x;
+                clone.origin.y = y - source.y;
+                if (clone.side !== side) {
+                    clone.side = side;
+                    // the paint volume is cached until a new layout
+                    clone.queue_relayout();
+                }
                 clone.set_position(source.x - x, source.y - y);
             });
         }
@@ -279,7 +316,7 @@ export class SquareWindows {
                 state.covered = covered;
                 this.#show(state);
             }
-            if (!window.minimized && SOLID.includes(window.window_type) && !window.title?.startsWith('@!'))
+            if (!window.minimized && SOLID.includes(window.window_type) && !marked(window))
                 above.push(window);
         }
     }

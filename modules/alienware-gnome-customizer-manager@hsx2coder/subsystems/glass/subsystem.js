@@ -27,6 +27,7 @@ import St from 'gi://St';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 
 import {dropChip, eachChipTarget, surfacesOf, syncChip, tintedStyle} from './logic.js';
+import {BlurRepaint} from './repaint.js';
 import {offeredGlass, onGlassOffered} from '../../../../lib/glassOffers.js';
 
 const KEY_ENABLED = 'glass-menus';
@@ -55,6 +56,7 @@ export class GlassSubsystem {
     #stale = new Set(); // open menus whose content changed
     #chips = new Set(); // tiles and cards being followed
     #unlisten = null;
+    #repaint = new BlurRepaint();
 
     constructor(settings) {
         this.#settings = settings;
@@ -156,7 +158,9 @@ export class GlassSubsystem {
         box.connectObject('destroy', () => {
             this.#surfaces.delete(box);
             this.#stale.delete(box);
+            this.#repaint.forget(box);
         }, this);
+        this.#repaint.follow(box);
         box.connectObject('style-changed', () => this.#tint(box), this);
         // up to the popup itself: whatever paints into a buffer of its own
         for (let widget = box; widget; widget = widget.get_parent()) {
@@ -231,6 +235,7 @@ export class GlassSubsystem {
         for (const [box, {style, applied, redirects, menu}] of this.#surfaces) {
             menu?.disconnectObject(this);
             box.disconnectObject(this);
+            this.#repaint.forget(box);
             for (const [widget, redirect] of redirects)
                 widget.offscreen_redirect = redirect;
             box.remove_effect_by_name(EFFECT);

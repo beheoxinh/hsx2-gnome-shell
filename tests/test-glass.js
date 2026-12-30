@@ -21,6 +21,9 @@ const actor = (classes = '', children = [], pseudo = '') => {
     const set = new Set(classes.split(' ').filter(Boolean));
     const self = {
         pseudo,
+        get style_class() {
+            return [...set].join(' ');
+        },
         has_style_class_name: c => set.has(c),
         has_style_pseudo_class: c => self.pseudo.split(' ').includes(c),
         add_style_class_name: c => set.add(c),

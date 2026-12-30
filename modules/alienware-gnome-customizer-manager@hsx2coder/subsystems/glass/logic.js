@@ -25,8 +25,10 @@ const BARE = ['flat', 'message-close-button', 'message-expand-button'];
 /** Call `visit` with every tile and card under `root`. */
 export function eachChipTarget(root, visit) {
     for (const child of root.get_children()) {
-        if (CHIP_TARGETS.some(c => child.has_style_class_name?.(c)) &&
-            !BARE.some(c => child.has_style_class_name(c)))
+        // one property read: has_style_class_name() for each class costs several
+        // times as much, and this runs on every new layout of an open menu
+        const names = child.style_class?.split(' ');
+        if (names?.some(c => CHIP_TARGETS.includes(c)) && !names.some(c => BARE.includes(c)))
             visit(child);
         eachChipTarget(child, visit);
     }
