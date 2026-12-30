@@ -7,6 +7,7 @@ import {
     clampIntervalSeconds,
     computeMenuState,
     computeUiState,
+    describeSingleFile,
     expandFolderPath,
     formatDuration,
     isSupportedImage,
@@ -197,6 +198,41 @@ export default [
         engine.syncSlots(mixedSpecs);
         assert(engine.getAssignment('HDMI-1').startsWith('/hdmi/'), 'HDMI-1 uses custom folder');
         assert(engine.getAssignment('eDP-1').startsWith('/shared/'), 'eDP-1 uses default fallback');
+    }],
+
+    ['constants: status of the single file source', () => {
+        eq(describeSingleFile('', false, true), 'Choose a picture or video below.', 'nothing picked');
+        eq(describeSingleFile('~/gone.mp4', false, true), 'File not found: ~/gone.mp4', 'missing');
+        eq(describeSingleFile('a.mp4', true, true), 'Showing a.mp4', 'video');
+        assert(describeSingleFile('a.mp4', true, false).includes('is off'), 'video with videos off');
+        eq(describeSingleFile('a.gif', true, false), 'Showing a.gif', 'a GIF still shows its first frame');
+        eq(describeSingleFile('notes.txt', true, true), 'Not a picture or video: notes.txt', 'unsupported');
+    }],
+
+    ['playlist: a monitor plugged in again shows what it showed', () => {
+        const files = ['a.jpg', 'b.jpg', 'c.jpg', 'd.jpg'].map((name, i) => ({path: `/walls/${name}`, name, mtime: i}));
+        const two = [{slotKey: 'HDMI-1', folderPath: '/walls'}, {slotKey: 'eDP-1', folderPath: '/walls'}];
+        for (const changeOnStartup of [false, true]) {
+            const engine = new PlaylistEngine({order: 'shuffle', rng: makeSeededRng(5)});
+            engine.setFolderFiles('/walls', files);
+            const saved = {savedAssignments: {'eDP-1': '/walls/a.jpg'}, changeOnStartup};
+            engine.syncSlots(two, saved);
+            engine.advance(['eDP-1'], two);
+            const shown = engine.getAssignment('eDP-1');
+            engine.syncSlots([two[0]], saved);
+            eq(engine.getAssignment('eDP-1'), null, 'unplugged');
+            engine.syncSlots(two, saved);
+            eq(engine.getAssignment('eDP-1'), shown, `back, changeOnStartup=${changeOnStartup}`);
+        }
+        // gone from the folder meanwhile: another one
+        const engine = new PlaylistEngine({order: 'name-asc'});
+        engine.setFolderFiles('/walls', files);
+        engine.syncSlots(two);
+        const shown = engine.getAssignment('eDP-1');
+        engine.syncSlots([two[0]]);
+        engine.setFolderFiles('/walls', files.filter(f => f.path !== shown));
+        engine.syncSlots(two);
+        assert(engine.getAssignment('eDP-1') && engine.getAssignment('eDP-1') !== shown, 'replaced');
     }],
 
     ['playlist: sorting, dynamic deletion, corrupt quarantine & startup restore', () => {

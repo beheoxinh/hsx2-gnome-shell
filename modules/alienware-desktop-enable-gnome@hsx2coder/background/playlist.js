@@ -77,6 +77,8 @@ export class PlaylistEngine {
         this._lastPicked = new Map();
         /** @type {Map<string, string>} */
         this._assignments = new Map();
+        /** @type {Map<string, string>} what a slot that went away was showing */
+        this._left = new Map();
     }
 
     get order() {
@@ -298,10 +300,13 @@ export class PlaylistEngine {
         const activeKeys = new Set(specs.map(s => s.slotKey));
         const changedSlots = [];
 
-        // Drop slots no longer present.
+        // Drop slots no longer present, remembering their wallpaper for when
+        // the monitor is plugged in again.
         for (const key of Array.from(this._assignments.keys())) {
-            if (!activeKeys.has(key))
+            if (!activeKeys.has(key)) {
+                this._left.set(key, this._assignments.get(key));
                 this._assignments.delete(key);
+            }
         }
 
         // Precompute usable sets per folder for O(1) validation.
@@ -341,13 +346,15 @@ export class PlaylistEngine {
             if (current && !set.has(current))
                 this._assignments.delete(slotKey);
 
-            if (!changeOnStartup && savedAssignments && typeof savedAssignments[slotKey] === 'string') {
-                const candidate = savedAssignments[slotKey];
-                if (set.has(candidate) && (!usedOnOtherSlots.has(candidate) || set.size === 1)) {
-                    this._assignments.set(slotKey, candidate);
-                    usedOnOtherSlots.add(candidate);
-                    changedSlots.push(slotKey);
-                }
+            // what it showed last in this session, else what was saved at login
+            const left = this._left.get(slotKey);
+            this._left.delete(slotKey);
+            const candidate = left ?? (changeOnStartup ? null : savedAssignments?.[slotKey]);
+            if (typeof candidate === 'string' && set.has(candidate) &&
+                (!usedOnOtherSlots.has(candidate) || set.size === 1)) {
+                this._assignments.set(slotKey, candidate);
+                usedOnOtherSlots.add(candidate);
+                changedSlots.push(slotKey);
             }
         }
 

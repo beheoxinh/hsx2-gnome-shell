@@ -23,12 +23,13 @@ import {
     computeUiState,
     describeLive,
     describeLockRow,
+    describeSingleFile,
     expandFolderPath,
     formatDuration,
     parseMonitorFolders,
     serializeMonitorFolders,
 } from './constants.js';
-import {scanFolderAsync} from './scanner.js';
+import {DEFAULT_MAX_FILES, scanFolderAsync} from './scanner.js';
 
 const DING_BUS_NAME = 'com.rastersoft.dingextension';
 const DING_CONTROL_PATH = '/com/rastersoft/dingextension/control';
@@ -325,7 +326,7 @@ export class BackgroundPage {
     _buildLiveGroup() {
         this.liveGroup = new Adw.PreferencesGroup({
             title: 'Videos and Animations',
-            description: 'A still picture shows until playback starts, and whenever a file cannot play. Nothing plays while the screen is off. A GIF costs more memory than the same clip as MP4 or WebM, and a long, large one far more processor.',
+            description: 'A still picture shows until playback starts, and whenever a file cannot play. Nothing plays while the screen is off. MP4 and WebM need less memory than a GIF. A large GIF is converted to video once, in the background, and plays from that copy.',
         });
         const add = row => {
             this.liveGroup.add(row);
@@ -982,9 +983,11 @@ export class BackgroundPage {
 
         if (this._schema.get_string(BG_KEYS.SOURCE) === 'file') {
             const path = expandFolderPath(this._schema.get_string(BG_KEYS.FILE));
-            this._statusRow.subtitle = esc(!path ? 'Choose a picture or video below.'
-                : !GLib.file_test(path, GLib.FileTest.IS_REGULAR) ? `File not found: ${contractPath(path)}`
-                    : `Showing ${GLib.path_get_basename(path)}`);
+            const exists = Boolean(path) && GLib.file_test(path, GLib.FileTest.IS_REGULAR);
+            // a file that is not there is named in full
+            const name = !path ? '' : exists ? GLib.path_get_basename(path) : contractPath(path);
+            this._statusRow.subtitle = esc(describeSingleFile(name, exists,
+                this._schema.get_boolean(BG_KEYS.LIVE_ENABLED)));
             return;
         }
 
@@ -1000,6 +1003,8 @@ export class BackgroundPage {
             } else if (st.monitors?.[0]?.currentName) {
                 lines.push(`Current: ${st.monitors[0].currentName}`);
             }
+            if (st.truncated)
+                lines.push(`A folder holds more: only the first ${DEFAULT_MAX_FILES} files of it are used.`);
             if (st.totalImages === 0) {
                 const hasAnyFolder = Boolean(expandFolderPath(this._schema.get_string(BG_KEYS.FOLDER))) ||
                     Boolean(st.monitors?.some(m => m.folder));

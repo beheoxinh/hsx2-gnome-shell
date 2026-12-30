@@ -342,6 +342,7 @@ export class BackgroundController {
         this._monitorConnectors = [];
         this._loadRetries = new Map();
         this._loggedBad = new Set();
+        this._truncated = new Set();  // folders with more files than are used
         this._lastPublishedStatus = null;
 
         this._signalSubs = [];
@@ -836,6 +837,10 @@ export class BackgroundController {
             this._playlist.setFolderFiles(folderPath, []);
         else
             this._playlist.setFolderFiles(folderPath, result.files);
+        if (result.truncated)
+            this._truncated.add(folderPath);
+        else
+            this._truncated.delete(folderPath);
 
         const specs = this._getSlotSpecs();
         const changeOnStartup = this._settings.get_boolean(BG_KEYS.CHANGE_ON_STARTUP);
@@ -1147,6 +1152,7 @@ export class BackgroundController {
             autoChange,
             multiMonitor,
             totalImages,
+            truncated: [...uniqueFolders].some(f => this._truncated.has(f)),
             monitors,
             singleFile: this._isSingleFile(),
             live: this._hub?.status() ?? null,

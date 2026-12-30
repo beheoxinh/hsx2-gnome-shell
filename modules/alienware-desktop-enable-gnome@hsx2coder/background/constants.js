@@ -122,6 +122,17 @@ export function describeLockRow(lockFile) {
         'Clear it there to show this wallpaper.';
 }
 
+/** Status of the single file source; name: its base name, exists: it is a file */
+export function describeSingleFile(name, exists, liveEnabled) {
+    if (!name)
+        return 'Choose a picture or video below.';
+    if (!exists)
+        return `File not found: ${name}`;
+    if (isVideoName(name))
+        return liveEnabled ? `Showing ${name}` : `${name} does not play: "Play Videos and Animations" is off.`;
+    return isSupportedImage(name) ? `Showing ${name}` : `Not a picture or video: ${name}`;
+}
+
 const SUPPORTED_EXTENSIONS = new Set([
     '.jpg', '.jpeg', '.png', '.webp', '.avif', '.jxl',
     '.bmp', '.tif', '.tiff', '.svg', '.gif',
