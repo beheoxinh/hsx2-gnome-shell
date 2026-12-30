@@ -59,11 +59,11 @@ export async function run({assert, assertEqual}) {
             assertEqual(serializeBookmarks(parseBookmarks(text)), text);
         }],
         ['broken or foreign state falls back to defaults', () => {
-            assertEqual(parseState('nonsense').view, 'list');
-            const state = parseState('{"view":7,"showHidden":true,"folders":[]}');
-            assertEqual(state.view, 'list');
-            assertEqual(state.showHidden, true);
+            same(parseState('nonsense').recentFolders, []);
+            const state = parseState('{"view":7,"recentFolders":["/a"],"folders":[]}');
+            same(state.recentFolders, ['/a']);
             same(state.folders, {});
+            assertEqual(state.view, undefined);
         }],
         ['a dialog reopens where the app was last', () => {
             const state = parseState('{}');
@@ -77,6 +77,16 @@ export async function run({assert, assertEqual}) {
             assertEqual(startFolder({file: '/f/x.txt'}, state, 'app.one', isDir, '/h'), '/f');
             assertEqual(startFolder({folder: '/a/b/../c/'}, state, 'x', isDir, '/h'), '/a/c');
             assertEqual(startFolder({}, parseState('{}'), 'a', isDir, '/h'), '/h');
+        }],
+        ['the start folder preference never overrides what the app asks for', () => {
+            const state = parseState('{}');
+            rememberFolder(state, 'app', '/last');
+            const isDir = path => path !== '/gone';
+            const start = (asked, prefs) => startFolder(asked, state, 'app', isDir, '/h', prefs);
+            assertEqual(start({}, {startIn: 'home'}), '/h');
+            assertEqual(start({}, {startIn: 'fixed', fixed: '/fix'}), '/fix');
+            assertEqual(start({}, {startIn: 'fixed', fixed: '/gone'}), '/h');
+            assertEqual(start({folder: '/asked'}, {startIn: 'fixed', fixed: '/fix'}), '/asked');
         }],
     ];
 }

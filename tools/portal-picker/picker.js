@@ -6,8 +6,17 @@
 import Adw from 'gi://Adw?version=1';
 import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
+import System from 'system';
 
+import {pickerSettings} from '../../lib/filePicker/settings.js';
 import {openPicker} from '../../lib/filePicker/window.js';
+
+// picker-ctl.sh asks this before it routes dialogs here: everything the picker
+// imports and its settings loaded.
+if (System.programArgs.includes('--check')) {
+    pickerSettings();
+    System.exit(0);
+}
 
 // The settings portal is served through the frontend that is waiting for this
 // very process: read GSettings instead.

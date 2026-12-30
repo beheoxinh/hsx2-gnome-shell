@@ -41,6 +41,10 @@ SKIP_KEYS |= {
     # servers and accounts
     (GCM, 'proxy-profiles'),
     (GCM, 'proxy-active-profile'),
+    # written by the file picker itself, or a folder of this machine
+    ('org.gnome.shell.extensions.custom-picker', 'window-width'),
+    ('org.gnome.shell.extensions.custom-picker', 'window-height'),
+    ('org.gnome.shell.extensions.custom-picker', 'start-folder'),
     # what the features wrote down to undo or report their own work
     (GCM, 'keyboard-snapshot'),
     (GCM, 'keyboard-status'),

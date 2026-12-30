@@ -1,0 +1,82 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<schemalist>
+  <schema id="org.gnome.shell.extensions.custom-picker" path="/org/gnome/shell/extensions/custom-picker/">
+    <key name="start-in" type="s">
+      <default>'last'</default>
+      <summary>Where a new dialog opens</summary>
+      <description>last: where the app was last, home: the home folder, fixed: the folder of start-folder. A folder the app asks for always wins.</description>
+    </key>
+    <key name="start-folder" type="s">
+      <default>''</default>
+      <summary>Folder new dialogs open in</summary>
+      <description>Used when start-in is fixed.</description>
+    </key>
+    <key name="remember-view" type="b">
+      <default>true</default>
+      <summary>Keep the changes made in a dialog</summary>
+      <description>View, sorting, hidden files, preview and window size of a closed dialog are written to these settings.</description>
+    </key>
+    <key name="window-width" type="i">
+      <range min="560" max="4000"/>
+      <default>1040</default>
+      <summary>Width of the picker window</summary>
+    </key>
+    <key name="window-height" type="i">
+      <range min="360" max="3000"/>
+      <default>660</default>
+      <summary>Height of the picker window</summary>
+    </key>
+    <key name="view" type="s">
+      <default>'list'</default>
+      <summary>View of the files</summary>
+      <description>list or grid.</description>
+    </key>
+    <key name="sort-column" type="s">
+      <default>'name'</default>
+      <summary>What the files are sorted by</summary>
+      <description>name, size, type or modified.</description>
+    </key>
+    <key name="sort-descending" type="b">
+      <default>false</default>
+      <summary>Sort in reverse order</summary>
+    </key>
+    <key name="folders-first" type="b">
+      <default>true</default>
+      <summary>Show folders before files</summary>
+    </key>
+    <key name="columns" type="as">
+      <default>['size', 'type', 'modified']</default>
+      <summary>Columns of the list view besides the name</summary>
+      <description>Any of size, type and modified.</description>
+    </key>
+    <key name="grid-icon-size" type="i">
+      <range min="48" max="128"/>
+      <default>64</default>
+      <summary>Size of the icons in the grid view</summary>
+    </key>
+    <key name="show-hidden" type="b">
+      <default>false</default>
+      <summary>Show hidden files</summary>
+    </key>
+    <key name="show-preview" type="b">
+      <default>true</default>
+      <summary>Show the preview pane</summary>
+    </key>
+    <key name="thumbnails" type="b">
+      <default>true</default>
+      <summary>Show thumbnails of pictures and documents</summary>
+    </key>
+    <key name="search-subfolders" type="b">
+      <default>false</default>
+      <summary>Search includes subfolders from the start</summary>
+    </key>
+    <key name="show-recent" type="b">
+      <default>true</default>
+      <summary>Show Recent in the sidebar</summary>
+    </key>
+    <key name="show-recent-folders" type="b">
+      <default>true</default>
+      <summary>Show recently used folders in the sidebar</summary>
+    </key>
+  </schema>
+</schemalist>

@@ -279,5 +279,46 @@ pump(1.0)
 xdo('key', 'Escape')
 expect('views', 1)
 
+# The preferences of the settings page, read by the picker for each dialog.
+KEYFILE = f"{os.environ['XDG_CONFIG_HOME']}/glib-2.0/settings/keyfile"
+
+
+def prefer(**values):
+    os.makedirs(os.path.dirname(KEYFILE), exist_ok=True)
+    lines = [f"{key.replace('_', '-')}={value}" for key, value in values.items()]
+    with open(KEYFILE, 'w') as out:
+        out.write('\n'.join(['[org/gnome/shell/extensions/custom-picker]', *lines, '']))
+    pump(1.0)
+
+
+def stored():
+    with open(KEYFILE) as keyfile:
+        return keyfile.read()
+
+
+prefer(start_in="'fixed'", start_folder=f"'{RICH}'")
+open_request('OpenFile', 'pref_start_folder', {})
+typed('c.md')
+xdo('key', 'Return')
+expect('pref_start_folder', 0, [rich_uri('c.md')])
+
+prefer(view="'grid'", grid_icon_size='96', show_preview='false', folders_first='false')
+open_request('OpenFile', 'pref_view', dict(rich))
+shot('pref-grid')
+xdo('key', 'ctrl+1')
+xdo('key', 'Escape')
+expect('pref_view', 1)
+pump(1.0)
+check('view_change_is_remembered', "\nview='list'" in stored(), stored())
+
+prefer(remember_view='false', columns="['modified']")
+open_request('OpenFile', 'pref_forget', dict(rich))
+shot('pref-columns')
+xdo('key', 'ctrl+2')
+xdo('key', 'Escape')
+expect('pref_forget', 1)
+pump(1.0)
+check('view_change_is_not_remembered', "\nview=" not in stored(), stored())
+
 print('FAILED:' if failures else 'ALL PASS', ' '.join(failures))
 sys.exit(1 if failures else 0)

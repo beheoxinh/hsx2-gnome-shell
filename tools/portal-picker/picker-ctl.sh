@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
-# Route this user's portal file dialogs to the prototype picker, and back.
-#   picker-ctl.sh enable | disable | status | log | install-files
+# Route this user's portal file dialogs to the custom picker, and back.
+# The "Custom Picker" page of Window Application Manager runs this.
+#   picker-ctl.sh enable|disable [--later]   (--later: at the next login)
+#   picker-ctl.sh status | log | install-files
 #   picker-ctl.sh force-gtk on|off    (GTK apps too; needs a new login)
 set -euo pipefail
 
@@ -30,14 +32,49 @@ install_files() {
     mkdir -p "${PORTAL%/*}" "${CONF%/*}" "${SERVICE%/*}"
     printf '[portal]\nDBusName=%s\nInterfaces=org.freedesktop.impl.portal.FileChooser;\n' \
         "$NAME" > "$PORTAL"
-    # A user file replaces the system one, so start from the system one.
-    {
-        echo "$MARK"
-        cat "$SYSTEM_CONF"
-        echo 'org.freedesktop.impl.portal.FileChooser=hsx2;'
-    } > "$CONF"
     printf '[D-BUS Service]\nName=%s\nExec=/usr/bin/env GDK_DEBUG=no-portals GTK_USE_PORTAL=0 /usr/bin/gjs -m "%s"\n' \
         "$NAME" "$HERE/picker.js" > "$SERVICE"
+    # A user file replaces the system one, so start from the system one.
+    # Written only when it differs: its time tells when the routing changed.
+    local conf
+    conf=$(echo "$MARK"; cat "$SYSTEM_CONF"; echo 'org.freedesktop.impl.portal.FileChooser=hsx2;')
+    [[ -e $CONF && $(<"$CONF") == "$conf" ]] || printf '%s\n' "$conf" > "$CONF"
+}
+
+# A picker that cannot start would leave apps without any file dialog.
+check_picker() {
+    env GDK_DEBUG=no-portals GTK_USE_PORTAL=0 ADW_DISABLE_PORTAL=1 \
+        /usr/bin/gjs -m "$HERE/picker.js" --check >/dev/null || {
+        echo 'the picker cannot start on this system' >&2
+        exit 1
+    }
+}
+
+remove_conf() {
+    if [[ -e $CONF ]] && grep -qxF "$MARK" "$CONF"; then rm -f "$CONF"; fi
+}
+
+# Has the running portal service read the routing as it is now?
+applied() {
+    local pid age changed
+    pid=$(systemctl --user show -p MainPID --value xdg-desktop-portal.service 2>/dev/null) || return 0
+    [[ ${pid:-0} -gt 0 ]] || return 0   # not running: reads it when it starts
+    age=$(ps -o etimes= -p "$pid") || return 0
+    # a removed file leaves its time on the directory
+    changed=$(stat -c %Y "$CONF" 2>/dev/null || stat -c %Y "${CONF%/*}" 2>/dev/null) || return 0
+    (( $(date +%s) - age >= changed ))
+}
+
+status() {
+    if ! { [[ -e $CONF ]] && grep -qxF "$MARK" "$CONF"; }; then
+        echo disabled
+    elif [[ -e $PORTAL ]] && grep -qF "\"$HERE/picker.js\"" "$SERVICE" 2>/dev/null; then
+        echo enabled
+    else
+        echo broken
+    fi
+    if [[ -e $GTK_ENV ]]; then echo force-gtk on; else echo force-gtk off; fi
+    if applied; then echo active; else echo next-login; fi
 }
 
 force_gtk_on() {
@@ -68,21 +105,34 @@ stop_backend() {
 }
 
 reload() {
-    busctl --user call org.freedesktop.DBus /org/freedesktop/DBus \
-        org.freedesktop.DBus ReloadConfig >/dev/null
+    reload_bus
     stop_backend
     systemctl --user restart xdg-desktop-portal.service
 }
 
+reload_bus() {
+    busctl --user call org.freedesktop.DBus /org/freedesktop/DBus \
+        org.freedesktop.DBus ReloadConfig >/dev/null
+}
+
 case ${1:-} in
     install-files) install_files ;;
-    enable) install_files; reload; echo enabled ;;
+    enable)
+        check_picker
+        install_files
+        if [[ ${2:-} == --later ]]; then reload_bus; else reload; fi
+        echo enabled
+        ;;
     disable)
-        rm -f "$PORTAL" "$SERVICE"
         force_gtk_off
         systemctl --user daemon-reload
-        if [[ -e $CONF ]] && grep -qxF "$MARK" "$CONF"; then rm -f "$CONF"; fi
-        reload
+        remove_conf
+        # Until the next login the running portal still asks for this picker:
+        # it must stay able to start.
+        if [[ ${2:-} != --later ]]; then
+            rm -f "$PORTAL" "$SERVICE"
+            reload
+        fi
         echo disabled
         ;;
     force-gtk)
@@ -94,10 +144,7 @@ case ${1:-} in
         systemctl --user daemon-reload
         echo "force-gtk $2: log out and back in"
         ;;
-    status)
-        if [[ -e $PORTAL && -e $CONF && -e $SERVICE ]]; then echo enabled; else echo disabled; fi
-        if [[ -e $GTK_ENV ]]; then echo force-gtk on; else echo force-gtk off; fi
-        ;;
+    status) status ;;
     log) cat "$STATE/hsx2-picker/requests.log" 2>/dev/null || echo 'no requests yet' ;;
-    *) echo "usage: $0 enable|disable|status|log|install-files|force-gtk on|off" >&2; exit 2 ;;
+    *) echo "usage: $0 enable|disable [--later]|status|log|install-files|force-gtk on|off" >&2; exit 2 ;;
 esac

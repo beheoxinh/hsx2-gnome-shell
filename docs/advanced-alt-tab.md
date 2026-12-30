@@ -501,3 +501,28 @@ Hiệu năng (cửa sổ GTK4, kéo 300 px ≈ 120 khung, 60 Hz, CPU luồng ch�
 CPU mỗi khung nằm trong nhiễu đo (±0,5 ms) so với mốc so sánh; khoảng cách giữa hai khung vẽ giữ 16,7 ms (p50), 3–7 khung quá 25 ms trên 120 ở **mọi** biến thể kể cả `off` (khung đầu của lần kéo). `_centerStep` ~0,3 ms phần lớn là `move_frame` của Mutter; không giữ phím thì chỉ ~20 µs. Mỗi lần kéo `begin` 0,2–1,3 ms, `end` 0,1–0,4 ms. Chưa đo CPU của stock không có bộ extension.
 
 Rò rỉ (30 lần tắt/bật module, mỗi lần một lần kéo, `System.gc()` mỗi 10 lần): `WindowSizing` tạo 31, giải phóng 30 (một cái còn sống); con trỏ ảo tạo 30, giải phóng 30; số handler `grab-op-begin`/`grab-op-end` trên display và `size-changed` trên cửa sổ không đổi (3/3/3 ở lần 10, 20, 30); handler `before-update` của stage về 0 sau mỗi lần kéo; RSS cả shell 373 → 394 → 379 MB, không có xu hướng tăng. Số 3 là tổng mọi module và driver kiểm thử, chưa tách theo module.
+
+## 10. Custom Picker
+
+Hộp thoại mở/lưu file riêng, thay hộp thoại của GNOME cho các app hỏi qua `xdg-desktop-portal`. Code: `lib/filePicker/`, tiến trình chạy `tools/portal-picker/picker.js` (được D-Bus gọi lên khi cần, **không** chạy trong GNOME Shell), trang cài đặt `src/customPicker/prefsPage.js`, schema `…extensions.custom-picker`.
+
+### 10.1 Bật và tắt
+
+Không có khóa `enabled`: bật/tắt là việc `picker-ctl.sh` cài hay gỡ cấu hình portal. Tắt cả module Window Application Manager **không** tắt picker.
+
+| Trong trang cài đặt | Lệnh tương đương |
+|---|---|
+| Use the Custom File Picker → Apply Now | `picker-ctl.sh enable` / `disable` (khởi động lại `xdg-desktop-portal`, đang chia sẻ hoặc ghi màn hình qua portal sẽ dừng) |
+| … → At Next Login | `enable --later` / `disable --later` |
+| GTK Apps Too | `force-gtk on` / `off` (có hiệu lực từ lần đăng nhập sau) |
+| Status | `status` |
+
+`enable` chạy `picker.js --check` trước; picker không khởi động được thì không cài gì. Nút **Test** gửi một yêu cầu `OpenFile` thật qua portal và xem `requests.log` có thêm dòng không.
+
+### 10.2 Cấu hình
+
+`start-in` / `start-folder` (thư mục app yêu cầu luôn được ưu tiên), `remember-view`, `window-width` / `window-height`, `view`, `sort-column`, `sort-descending`, `folders-first`, `columns`, `grid-icon-size`, `show-hidden`, `show-preview`, `thumbnails`, `search-subfolders`, `show-recent`, `show-recent-folders`. Picker đọc cấu hình mỗi lần mở hộp thoại; hộp thoại đang mở không đổi.
+
+### 10.3 Kiểm thử
+
+`tools/portal-picker/test.sh` chạy trên D-Bus, HOME và X server riêng, không đụng phiên đang dùng.

@@ -26,7 +26,7 @@ EOF
 ENV=(env -i PATH=/usr/bin HOME="$T/home" XDG_RUNTIME_DIR="$T/run"
     XDG_CONFIG_HOME="$T/config" XDG_DATA_HOME="$T/data" XDG_STATE_HOME="$T/state"
     XDG_CACHE_HOME="$T/cache" XDG_CURRENT_DESKTOP=GNOME XDG_SESSION_ID=hsx2-test-none
-    GDK_BACKEND=x11 GSETTINGS_BACKEND=memory NO_AT_BRIDGE=1 GTK_A11Y=none
+    GDK_BACKEND=x11 GSETTINGS_BACKEND=keyfile NO_AT_BRIDGE=1 GTK_A11Y=none
     PICKER_FILES="$T/files" PICKER_SHOTS="$SHOTS")
 
 "${ENV[@]}" "$HERE/picker-ctl.sh" install-files
