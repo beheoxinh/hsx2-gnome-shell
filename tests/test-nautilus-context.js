@@ -100,6 +100,21 @@ export default [
         if (!margin || margin !== shell)
             throw new Error(`MARGIN ${margin} != FILES_MARGIN ${shell}`);
     }],
+    ['syncStyle installs only the look-only plugins, and only with integration on', () => {
+        guard();
+        Sync.uninstall();
+        const on = value => ({get_boolean: () => value});
+        if (Sync.syncStyle(moduleDir, on(false)) !== null)
+            throw new Error('installed with integration off');
+        const result = Sync.syncStyle(moduleDir, on(true));
+        const wanted = Sync.PLUGINS.filter(x => x.style).map(x => x.file);
+        if (!wanted.length || `${result.written}` !== `${wanted}` || result.errors.length)
+            throw new Error(`wrote ${result.written}: ${result.errors}`);
+        const others = Sync.PLUGINS.filter(x => !x.style && exists(`${extDir()}/${x.file}`));
+        if (others.length)
+            throw new Error(`also installed ${others.map(x => x.file)}`);
+        Sync.uninstall();
+    }],
     ['rendered plugins are marked, self-contained and valid Python', () => {
         for (const p of Sync.PLUGINS) {
             const src = Sync.renderPlugin(moduleDir, p);

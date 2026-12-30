@@ -188,10 +188,10 @@ function backup(file) {
 }
 
 /**
- * Install or refresh every plugin.
+ * Install or refresh plugins, all of them unless told otherwise.
  * @returns {{changed: boolean, written: string[], backedUp: string[], errors: string[]}}
  */
-export function install(moduleDir) {
+export function install(moduleDir, plugins = PLUGINS) {
     const result = {changed: false, written: [], backedUp: [], errors: []};
     const dir = targetDir();
     try {
@@ -203,7 +203,7 @@ export function install(moduleDir) {
         }
     }
 
-    for (const plugin of PLUGINS) {
+    for (const plugin of plugins) {
         try {
             // Legacy user plugins doing the same job would show a second entry.
             for (const name of plugin.replaces) {
@@ -280,6 +280,18 @@ export function syncIfEnabled(moduleDir, settings = loadSettings(moduleDir)) {
     if (!settings || !settings.get_boolean(INTEGRATION_KEY))
         return null;
     return install(moduleDir);
+}
+
+/**
+ * Just the plugins that change the look, for the glass popups: they reach the
+ * menus of Files also while the desktop module, which syncs the rest, is off.
+ * @returns {object|null} like syncIfEnabled
+ */
+export function syncStyle(moduleDir = Gio.File.new_for_uri(import.meta.url).get_parent(),
+    settings = loadSettings(moduleDir)) {
+    if (!settings || !settings.get_boolean(INTEGRATION_KEY))
+        return null;
+    return install(moduleDir, PLUGINS.filter(plugin => plugin.style));
 }
 
 /** Bring Nautilus in line with the integration switch. */

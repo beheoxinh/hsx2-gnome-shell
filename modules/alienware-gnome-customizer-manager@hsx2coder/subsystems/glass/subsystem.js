@@ -24,6 +24,7 @@
 
 import Clutter from 'gi://Clutter';
 import Meta from 'gi://Meta';
+import GLib from 'gi://GLib';
 import Shell from 'gi://Shell';
 import St from 'gi://St';
 
@@ -34,6 +35,7 @@ import {DesktopMenuBlur} from './desktopMenu.js';
 import {OverviewBackdrop} from './overview.js';
 import {BlurRepaint} from './repaint.js';
 import {offeredGlass, onGlassOffered} from '../../../../lib/glassOffers.js';
+import * as NautilusSync from '../../../alienware-desktop-enable-gnome@hsx2coder/nautilusSync.js';
 
 const KEY_ENABLED = 'glass-menus';
 const KEY_OPACITY = 'glass-opacity';
@@ -54,6 +56,8 @@ const EFFECT = 'hsx2-glass';
 // what is left of the toggles behind an open submenu (GNOME: brightness -0.4)
 const DIMMED_OPACITY = 150;
 const DIM_TIME = 150;
+// the plugin for the menus of Files is looked after once per session
+let filesSynced = false;
 
 export class GlassSubsystem {
     #settings = null;
@@ -66,6 +70,7 @@ export class GlassSubsystem {
     #repaint = new BlurRepaint();
     #backdrop = new OverviewBackdrop();
     #desktopMenu = new DesktopMenuBlur(this.#repaint);
+    #filesId = 0;
 
     constructor(settings) {
         this.#settings = settings;
@@ -93,8 +98,28 @@ export class GlassSubsystem {
         Main.layoutManager.overviewGroup.disconnectObject(this);
         this.#unlisten?.();
         this.#unlisten = null;
+        if (this.#filesId)
+            GLib.source_remove(this.#filesId);
+        this.#filesId = 0;
         this.#release();
         this.#settings = null;
+    }
+
+    // away from the login's own work
+    #queueFiles() {
+        if (filesSynced || this.#filesId)
+            return;
+        this.#filesId = GLib.timeout_add_seconds(GLib.PRIORITY_LOW, 5, () => {
+            this.#filesId = 0;
+            filesSynced = true;
+            try {
+                NautilusSync.syncStyle()?.errors.forEach(
+                    error => console.warn(`[GCM] glass, Files: ${error}`));
+            } catch (e) {
+                logError(e, '[GCM] glass: the plugin for Files');
+            }
+            return GLib.SOURCE_REMOVE;
+        });
     }
 
     #sync() {
@@ -107,6 +132,7 @@ export class GlassSubsystem {
             opacity: this.#settings.get_int(KEY_OPACITY),
         });
         this.#desktopMenu.show(this.#settings.get_int(KEY_DESKTOP_BLUR));
+        this.#queueFiles();
         for (const box of this.#surfaces.keys())
             this.#apply(box);
         this.#adopt();

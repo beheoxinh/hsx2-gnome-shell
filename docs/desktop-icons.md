@@ -161,6 +161,8 @@ prefs › Nautilus Context › "Install into Nautilus" (nautilus-integration)
 extension.js innerEnable() → 5 giây sau: nautilusSync.syncIfEnabled()
   nautilus-integration = true → install() lại để đẩy snapshot mới (sau khi cập nhật extension)
   nautilus-integration = false → không làm gì (không bao giờ tự gỡ)
+  Glass popups đang bật → riêng plugin chỉ đổi giao diện (menu_glass.py) được cài/cập nhật
+  cả khi module Desktop tắt (syncStyle)
 ```
 
 Quy tắc giống nhau ở desktop và Nautilus (kiểm bằng `bash tests/e2e/run-all.sh [--window]`, xem `tests/e2e/README.md`):
