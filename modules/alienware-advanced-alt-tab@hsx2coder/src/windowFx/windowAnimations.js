@@ -17,6 +17,7 @@ import Meta from 'gi://Meta';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 
 import {releaseDelayed} from '../../../../lib/delayedEase.js';
+import {isPortalPickerWindow} from '../../../../lib/filePicker/windowPolicy.js';
 import {REST, pickEffect} from './catalog.js';
 import {enter, leave, resize} from './player.js';
 import {isMove} from './windowMoves.js';
@@ -136,7 +137,7 @@ export class WindowAnimations {
         if (window.customJS_ding || window.is_monitor_sized())
             return false;
         return this._settings.get_boolean('fx-dialogs') ||
-            window.window_type === Meta.WindowType.NORMAL && !window.get_transient_for();
+            window.window_type === Meta.WindowType.NORMAL && !window.get_transient_for() && !isPortalPickerWindow(window);
     }
 
     async _map(actor) {

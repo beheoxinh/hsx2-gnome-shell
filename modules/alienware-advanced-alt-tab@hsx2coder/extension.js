@@ -32,6 +32,7 @@ import * as SwitcherItems from './src/switcherItems.js';
 import * as WindowMenu from './src/windowMenu.js';
 import {WindowFx} from './src/windowFx/windowFx.js';
 import {WindowSizing} from './src/windowSizing/windowSizing.js';
+import {PortalWindowManager} from './src/customPicker/portalWindowManager.js';
 
 import * as Config from 'resource:///org/gnome/shell/misc/config.js';
 import { Extension, gettext as _ } from 'resource:///org/gnome/shell/extensions/extension.js';
@@ -54,6 +55,7 @@ export default class AATWS extends Extension {
         this._dashHidden = false;
         this._windowFx = null;
         this._windowSizing = null;
+        this._portalWindows = null;
     }
 
     enable() {
@@ -112,6 +114,14 @@ export default class AATWS extends Extension {
             this._windowSizing.start();
         } catch (e) {
             logError(e, '[window-sizing]');
+        }
+
+        // orphan (`parent=none`) portal picker dialogs: center over caller, float above, track logical parent
+        try {
+            this._portalWindows = new PortalWindowManager();
+            this._portalWindows.start();
+        } catch (e) {
+            logError(e, '[portal-picker]');
         }
     }
 
@@ -180,6 +190,11 @@ export default class AATWS extends Extension {
         step(() => {
             this._windowSizing?.stop();
             this._windowSizing = null;
+        });
+
+        step(() => {
+            this._portalWindows?.stop();
+            this._portalWindows = null;
         });
     }
 

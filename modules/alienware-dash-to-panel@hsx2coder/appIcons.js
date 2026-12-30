@@ -43,6 +43,13 @@ import { EventEmitter } from 'resource:///org/gnome/shell/misc/signals.js'
 
 import { Hold } from './intellihide.js'
 import { openConfirmDialog } from './confirmDialog.js'
+import {
+  PORTAL_PICKER_ID,
+  PORTAL_PICKER_DESKTOP,
+  isPortalPickerWindow,
+  isPortalPickerApp,
+  effectiveParentWindow,
+} from '../../lib/filePicker/windowPolicy.js'
 import { scanAloneProcesses, stopScopes } from './aloneProcesses.js'
 import { planWorkspaceMoves } from './taskbarMenuLogic.js'
 import { showAppProperty } from '../alienware-desktop-enable-gnome@hsx2coder/appsModify/appProperty.js'
@@ -1006,7 +1013,13 @@ export const TaskbarAppIcon = GObject.registerClass(
     }
 
     _checkIfFocusedApp() {
-      return tracker.focus_app == this.app
+      if (tracker.focus_app == this.app) return true
+      const focused = global.display.focus_window
+      if (isPortalPickerWindow(focused)) {
+        const parent = effectiveParentWindow(focused)
+        if (parent && tracker.get_window_app(parent) == this.app) return true
+      }
+      return false
     }
 
     _checkIfMonitorHasFocus() {
@@ -1284,12 +1297,15 @@ export const TaskbarAppIcon = GObject.registerClass(
     _isFocusedWindow() {
       let focusedWindow = global.display.focus_window
 
-      while (focusedWindow) {
+      for (let depth = 0; focusedWindow && depth < 8; depth++) {
         if (focusedWindow == this.window) {
           return true
         }
 
-        focusedWindow = focusedWindow.get_transient_for()
+        focusedWindow =
+          focusedWindow.get_transient_for() ||
+          focusedWindow._hsx2LogicalParent ||
+          null
       }
 
       return false
@@ -2098,22 +2114,12 @@ export function closeAllWindows(app, monitor) {
     windows[i].delete(global.get_current_time())
 }
 
-export const PORTAL_PICKER_ID = 'org.freedesktop.impl.portal.desktop.hsx2'
-const PORTAL_PICKER_DESKTOP = `${PORTAL_PICKER_ID}.desktop`
-
-// Portal file-picker dialogs are identified via their Wayland app_id / WM_CLASS
-// from frame 0, so filtering here prevents them from ever flashing on the panel.
-export function isPortalPickerWindow(w) {
-  if (!w) return false
-  return (
-    w.get_wm_class?.() === PORTAL_PICKER_ID ||
-    w.get_wm_class_instance?.() === PORTAL_PICKER_ID ||
-    w.get_gtk_application_id?.() === PORTAL_PICKER_ID
-  )
-}
-
-export function isPortalPickerApp(app) {
-  return app?.get_id?.() === PORTAL_PICKER_DESKTOP
+export {
+  PORTAL_PICKER_ID,
+  PORTAL_PICKER_DESKTOP,
+  isPortalPickerWindow,
+  isPortalPickerApp,
+  effectiveParentWindow,
 }
 
 // Filter out unnecessary windows, for instance

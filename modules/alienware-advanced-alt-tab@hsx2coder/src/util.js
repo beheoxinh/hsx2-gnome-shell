@@ -19,6 +19,11 @@ import St from 'gi://St';
 
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 
+import {
+    effectiveParentWindow,
+    isPortalPickerWindow,
+} from '../../../lib/filePicker/windowPolicy.js';
+
 const Gi = imports._gi;
 
 
@@ -167,10 +172,12 @@ export function getWindows(workspace, modals = false) {
         workspace);
     // ... map windows to their parent where appropriate, or leave it if the user wants to list modal windows too...
     return windows.map(w => {
+        if (isPortalPickerWindow(w))
+            return effectiveParentWindow(w);
         return w.is_attached_dialog() && !modals ? w.get_transient_for() : w;
-    // ... and filter out skip-taskbar windows and duplicates
+    // ... and filter out skip-taskbar windows, portal picker windows, and duplicates
     // ... (if modal windows (attached_dialogs) haven't been removed in map function, leave them in the list)
-    }).filter((w, i, a) => (!w.skip_taskbar && a.indexOf(w) === i) || w.is_attached_dialog());
+    }).filter((w, i, a) => w && !isPortalPickerWindow(w) && ((!w.skip_taskbar && a.indexOf(w) === i) || w.is_attached_dialog()));
 }
 
 export function getWindowApp(metaWindow) {

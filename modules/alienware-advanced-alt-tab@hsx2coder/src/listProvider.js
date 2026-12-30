@@ -15,6 +15,10 @@ import * as SystemActions from 'resource:///org/gnome/shell/misc/systemActions.j
 
 import * as Enum from './enum.js';
 import * as Util from './util.js';
+import {
+    isPortalPickerApp,
+    isPortalPickerWindow,
+} from '../../../lib/filePicker/windowPolicy.js';
 
 export class ListProvider {
     constructor(wsp, opt) {
@@ -275,7 +279,7 @@ export class ListProvider {
 
     _getRunningApps() {
         let running = Shell.AppSystem.get_default().get_running(); // AppSystem returns list in MRU order
-        return running.filter(app => this._runningIds.includes(app.get_id()));
+        return running.filter(app => !isPortalPickerApp(app) && this._runningIds.includes(app.get_id()));
     }
 
     _getFavoriteApps() {
@@ -401,7 +405,7 @@ export class ListProvider {
         if (this._filterMonitor)
             windows = windows.filter(w => w.get_monitor() === this._monitorIndex);
 
-        return windows.filter(w => !w.skip_taskbar || (this._opt.INCLUDE_MODALS && w.is_attached_dialog()));
+        return windows.filter(w => !isPortalPickerWindow(w) && (!w.skip_taskbar || (this._opt.INCLUDE_MODALS && w.is_attached_dialog())));
     }
 
     _getRunningAppsIds(stableSequence = false, workspace = null, monitor = null) {
@@ -414,12 +418,16 @@ export class ListProvider {
             winList.sort((a, b) => a.get_stable_sequence() - b.get_stable_sequence());
             winList.forEach(w => {
                 // windows not tracked by any app (e.g. some dialogs) have no app
-                const id = this._getWindowApp(w)?.get_id();
+                const app = this._getWindowApp(w);
+                const id = app && !isPortalPickerApp(app) ? app.get_id() : null;
                 if (id && running.indexOf(id) < 0)
                     running.push(id);
             });
         } else {
-            Shell.AppSystem.get_default().get_running().forEach(a => running.push(a.get_id()));
+            Shell.AppSystem.get_default().get_running().forEach(a => {
+                if (!isPortalPickerApp(a))
+                    running.push(a.get_id());
+            });
         }
         return running;
     }

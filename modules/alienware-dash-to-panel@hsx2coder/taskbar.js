@@ -871,6 +871,7 @@ export const Taskbar = class extends EventEmitter {
         this._appSystem,
         'app-state-changed',
         (_sys, app) => {
+          if (AppIcons.isPortalPickerApp(app)) return
           this._onAppStateChanged(app)
           this._queueRedisplay()
         },
@@ -1484,11 +1485,15 @@ export const Taskbar = class extends EventEmitter {
 
     this._workspaceWindowAddedId = this._lastWorkspace.connect(
       'window-added',
-      () => this._queueRedisplay(),
+      (_ws, win) => {
+        if (!AppIcons.isPortalPickerWindow(win)) this._queueRedisplay()
+      },
     )
     this._workspaceWindowRemovedId = this._lastWorkspace.connect(
       'window-removed',
-      () => this._queueRedisplay(),
+      (_ws, win) => {
+        if (!AppIcons.isPortalPickerWindow(win)) this._queueRedisplay()
+      },
     )
   }
 
@@ -2789,8 +2794,12 @@ export const Taskbar = class extends EventEmitter {
   }
 
   _onFocusWindowChanged() {
-    const win = global.display.focus_window
+    const rawWin = global.display.focus_window
+    const win = AppIcons.isPortalPickerWindow(rawWin)
+      ? AppIcons.effectiveParentWindow(rawWin)
+      : rawWin
     const app = win ? tracker.get_window_app(win) : null
+    if (AppIcons.isPortalPickerApp(app)) return
     const appId = app?.get_id?.()
     if (win) {
       this._mruSeq.set(`w:${win.get_id()}`, ++this._mruCounter)

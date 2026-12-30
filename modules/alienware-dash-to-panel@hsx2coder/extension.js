@@ -132,6 +132,16 @@ export default class DashToPanelExtension extends Extension {
     if (SETTINGS.get_boolean('prefs-opened'))
       SETTINGS.set_boolean('prefs-opened', false)
 
+    // Built-in portal picker filtering hides it unconditionally, so prune any
+    // temporary hidden-apps entry used before the shell reloaded.
+    const hiddenApps = SETTINGS.get_strv('hidden-apps')
+    if (hiddenApps.includes(AppIcons.PORTAL_PICKER_DESKTOP)) {
+      SETTINGS.set_strv(
+        'hidden-apps',
+        hiddenApps.filter((id) => id !== AppIcons.PORTAL_PICKER_DESKTOP),
+      )
+    }
+
     try {
       await PanelSettings.init(SETTINGS)
     } catch (e) {
