@@ -19,7 +19,6 @@ export class ScreenshotBox
     #isDragging = false;
     #dragUpdateId = 0;
     #captureId = 0;
-    #origUpdateRect = null;
 
     constructor(dependencies)
     {
@@ -194,15 +193,17 @@ export class ScreenshotBox
             );
         }
 
-        this.#origUpdateRect = areaSelector._updateSelectionRect.bind(areaSelector);
-        areaSelector._updateSelectionRect = () => {
-            try {
-                this.#origUpdateRect();
-                this.#updateDimensionLabel(areaSelector);
-            } catch (e) {
-                logError(e, '[ScreenshotBox] _updateSelectionRect failed');
-            }
-        };
+        // restored by the manager: putting a bound copy back instead would add
+        // one more wrapper on every enable
+        this.#injectionManager?.overrideMethod(areaSelector, '_updateSelectionRect',
+            original => () => {
+                try {
+                    original.call(areaSelector);
+                    this.#updateDimensionLabel(areaSelector);
+                } catch (e) {
+                    logError(e, '[ScreenshotBox] _updateSelectionRect failed');
+                }
+            });
 
         if (this.#removePreselectedBox) {
             areaSelector.connectObject('drag-started',
@@ -322,11 +323,6 @@ export class ScreenshotBox
 
     #restore()
     {
-        if (this.#areaSelector && this.#origUpdateRect) {
-            this.#areaSelector._updateSelectionRect = this.#origUpdateRect;
-        }
-        this.#origUpdateRect = null;
-
         this.#injectionManager?.clear();
 
         if (!this.#areaSelector)

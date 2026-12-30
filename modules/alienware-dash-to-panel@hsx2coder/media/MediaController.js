@@ -241,6 +241,17 @@ export default class MediaController {
     return Main.panel.statusArea.quickSettings?._mediaSection ?? null;
   }
 
+  // Not the section's _onProxyReady(): that also connects NameOwnerChanged, one
+  // more time on every call.
+  _relistPlayers(section) {
+    section?._proxy?.ListNamesAsync()
+      .then(([names]) => {
+        for (const name of names)
+          if (name.startsWith("org.mpris.MediaPlayer2.")) section._addPlayer(name);
+      })
+      .catch((e) => logError(e, "[MediaController] listing media players"));
+  }
+
   _updateDefaultPlayerVisibility(shouldReset = false) {
     if (!this._settings) return;
     const hide = this._settings.get_boolean("hide-default-player");
@@ -250,14 +261,12 @@ export default class MediaController {
     const qsMedia = this._getQuickSettingsMedia();
 
     if (shouldReset || hide === false) {
-      if (this._injectionManager) {
-        this._injectionManager.clear();
-        this._injectionManager = null;
-      }
-      if (!Main.sessionMode?.isLocked) {
-        if (mediaSection) mediaSection._onProxyReady?.();
-        if (qsMedia) qsMedia._onProxyReady?.();
-      }
+      // nothing was hidden: nothing to bring back
+      if (!this._injectionManager) return;
+      this._injectionManager.clear();
+      this._injectionManager = null;
+      if (!Main.sessionMode?.isLocked)
+        [mediaSection, qsMedia].forEach((section) => this._relistPlayers(section));
       return;
     }
 
