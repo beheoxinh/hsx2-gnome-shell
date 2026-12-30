@@ -5,6 +5,7 @@ import GLib from 'gi://GLib';
 import {
     decoderRanks,
     fitForStyle,
+    gifInfo,
     kindFromHeader,
     mediaKind,
     pauseReason,
@@ -60,6 +61,23 @@ export default [
         eq(kindFromHeader('a.avif', bytes([0, 0, 0, 32], 'ftypavis')), 'animation', 'avif sequence');
         eq(kindFromHeader('a.avif', bytes([0, 0, 0, 32], 'ftypavif')), 'image', 'avif still');
         eq(kindFromHeader('a.gif', new Uint8Array(3)), 'image', 'truncated');
+    }],
+    ['gif: canvas and frame count from the block structure', () => {
+        // 300x2 canvas, 4-colour table; two pictures, one with its own table,
+        // a loop extension and a delay extension whose bytes look like markers
+        const gif = new Uint8Array([
+            ...[...'GIF89a'].map(c => c.charCodeAt(0)),
+            0x2c, 0x01, 0x02, 0x00, 0x81, 0, 0, ...new Array(12).fill(0x2c),
+            0x21, 0xff, 11, ...new Array(11).fill(0x21), 3, 1, 0, 0, 0,
+            0x21, 0xf9, 4, 0x2c, 0x2c, 0x3b, 0, 0,
+            0x2c, 0, 0, 0, 0, 0x2c, 0x01, 2, 0, 0x00, 2, 2, 0x2c, 0x3b, 0,
+            0x2c, 0, 0, 0, 0, 0x2c, 0x01, 2, 0, 0x80, ...new Array(6).fill(0x3b), 2, 1, 0x2c, 0,
+            0x3b,
+        ]);
+        eq(gifInfo(gif), {width: 300, height: 2, frames: 2}, 'gif');
+        eq(gifInfo(gif.subarray(0, 40)).frames, 0, 'cut before the first picture');
+        eq(gifInfo(new Uint8Array(20)), null, 'not a gif');
+        eq(gifInfo(null), null, 'nothing');
     }],
     ['kind and poster: a missing file is a picture without a poster', () => {
         eq(mediaKind('/nonexistent/a.gif'), 'image', 'missing gif');

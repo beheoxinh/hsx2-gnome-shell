@@ -325,7 +325,7 @@ export class BackgroundPage {
     _buildLiveGroup() {
         this.liveGroup = new Adw.PreferencesGroup({
             title: 'Videos and Animations',
-            description: 'A still picture shows until playback starts, and whenever a file cannot play. Nothing plays while the screen is off.',
+            description: 'A still picture shows until playback starts, and whenever a file cannot play. Nothing plays while the screen is off. A GIF costs more memory than the same clip as MP4 or WebM, and a long, large one far more processor.',
         });
         const add = row => {
             this.liveGroup.add(row);
