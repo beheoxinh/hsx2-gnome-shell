@@ -58,6 +58,7 @@ export class AppGridFx {
         // the screen is on its way by itself, and the play that waits for it
         this._waits = false;
         this._pending = null;
+        this._onLeft = null;
         this._token = 0;
         this._dirty = false;
         this._button = new AppsButton();
@@ -124,6 +125,13 @@ export class AppGridFx {
         this._hold = false;
         this._play?.forget();
         this._play = null;
+        this._notifyLeft();
+    }
+
+    _notifyLeft() {
+        const cb = this._onLeft;
+        this._onLeft = null;
+        cb?.();
     }
 
     /**
@@ -132,15 +140,31 @@ export class AppGridFx {
      */
     screenComes(coming) {
         this._waits = coming;
+        if (!coming && this._pending)
+            this._abandon();
     }
 
     /** the screen is there, or was cut short: the icons come now */
     screenCame() {
         this._waits = false;
         const pick = this._pending;
-        if (!pick || !this._started || this._destroyed)
-            return;
         this._pending = null;
+        if (!pick || !this._started || this._destroyed || !Main.overview.visible ||
+            this._controls.searchController?.searchActive) {
+            if (this._dirty && !this._destroyed && this._box) {
+                this._box.opacity = 255;
+                this._dirty = false;
+            }
+            return;
+        }
+        const token = this._token;
+        if (needsPlaces(pick.effect.icons, pick.options) && !this._box.has_allocation()) {
+            this._layout.ensureAllocation().then(() => {
+                if (token === this._token)
+                    this._guarded(() => this._run(pick, false, null));
+            }).catch(e => logError(e, '[windows-fx] Show Apps'));
+            return;
+        }
         this._guarded(() => this._run(pick, false, null));
     }
 
@@ -149,10 +173,12 @@ export class AppGridFx {
      * adjustment only at the end of that: the icons are told now, and go first.
      *
      * @param {number} most - ms they may take
+     * @param {Function} [onDone] - called when the icon close effect ends
      * @returns {number} ms they take
      */
-    screenLeaves(most) {
+    screenLeaves(most, onDone = null) {
         this._waits = false;
+        this._onLeft = null;
         if (!this._started || this._destroyed || this._gesture || !this._shown)
             return 0;
         let time = 0;
@@ -161,6 +187,8 @@ export class AppGridFx {
             // a time the user has set for it is theirs
             time = this._begin(false, this._settings.get_int('fx-apps-close-time') || most);
         });
+        if (time > 0 && this._play?.running)
+            this._onLeft = onDone;
         return time;
     }
 
@@ -260,6 +288,14 @@ export class AppGridFx {
         const params = adj.getStateTransitionParams();
         const {transitioning} = params;
         this._watch();
+        // Dash-to-Panel sets showAppsButton.checked before Main.overview.show(2):
+        // do not start or arm an icon animation while the overview is still hidden.
+        if (!Main.overview.visible) {
+            this._shown = false;
+            if (this._play || this._pending || this._hold)
+                this._abandon();
+            return;
+        }
         if (adj.gestureInProgress) {
             // fingers on the touchpad: GNOME slides the grid, and what comes after the swipe is GNOME's too
             this._gesture = true;
@@ -275,6 +311,10 @@ export class AppGridFx {
         }
         if (target !== this._shown) {
             this._shown = target;
+            // Ignore the brief value=0 dip inside ControlsManager.animateToOverview
+            // while AppScreenFx is taking over the open.
+            if (!target && this._waits && !this._play && !this._pending)
+                return;
             this._begin(target);
         } else if (!transitioning && !this._play?.running) {
             this._settle();
@@ -304,6 +344,7 @@ export class AppGridFx {
         // the grid is where GNOME puts it again, before the next frame
         if (held && !this._destroyed)
             this._controls?.queue_relayout();
+        this._notifyLeft();
     }
 
     /**
@@ -407,6 +448,7 @@ export class AppGridFx {
             this._box.opacity = 0;
             this._dirty = true;
             this._settle();
+            this._notifyLeft();
             return;
         }
         play.reset();
@@ -447,7 +489,7 @@ export class AppGridFx {
         // where the parent of the grid is in the overview at rest: the screen may be on its way
         const [ox, oy] = restPoint(...this._box.get_parent().get_transformed_position());
         const inside = ({x, y, width, height}) => ({x: x - ox, y: y - oy, width, height});
-        return [inside(this._button.rect()), inside(Main.layoutManager.primaryMonitor)];
+        return [inside(this._button.rect()), inside(this._button.monitor())];
     }
 }
 

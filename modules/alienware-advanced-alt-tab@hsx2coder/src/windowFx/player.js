@@ -220,8 +220,10 @@ function bounceBy(actor, {bounce}, mode) {
 function ease(actor, props, opacity, duration, mode = 'EASE_OUT_QUAD', options, onDone) {
     actor.ease({...props, duration, mode: Clutter.AnimationMode[mode]});
     bounceBy(actor, options, mode);
-    // the end is tied to the opacity: it always changes, while a property
-    // that keeps its value may get no transition and stop at once
+    // the end is tied to the opacity: nudge by 1/255 if already equal (e.g. a
+    // solid effect reversed while still at 254) so Clutter always runs `duration`
+    if (actor.opacity === opacity)
+        actor.opacity = opacity === 255 ? 254 : opacity + 1;
     actor.ease({opacity, duration, mode: FADE, onStopped: onDone});
 }
 

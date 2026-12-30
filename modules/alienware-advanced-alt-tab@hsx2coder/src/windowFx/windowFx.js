@@ -87,12 +87,13 @@ export class WindowFx {
             this._screen = new AppScreenFx(this._settings, {
                 coming: on => this._apps?.screenComes(on),
                 came: () => this._apps?.screenCame(),
-                leaving: most => this._apps?.screenLeaves(most) ?? 0,
+                leaving: (most, onDone) => this._apps?.screenLeaves(most, onDone) ?? 0,
             });
             this._screen.start();
         } else if (!screen && this._screen) {
             this._screen.stop();
             this._screen = null;
+            this._apps?.screenComes(false);
         }
         if (apps && !this._apps) {
             this._apps = new AppGridFx(this._settings);

@@ -12,6 +12,28 @@ import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 const SEARCH_LIMIT = 600;
 const SEARCH_DEPTH = 9;
 
+/** The monitor currently showing the overview (Dash-to-Panel may move it off primary). */
+function activeMonitor() {
+    const {monitors, primaryMonitor} = Main.layoutManager;
+    const constraints = Main.overview._overview?.get_constraints?.() ?? [];
+    for (const constraint of constraints) {
+        if (Number.isInteger(constraint.index) && constraint.index >= 0 && monitors[constraint.index])
+            return monitors[constraint.index];
+    }
+    return primaryMonitor;
+}
+
+function onMonitor(actor, monitor) {
+    if (!monitor)
+        return true;
+    const [x, y] = actor.get_transformed_position();
+    const [w, h] = actor.get_transformed_size();
+    const cx = x + w / 2;
+    const cy = y + h / 2;
+    return cx >= monitor.x && cx < monitor.x + monitor.width &&
+        cy >= monitor.y && cy < monitor.y + monitor.height;
+}
+
 export class AppsButton {
     constructor() {
         this._button = null;
@@ -24,6 +46,11 @@ export class AppsButton {
         this._button = null;
     }
 
+    /** The monitor the Show Apps screen is on right now. */
+    monitor() {
+        return activeMonitor();
+    }
+
     /**
      * The button as a rectangle of the stage, with the overview at rest: a
      * point at the bottom of the monitor when there is none.
@@ -31,7 +58,7 @@ export class AppsButton {
     rect() {
         const button = this._find();
         if (!button) {
-            const {x, y, width, height} = Main.layoutManager.primaryMonitor;
+            const {x, y, width, height} = activeMonitor();
             return {x: x + width / 2, y: y + height - 1, width: 1, height: 1};
         }
         return restRect(button);
@@ -44,25 +71,35 @@ export class AppsButton {
     }
 
     _find() {
-        if (this._button?.mapped)
+        const monitor = activeMonitor();
+        if (this._button?.mapped && onMonitor(this._button, monitor))
             return this._button;
         this.forget();
         const {layoutManager} = Main;
         const skip = new Set([layoutManager.overviewGroup, global.window_group]);
         const queue = [...layoutManager.uiGroup.get_children().map(actor => [actor, 1])];
         let seen = 0;
+        let fallback = null;
         while (queue.length && seen < SEARCH_LIMIT) {
             const [actor, depth] = queue.shift();
             seen++;
             if (skip.has(actor) || !actor.visible)
                 continue;
             if (actor instanceof St.Button && actor.has_style_class_name('show-apps') && actor.mapped) {
-                this._button = actor;
-                actor.connectObject('destroy', () => (this._button = null), this);
-                return actor;
+                if (onMonitor(actor, monitor)) {
+                    this._button = actor;
+                    actor.connectObject('destroy', () => (this._button = null), this);
+                    return actor;
+                }
+                fallback ??= actor;
             }
             if (depth < SEARCH_DEPTH)
                 queue.push(...actor.get_children().map(child => [child, depth + 1]));
+        }
+        if (fallback) {
+            this._button = fallback;
+            fallback.connectObject('destroy', () => (this._button = null), this);
+            return fallback;
         }
         // the button of the dash of the overview, when it is on show
         const stock = Main.overview.dash?.showAppsButton;

@@ -18,11 +18,16 @@ import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 
 // a whole screen needs more than a menu: at the default 30, GNOME's lock screen (90)
 const BLUR_FACTOR = 3;
-// A wallpaper drawn exactly as it is came out of the blur empty on one monitor,
-// in most openings and not all: the overview was plain there. Scaled by this
-// much it never did. Probably because Mutter then paints all of it, not only what
-// lies on the view being painted, while the blur takes its picture once and
-// keeps it (measured on Mutter 50, the reason not read in its source).
+// Shell.BlurEffect in ACTOR mode expands the actor's paint volume by its blur
+// radius (up to 90 px) and caches the first offscreen paint in actor_fb until
+// ACTOR_DIRTY. Without a clipping parent, a monitor's holder intersects the
+// adjacent monitor's StageView; and when MetaBackgroundActor is untransformed
+// (scale 1, rotation 0), MetaBackgroundContent clips painting to the current
+// StageView's redraw_clip — empty on the adjacent view, or partial during
+// clipped redraws / pure-translation animations — caching a blank FBO so the
+// overview stays solid theme colour. Wrapping each holder in a monitor-clipped
+// parent stops cross-monitor paints/bleed, and scaling the wallpaper actor by
+// 1.001 (centred) keeps meta_actor_is_untransformed() false under all redraws.
 const NOT_AS_IT_IS = 1.001;
 
 export class OverviewBackdrop {
@@ -42,11 +47,14 @@ export class OverviewBackdrop {
             return;
         }
         const group = Main.layoutManager.overviewGroup;
+        const keepBottom = () => group.set_child_below_sibling(this.#layer, null);
         this.#layer = new St.Widget({name: 'hsx2GlassBackdrop'});
         group.insert_child_at_index(this.#layer, 0);
         // the top bar, hidden, moves itself to the bottom of the group too
-        group.connectObject('child-added', () => group.set_child_below_sibling(this.#layer, null), this);
+        group.connectObject('child-added', keepBottom, this);
+        Main.overview.connectObject('showing', keepBottom, this);
         Main.layoutManager.connectObject('monitors-changed', () => this.#build(), this);
+        St.ThemeContext.get_for_stage(global.stage).connectObject('notify::scale-factor', () => this.#style(), this);
         this.#build();
     }
 
@@ -54,7 +62,9 @@ export class OverviewBackdrop {
         if (!this.#layer)
             return;
         Main.layoutManager.overviewGroup.disconnectObject(this);
+        Main.overview.disconnectObject(this);
         Main.layoutManager.disconnectObject(this);
+        St.ThemeContext.get_for_stage(global.stage).disconnectObject(this);
         this.#empty();
         this.#layer.destroy();
         this.#layer = null;
@@ -71,18 +81,25 @@ export class OverviewBackdrop {
     #build() {
         this.#empty();
         Main.layoutManager.monitors.forEach(({x, y, width, height}, monitorIndex) => {
-            const holder = new St.Widget({x, y, width, height, clip_to_allocation: true});
+            // clip_to_allocation on the parent stops the blur's expanded paint
+            // volume from reaching across the seam into an adjacent monitor
+            const clip = new St.Widget({x, y, width, height, clip_to_allocation: true});
+            const holder = new St.Widget({width, height, clip_to_allocation: true});
             holder._hsx2Still = true;
             const blur = new Shell.BlurEffect({mode: Shell.BlurMode.ACTOR, brightness: 1});
             holder.add_effect(blur);
             // every actor the manager makes, one per change of wallpaper
-            holder.connect('child-added', (_holder, actor) => actor.set_scale(NOT_AS_IT_IS, NOT_AS_IT_IS));
+            holder.connect('child-added', (_holder, actor) => {
+                actor.set_pivot_point(0.5, 0.5);
+                actor.set_scale(NOT_AS_IT_IS, NOT_AS_IT_IS);
+            });
             this.#managers.push(new Background.BackgroundManager(
                 {container: holder, monitorIndex, controlPosition: false}));
+            clip.add_child(holder);
             const shade = new St.Widget({x, y, width, height});
             this.#blurs.push(blur);
             this.#shades.push(shade);
-            this.#layer.add_child(holder);
+            this.#layer.add_child(clip);
             this.#layer.add_child(shade);
         });
         this.#style();

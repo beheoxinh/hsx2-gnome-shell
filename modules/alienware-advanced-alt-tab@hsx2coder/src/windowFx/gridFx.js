@@ -218,7 +218,7 @@ export class Play {
             return false;
         // one clock for the end of all the icons
         const timeline = new Clutter.Timeline({actor: box,
-            duration: Math.round((ends + MARGIN) * St.Settings.get().slow_down_factor)});
+            duration: Math.max(1, Math.round((ends + MARGIN) * St.Settings.get().slow_down_factor))});
         this._timeline = timeline;
         timeline.connect('completed', () => {
             if (this._timeline !== timeline)

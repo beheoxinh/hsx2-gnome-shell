@@ -90,13 +90,14 @@ export class AppScreenFx {
         this._controls = null;
         this._adj = null;
         this._patched = [];
-        // the effect that runs: {leaving, pick, seed, done, told, actor, token, wait, guard}
+        // the effect that runs: {leaving, pick, seed, done, told, actor, token, wait, idle, guard}
         this._run = null;
         // the desktop below a screen that comes or, for some effects, goes
         this._desktopActor = null;
         this._backdrop = null;
         // the picture of a screen that goes
         this._screen = null;
+        this._reopenApps = false;
         this._token = 0;
         this._started = false;
         // the overview is destroyed at shutdown, before anything is told
@@ -149,6 +150,7 @@ export class AppScreenFx {
             this._measureDesktop();
         }
         this._button.forget(this._destroyed);
+        this._reopenApps = false;
         this._controls = this._adj = this._run = this._desktopActor = this._backdrop = this._screen = null;
     }
 
@@ -159,6 +161,7 @@ export class AppScreenFx {
 
     _onDestroyed() {
         this._destroyed = true;
+        this._reopenApps = false;
         this._token++;
         this._disarm(this._run);
         this._run = null;
@@ -215,6 +218,12 @@ export class AppScreenFx {
     }
 
     _open(stock, state, callback) {
+        // Re-opened while closing from APP_GRID: GNOME's _hideDone() hardcodes
+        // WINDOW_PICKER when _shown flipped back during HIDING; restore APP_GRID.
+        if (this._reopenApps) {
+            this._reopenApps = false;
+            state = ControlsState.APP_GRID;
+        }
         const pick = state === ControlsState.APP_GRID ? this._choose(false) : null;
         // what is left of a way out ends here, GNOME is past it
         this._finish(false);
@@ -242,6 +251,17 @@ export class AppScreenFx {
             this._hooks.coming(false);
             return stock(callback);
         }
+        // Uncheck the stock Show Apps button right away so Dash-to-Panel syncs
+        // its taskbar buttons and a second click during the icon-close wait is
+        // not swallowed as a no-op.
+        const prevIgnore = this._controls._ignoreShowAppsButtonToggle;
+        try {
+            this._controls._ignoreShowAppsButtonToggle = true;
+            if (this._controls.dash?.showAppsButton)
+                this._controls.dash.showAppsButton.checked = false;
+        } finally {
+            this._controls._ignoreShowAppsButtonToggle = prevIgnore;
+        }
         const done = () => {
             stock(callback);
             // GNOME's way back is done as it starts: the state, then the end of its transition
@@ -263,13 +283,35 @@ export class AppScreenFx {
      */
     _start(pick, leaving, done, taken = null) {
         const seed = taken?.seed ?? Math.floor(Math.random() * 1000);
-        const run = {leaving, pick, seed, done, told: false, actor: null, token: ++this._token, wait: 0, guard: 0};
+        const run = {leaving, pick, seed, done, told: false, actor: null, token: ++this._token, wait: 0, idle: 0, guard: 0};
         this._run = run;
         global.stage.connectObject('before-update', () => this._watch(), this);
-        // the icons go before the screen; turned back half way, it goes at once
-        const first = leaving ? this._hooks.leaving(ICONS_CAP) : 0;
-        const wait = taken ? 0 : first;
         const slow = St.Settings.get().slow_down_factor;
+        const scheduleDepart = () => {
+            if (this._run !== run || run.told || run.idle)
+                return;
+            if (run.wait) {
+                GLib.source_remove(run.wait);
+                run.wait = 0;
+            }
+            // High-priority idle runs before the next frame so halting an open
+            // shader or finishing icons never flashes an un-animated frame.
+            run.idle = GLib.idle_add(GLib.PRIORITY_HIGH, () => {
+                run.idle = 0;
+                if (this._run !== run || run.told)
+                    return GLib.SOURCE_REMOVE;
+                try {
+                    this._depart(run, taken);
+                } catch (e) {
+                    logError(e, '[windows-fx] Show Apps screen');
+                    this._finish();
+                }
+                return GLib.SOURCE_REMOVE;
+            });
+        };
+        // the icons go before the screen; turned back half way, it goes at once
+        const first = leaving ? this._hooks.leaving(ICONS_CAP, taken ? null : scheduleDepart) : 0;
+        const wait = taken ? 0 : first;
         run.guard = GLib.timeout_add(GLib.PRIORITY_DEFAULT, Math.round((wait + pick.time) * slow) + GUARD, () => {
             run.guard = 0;
             console.warn(`[windows-fx] Show Apps screen effect did not end, given up: ${pick.id}`);
@@ -281,15 +323,14 @@ export class AppScreenFx {
             this._play(run, taken);
             return;
         }
-        // never inside GNOME's own call for the way out: it is not done with that yet
-        run.wait = GLib.timeout_add(GLib.PRIORITY_DEFAULT, Math.round(wait * slow), () => {
+        if (wait <= 0) {
+            scheduleDepart();
+            return;
+        }
+        // Fallback in case the icon play does not invoke scheduleDepart itself
+        run.wait = GLib.timeout_add(GLib.PRIORITY_DEFAULT, Math.round((wait + 150) * slow), () => {
             run.wait = 0;
-            try {
-                this._depart(run, taken);
-            } catch (e) {
-                logError(e, '[windows-fx] Show Apps screen');
-                this._finish();
-            }
+            scheduleDepart();
             return GLib.SOURCE_REMOVE;
         });
     }
@@ -305,6 +346,7 @@ export class AppScreenFx {
         const look = {
             opacity: group.opacity, scale_x: group.scale_x, scale_y: group.scale_y,
             translation_x: group.translation_x, translation_y: group.translation_y,
+            rotation_angle_z: group.rotation_angle_z,
         };
         group.set({...REST, opacity: 255});
         const screen = this._snapshot();
@@ -332,18 +374,20 @@ export class AppScreenFx {
         const children = uiGroup.get_children();
         const above = children.slice(children.indexOf(overviewGroup) + 1)
             .filter(actor => actor.visible && actor.opacity)
-            .map(actor => [actor, actor.opacity]);
+            .map(actor => [actor, actor.get_opacity_override()]);
         const [width, height] = global.stage.get_size();
         const scale = Math.max(...Main.layoutManager.monitors.map(m => global.display.get_monitor_scale(m.index)));
         let content;
         try {
+            // opacity_override hides actors for the capture without cancelling
+            // any running opacity transitions on panels or notifications
             for (const [actor] of above)
-                actor.opacity = 0;
+                actor.set_opacity_override(0);
             content = global.stage.paint_to_content(new Mtk.Rectangle({x: 0, y: 0, width, height}),
                 scale, global.stage.get_color_state(), Clutter.PaintFlag.NO_CURSORS);
         } finally {
-            for (const [actor, opacity] of above)
-                actor.opacity = opacity;
+            for (const [actor, prev] of above)
+                actor.set_opacity_override(prev);
         }
         return new Clutter.Actor({name: 'hsxScreenPicture', width, height, content});
     }
@@ -360,7 +404,7 @@ export class AppScreenFx {
             seed,
             pivot: fromButton ? [centre[0] / width, centre[1] / height] : undefined,
             origin: fromButton ? centre : undefined,
-            lampTarget: () => [button, Main.layoutManager.primaryMonitor],
+            lampTarget: () => [button, this._button.monitor()],
             onDone: () => this._ended(token),
         };
         if (!leaving || pick.effect.behind)
@@ -378,7 +422,7 @@ export class AppScreenFx {
 
     /** the timers of a run */
     _disarm(run) {
-        for (const name of ['wait', 'guard']) {
+        for (const name of ['wait', 'idle', 'guard']) {
             if (run?.[name]) {
                 GLib.source_remove(run[name]);
                 run[name] = 0;
@@ -435,6 +479,7 @@ export class AppScreenFx {
         if (!run || Main.overview._shown === !run.leaving)
             return;
         if (run.leaving) {
+            this._reopenApps = true;
             this._finish();
             return;
         }

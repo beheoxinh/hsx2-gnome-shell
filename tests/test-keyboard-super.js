@@ -13,9 +13,9 @@ function eq(a, b, msg) {
         throw new Error(`${msg}: ${JSON.stringify(a)} !== ${JSON.stringify(b)}`);
 }
 
-function fakeOverview(visible) {
+function fakeOverview(visible, closing = false) {
     const calls = {hide: 0, showApps: 0};
-    return {calls, visible, hide: () => calls.hide++, showApps: () => calls.showApps++};
+    return {calls, visible, closing, hide: () => calls.hide++, showApps: () => calls.showApps++};
 }
 
 const OVERLAY = ['superToAppGridDisable', 'superToAppGridEnable', 'doubleSuperToAppGridEnable',
@@ -57,6 +57,9 @@ export default [
         const b = fakeOverview(true);
         eq(superAppGridPress(b, false), 'hide', 'visible overview');
         eq(b.calls, {hide: 1, showApps: 0}, 'hidden');
+        const c = fakeOverview(true, true);
+        eq(superAppGridPress(c, false), 'apps', 'closing overview re-opens apps');
+        eq(c.calls, {hide: 0, showApps: 1}, 're-opened while closing');
     }],
     ['WorkspaceControl call order', () => {
         const t = setup({'overlay-key': true, 'keyboard-super-appgrid': true});

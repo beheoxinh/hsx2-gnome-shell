@@ -3,14 +3,14 @@
 // GNOME 50) ignores Super while sticky keys are on; this one does the same.
 
 /**
- * @param {{visible: boolean, hide(): void, showApps(): void}} overview
+ * @param {{visible: boolean, closing?: boolean, hide(): void, showApps(): void}} overview
  * @param {boolean} stickyKeys
  * @returns {'ignored'|'hide'|'apps'}
  */
 export function superAppGridPress(overview, stickyKeys) {
     if (stickyKeys)
         return 'ignored';
-    if (overview.visible) {
+    if (overview.visible && !overview.closing) {
         overview.hide();
         return 'hide';
     }
