@@ -136,6 +136,15 @@ export default [
         eq(describeLockRow('/home/u/Pictures/a.jpg').startsWith('The lock screen has its own file, a.jpg,'), true,
             'own file');
     }],
+    // The desktop icons' module replaces global.get_window_actors() to leave out
+    // the icons' windows. Looked up through it the videos were never put under
+    // them, and one replaced the panels and icons of a whole screen.
+    ['hub: finds the icon windows past the replaced window list', () => {
+        const [, bytes] = GLib.file_get_contents('lib/liveWallpaper/hub.js');
+        const source = new TextDecoder().decode(bytes);
+        eq(/global\.get_window_actors\(\)\s*\./.test(source), false, 'reads the filtered list');
+        eq(source.includes('global.display.list_all_windows()'), true, 'reads every window');
+    }],
     ['scanner: videos only when asked', async () => {
         const dir = GLib.dir_make_tmp('aw-live-XXXXXX');
         const names = ['a.png', 'b.mp4', 'c.txt', 'd.webm'];
