@@ -3,7 +3,9 @@
  * notification banners, system dialogs, the window and workspace switchers, the
  * dock's window previews and the app folders (logic.js, surfacesOf), plus what
  * the suite's fans offer (lib/glassOffers.js). The overview gets a blurred
- * wallpaper to be glass over (overview.js).
+ * wallpaper to be glass over (overview.js). The menus on the desktop have an
+ * opacity and a blur of their own, whether the desktop icons draw them
+ * (desktopMenu.js) or the Shell does (its background menu).
  *
  * The shell theme keeps colour, border and shape: only the alpha of its own
  * popup colour changes, and a background blur is added behind the popup. Some
@@ -28,6 +30,7 @@ import St from 'gi://St';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 
 import {dropChip, eachChipTarget, surfacesOf, syncChip, tintedStyle} from './logic.js';
+import {DesktopMenuBlur} from './desktopMenu.js';
 import {OverviewBackdrop} from './overview.js';
 import {BlurRepaint} from './repaint.js';
 import {offeredGlass, onGlassOffered} from '../../../../lib/glassOffers.js';
@@ -35,6 +38,8 @@ import {offeredGlass, onGlassOffered} from '../../../../lib/glassOffers.js';
 const KEY_ENABLED = 'glass-menus';
 const KEY_OPACITY = 'glass-opacity';
 const KEY_BLUR = 'glass-blur';
+const KEY_DESKTOP_OPACITY = 'glass-desktop-opacity';
+const KEY_DESKTOP_BLUR = 'glass-desktop-blur';
 
 // where pop-ups are added; the banner bin has no public name
 const containers = () => [Main.uiGroup, Main.layoutManager.modalDialogGroup,
@@ -60,6 +65,7 @@ export class GlassSubsystem {
     #unlisten = null;
     #repaint = new BlurRepaint();
     #backdrop = new OverviewBackdrop();
+    #desktopMenu = new DesktopMenuBlur(this.#repaint);
 
     constructor(settings) {
         this.#settings = settings;
@@ -67,7 +73,7 @@ export class GlassSubsystem {
 
     start() {
         const sync = () => this.#sync();
-        for (const key of [KEY_ENABLED, KEY_OPACITY, KEY_BLUR])
+        for (const key of [KEY_ENABLED, KEY_OPACITY, KEY_BLUR, KEY_DESKTOP_OPACITY, KEY_DESKTOP_BLUR])
             this.#settings.connectObject(`changed::${key}`, sync, this);
         // a theme (re)load changes the colour the alpha is applied to
         St.ThemeContext.get_for_stage(global.stage).connectObject('changed', sync, this);
@@ -100,6 +106,7 @@ export class GlassSubsystem {
             radius: this.#settings.get_int(KEY_BLUR),
             opacity: this.#settings.get_int(KEY_OPACITY),
         });
+        this.#desktopMenu.show(this.#settings.get_int(KEY_DESKTOP_BLUR));
         for (const box of this.#surfaces.keys())
             this.#apply(box);
         this.#adopt();
@@ -164,7 +171,8 @@ export class GlassSubsystem {
 
     #prepare(actor, {box, menu}) {
         // style: what the popup had by itself; applied: that plus the glass
-        const before = {style: box.get_style(), applied: null, busy: false, redirects: [], menu};
+        const before = {style: box.get_style(), applied: null, busy: false, redirects: [], menu,
+            desktop: actor.has_style_class_name?.('background-menu')};
         before.applied = before.style;
         this.#surfaces.set(box, before);
         box.connectObject('destroy', () => {
@@ -173,7 +181,7 @@ export class GlassSubsystem {
             menu?.disconnectObject(this);
             this.#surfaces.delete(box);
             this.#stale.delete(box);
-            this.#repaint.forget(box);
+            this.#repaint.forget(box, true);
         }, this);
         this.#repaint.follow(box);
         box.connectObject('style-changed', () => this.#tint(box), this);
@@ -212,7 +220,8 @@ export class GlassSubsystem {
             box.add_effect_with_name(EFFECT, effect);
         }
         const {scaleFactor} = St.ThemeContext.get_for_stage(global.stage);
-        effect.radius = this.#settings.get_int(KEY_BLUR) * scaleFactor;
+        const key = this.#surfaces.get(box).desktop ? KEY_DESKTOP_BLUR : KEY_BLUR;
+        effect.radius = this.#settings.get_int(key) * scaleFactor;
     }
 
     #tint(box) {
@@ -228,7 +237,8 @@ export class GlassSubsystem {
         box.set_style(before.style);
         const {red, green, blue, alpha} = box.get_theme_node().get_background_color();
         before.applied = alpha
-            ? tintedStyle(before.style, {red, green, blue}, this.#settings.get_int(KEY_OPACITY))
+            ? tintedStyle(before.style, {red, green, blue},
+                this.#settings.get_int(before.desktop ? KEY_DESKTOP_OPACITY : KEY_OPACITY))
             : before.style;
         box.set_style(before.applied);
         before.busy = false;
@@ -236,6 +246,7 @@ export class GlassSubsystem {
 
     #release() {
         this.#backdrop.hide();
+        this.#desktopMenu.hide();
         if (this.#adoptId)
             unlater(this.#adoptId);
         if (this.#chipsId)

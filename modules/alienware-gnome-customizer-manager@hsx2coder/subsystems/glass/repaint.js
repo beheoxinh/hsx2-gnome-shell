@@ -51,11 +51,16 @@ export class BlurRepaint {
         this.#toggle(box);
     }
 
-    forget(box) {
+    /**
+     * @param {boolean} [destroyed] the widget is going away and drops its effects
+     *   itself: removing one then makes Clutter complain
+     */
+    forget(box, destroyed = false) {
         if (!this.#boxes.delete(box))
             return;
         box.disconnectObject(this);
-        box.remove_effect_by_name(EFFECT);
+        if (!destroyed)
+            box.remove_effect_by_name(EFFECT);
         this.#shown.delete(box);
         this.#asked.delete(box);
         if (!this.#asked.size && this.#laterId) {

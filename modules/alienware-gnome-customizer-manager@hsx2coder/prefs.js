@@ -218,6 +218,8 @@ export const PAGES = [
                     ['glass-menus', 'Glass effect', null, 'b'],
                     ['glass-opacity', 'Opacity', 'Percent; lower shows more of what is behind', 'spin:20:100', 'glass-menus'],
                     ['glass-blur', 'Blur', 'Radius in pixels (0 = none); three times that behind the overview', 'spin:0:100', 'glass-menus'],
+                    ['glass-desktop-opacity', 'Desktop menu opacity', 'The right-click menu on the desktop and on its icons', 'spin:20:100', 'glass-menus'],
+                    ['glass-desktop-blur', 'Desktop menu blur', 'Radius in pixels (0 = none)', 'spin:0:100', 'glass-menus'],
                 ],
             },
             {

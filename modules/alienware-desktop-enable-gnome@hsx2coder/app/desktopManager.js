@@ -49,6 +49,7 @@ const LocalFileOps = imports.localFileOps;
 const NewNames = imports.newNames;
 const CutIcon = imports.cutIcon;
 const Captions = imports.captions;
+const MenuGlass = imports.menuGlass;
 const GitStatus = imports.gitStatus;
 const GitEmblems = imports.gitEmblems;
 
@@ -268,6 +269,7 @@ var DesktopManager = class {
         Gtk.StyleContext.add_provider_for_screen(Gdk.Screen.get_default(), cssProvider, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION);
         cssProvider = undefined;
         this._configureSelectionColor();
+        this._menuGlass = new MenuGlass.MenuGlass(codePath);
         this._createDesktopBackgroundMenu();
         this._captionPlacesId = 0;
         this.captions = new Captions.Captions({
