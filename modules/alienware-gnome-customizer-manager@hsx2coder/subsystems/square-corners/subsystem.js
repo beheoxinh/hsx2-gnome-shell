@@ -12,7 +12,7 @@ import GLib from 'gi://GLib';
 import St from 'gi://St';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 
-import {setSquareShell} from '../../../../lib/windowShape.js';
+import {setSquareShell, setSquareWindows} from '../../../../lib/windowShape.js';
 import {addBlock, stripBlock, BEGIN} from './logic.js';
 import {SquareWindows} from './windows.js';
 
@@ -50,6 +50,7 @@ export class SquareCornersSubsystem {
     stop() {
         this.#windows?.disable();
         this.#windows = null;
+        setSquareWindows(false);
         this.#interface?.disconnectObject(this);
         this.#settings?.disconnectObject(this);
         if (!Main.sessionMode.isLocked) {
@@ -70,6 +71,7 @@ export class SquareCornersSubsystem {
             this.#windows.disable();
             this.#windows = null;
         }
+        setSquareWindows(on);
     }
 
     #syncShell() {

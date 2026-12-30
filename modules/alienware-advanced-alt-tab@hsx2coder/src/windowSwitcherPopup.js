@@ -28,6 +28,7 @@ import * as ListProvider from './listProvider.js';
 import * as SwitcherList from './switcherList.js';
 import * as Util from './util.js';
 import * as WindowMenu from './windowMenu.js';
+import {holdPreviews} from '../../../lib/windowShape.js';
 
 let GroupModeLabel;/* = ['',
     _('NONE'),
@@ -305,6 +306,8 @@ export const WindowSwitcherPopup = {
 
         if (this._firstRun) {
             this._pushModalCustom();
+            // the previews include windows that others hide
+            this._releasePreviews ??= holdPreviews();
 
             // Update run-time variables
             const externalTrigger = this.CHCE_TRIGGERED !== undefined ? this.CHCE_TRIGGERED : this._externalTrigger; // backward compatibility
@@ -793,6 +796,8 @@ export const WindowSwitcherPopup = {
         }
 
         this._popModal();
+        this._releasePreviews?.();
+        this._releasePreviews = null;
 
         // Remove connections
         this._dropRealizeWatch();

@@ -3,205 +3,272 @@
  * fills the round corners in. gtk.css only reaches GTK; Electron, Qt, Java
  * and the rest cut their own corners.
  *
- * Each window is measured, and only one whose corners really are round gets a
- * shader, so a square window costs nothing. A fullscreen or maximized window
- * is left alone.
+ * Every window and menu gets a small patch over each corner, holding a clone
+ * of the window there. Its shader finds in each frame whether the corner is
+ * round and draws nothing if it is not. So there is no list of apps, and
+ * nothing is measured beforehand (a window still drawing its first frames, or
+ * in an opening animation, gives a wrong size that would stick). The window
+ * itself is not redirected: at a fractional scale that blurs its text.
+ *
+ * The patches are children of the window actor, so thumbnails, animations and
+ * screenshots have them too. A fullscreen or maximized window is left alone,
+ * and so are the desktop and wallpaper windows.
+ *
+ * A window hidden behind another one loses its patches: while a clone of a
+ * window is mapped the compositor counts it as seen, and it goes on drawing
+ * at full rate behind the others. They come back for the overview and the
+ * window switcher, which show every window.
  */
+import Clutter from 'gi://Clutter';
 import Cogl from 'gi://Cogl';
 import GLib from 'gi://GLib';
 import GObject from 'gi://GObject';
 import Meta from 'gi://Meta';
 import Shell from 'gi://Shell';
+import * as Main from 'resource:///org/gnome/shell/ui/main.js';
+import {onPreviews, previewing} from '../../../../lib/windowShape.js';
 
-import {shapeChanged} from '../../../../lib/windowShape.js';
-import {measureCorners} from '../../../alienware-advanced-alt-tab@hsx2coder/src/windowFx/windowCorners.js';
-
-const TYPES = [
-    Meta.WindowType.NORMAL, Meta.WindowType.DIALOG,
-    Meta.WindowType.MODAL_DIALOG, Meta.WindowType.UTILITY,
-];
-// a window draws its first frames and its new size in its own time
-const SETTLE_MS = 400;
+// every other window and menu gets patches
+const SKIP = [Meta.WindowType.DESKTOP, Meta.WindowType.DOCK, Meta.WindowType.DND];
+// the ones that hide what is under them
+const SOLID = [Meta.WindowType.NORMAL, Meta.WindowType.DIALOG, Meta.WindowType.MODAL_DIALOG];
+// px looked at from a corner; a rounder one is left as it is
+const REACH = 24;
+// of a patch, at most: half the window when that is less
+const SIDE = REACH + 2;
+const LEAST = 6;
 // clutter_actor_box_enlarge_for_effects() adds 3 px to an offscreen texture,
 // 2 of them on the left and top
 const EXTRA = 3;
 const OFFSET = 2;
+// which way the window goes from each corner
+const CORNERS = [[1, 1], [-1, 1], [1, -1], [-1, -1]];
 
-// p is in logical px of the texture, `sq_rect` the window as x1 y1 x2 y2.
-// In a corner, what lies on or outside the round part takes the colour of the
-// pixel straight past it, towards the nearer edge: the two edges meet in a
-// mitre, and the app's own round outline goes with it. r - 1 is the middle of
-// the arc, and up to 2 px inside it counts as outline.
+// Positions are px from the corner into the window.
+//
+// A corner is round when its very tip is more see-through than the edge past
+// it. Walking the two edges from the tip to where they turn solid gives t, and
+// a circle of radius r crosses the first pixel row at t = r - sqrt(r - 0.25).
+// What lies on or outside that circle (and 2.5 px inside, the app's own
+// outline, and curves that are not quite circles) takes the colour of the pixel straight past it, towards the nearer
+// edge: the two edges meet in a mitre. A square corner, a see-through window
+// and a shape that is not solid within REACH px get nothing drawn over them.
 const DECLARATIONS = `
 uniform sampler2D sq_texture;
-uniform vec2 sq_size;
-uniform vec4 sq_rect;
-uniform vec2 sq_radius;
+uniform vec2 sq_inward;
+uniform float sq_side;
+
+// where the window's corner is in the patch's texture
+vec2 sqCorner() {
+    return vec2(sq_inward.x > 0.0 ? ${OFFSET}.0 : ${OFFSET}.0 + sq_side,
+        sq_inward.y > 0.0 ? ${OFFSET}.0 : ${OFFSET}.0 + sq_side);
+}
+
+vec4 sqPixel(vec2 d) {
+    return texture2D(sq_texture, (sqCorner() + sq_inward * d) / (sq_side + ${EXTRA}.0));
+}
+
+// how far from the tip the edge along \`axis\` turns solid, -1 if it does not
+float sqRun(vec2 axis, float solid) {
+    vec2 across = vec2(0.5) - 0.5 * axis;
+    float last = sqPixel(across + axis * 0.5).a;
+    for (int i = 1; i <= ${REACH}; i++) {
+        if (float(i) > sq_side - 2.0)
+            break;
+        float a = sqPixel(across + axis * (float(i) + 0.5)).a;
+        if (a >= solid)
+            return float(i) - 1.0 + (solid - last) / max(a - last, 0.001);
+        last = a;
+    }
+    return -1.0;
+}
 `;
 
 const CODE = `
-vec2 uv = cogl_tex_coord_in[0].xy;
-vec2 p = uv * sq_size;
-vec4 color = texture2D(sq_texture, uv);
-vec2 middle = 0.5 * (sq_rect.xy + sq_rect.zw);
-bool top = p.y < middle.y;
-float r = top ? sq_radius.x : sq_radius.y;
-vec2 d = min(p - sq_rect.xy, sq_rect.zw - p);
-if (d.x >= 0.0 && d.y >= 0.0 && d.x < r && d.y < r && distance(d, vec2(r - 1.0)) > r - 3.0) {
-    vec2 q = p;
-    if (d.x < d.y)
-        q.y = top ? sq_rect.y + r : sq_rect.w - r;
-    else
-        q.x = p.x < middle.x ? sq_rect.x + r : sq_rect.z - r;
-    color = texture2D(sq_texture, q / sq_size);
+vec2 d = (cogl_tex_coord_in[0].xy * (sq_side + ${EXTRA}.0) - sqCorner()) * sq_inward;
+vec4 fill = vec4(0.0);
+float far = sq_side - 1.0;
+if (d.x >= 0.0 && d.y >= 0.0 && d.x < far && d.y < far) {
+    float edge = min(sqPixel(vec2(far, 0.5)).a, sqPixel(vec2(0.5, far)).a);
+    float solid = 0.7 * edge;
+    if (edge > 0.1 && sqPixel(vec2(0.5)).a < solid) {
+        float tx = sqRun(vec2(1.0, 0.0), solid);
+        float ty = sqRun(vec2(0.0, 1.0), solid);
+        if (tx >= 0.0 && ty >= 0.0) {
+            float root = 0.5 + sqrt(0.5 * (tx + ty));
+            float r = min(root * root + 0.25, far - 1.0);
+            float side = ceil(r) + 1.0;
+            if (d.x < side && d.y < side && distance(min(d, vec2(r)), vec2(r)) > r - 2.5)
+                fill = sqPixel(d.x < d.y ? vec2(d.x, side) : vec2(side, d.y));
+        }
+    }
 }
-cogl_color_out = color * cogl_color_in.a;
+cogl_color_out = fill * cogl_color_in.a;
 `;
 
-const FillEffect = GObject.registerClass({
-    GTypeName: 'HsxSquareWindowEffect',
-}, class FillEffect extends Shell.GLSLEffect {
+const CornerEffect = GObject.registerClass({
+    GTypeName: 'HsxSquareCornerEffect',
+}, class CornerEffect extends Shell.GLSLEffect {
     vfunc_build_pipeline() {
         this.add_glsl_snippet(Cogl.SnippetHook.FRAGMENT, DECLARATIONS, CODE, true);
     }
-
-    /**
-     * @param {number[]} size - of the actor, width and height
-     * @param {number[]} frame - the window in it: x, y, width, height
-     * @param {number[]} radii - of the top and the bottom corners, px
-     */
-    fit([width, height], [x, y, w, h], radii) {
-        const uniforms = {
-            sq_size: [width + EXTRA, height + EXTRA],
-            sq_rect: [x + OFFSET, y + OFFSET, x + OFFSET + w, y + OFFSET + h],
-            // one px past the soft edge of the round part
-            sq_radius: radii.map(radius => radius > 0 ? Math.ceil(radius) + 1 : 0),
-        };
-        for (const [name, list] of Object.entries(uniforms))
-            this.set_uniform_float(this.get_uniform_location(name), list.length, list);
-        this.queue_repaint();
-    }
 });
 
+function cornerPatch(inward) {
+    const patch = new Clutter.Actor({clip_to_allocation: true, visible: false});
+    patch.add_child(new Clutter.Clone());
+    const effect = new CornerEffect();
+    effect.set_uniform_float(effect.get_uniform_location('sq_inward'), 2, inward);
+    patch.add_effect(effect);
+    return patch;
+}
+
+function resize(patch, side) {
+    if (patch.width === side)
+        return;
+    patch.set_size(side, side);
+    const [effect] = patch.get_effects();
+    effect.set_uniform_float(effect.get_uniform_location('sq_side'), 1, [side]);
+    effect.queue_repaint();
+}
+
+/** desktop icons and video wallpaper are windows too */
+function wanted(window) {
+    return !window.fullscreen && !window.is_maximized() && !window.is_monitor_sized() &&
+        !window.customJS_ding && !window.title?.startsWith('@!');
+}
+
+/** whether \`other\`, above, can hide \`window\` */
+function canHide(other, window) {
+    return other.is_on_all_workspaces() ||
+        !window.is_on_all_workspaces() && other.get_workspace() === window.get_workspace();
+}
+
 export class SquareWindows {
-    // Meta.Window -> {actor, target, timer, effect, radii}
+    // Meta.Window -> {actor, patches, shown, covered}
     #windows = new Map();
+    #coverId = 0;
+    #unpreview = null;
 
     enable() {
-        global.display.connectObject('window-created',
-            (_display, window) => this.#track(window), this);
+        const cover = () => this.#queueCover();
+        global.display.connectObject(
+            'window-created', (_display, window) => this.#track(window),
+            'restacked', cover,
+            this);
+        Main.overview.connectObject('showing', cover, 'hidden', cover, this);
+        this.#unpreview = onPreviews(cover);
         for (const actor of global.get_window_actors())
             this.#track(actor.meta_window);
     }
 
     disable() {
         global.display.disconnectObject(this);
-        for (const window of [...this.#windows.keys()])
-            this.#forget(window);
+        Main.overview.disconnectObject(this);
+        this.#unpreview?.();
+        this.#unpreview = null;
+        if (this.#coverId)
+            global.compositor.get_laters().remove(this.#coverId);
+        this.#coverId = 0;
+        for (const [window, {actor, patches}] of this.#windows) {
+            window.disconnectObject(this);
+            actor.disconnectObject(this);
+            patches.forEach(patch => patch.destroy());
+        }
+        this.#windows.clear();
     }
 
     #track(window) {
         const actor = window?.get_compositor_private();
-        if (!actor || this.#windows.has(window) || !TYPES.includes(window.window_type))
+        if (!actor || this.#windows.has(window) || SKIP.includes(window.window_type))
             return;
-        // an X11 window actor also draws the shadow: leave that out
-        const target = window.get_client_type() === Meta.WindowClientType.X11
-            ? actor.get_first_child() ?? actor : actor;
-        this.#windows.set(window, {actor, target, timer: 0, effect: null, radii: null});
+        const state = {actor, patches: CORNERS.map(cornerPatch), shown: false, covered: false};
+        this.#windows.set(window, state);
+        state.patches.forEach(patch => actor.add_child(patch));
+        const sync = () => this.#sync(window);
+        const cover = () => this.#queueCover();
         window.connectObject(
-            'size-changed', () => this.#changed(window),
-            'notify::fullscreen', () => this.#changed(window),
-            'unmanaging', () => this.#forget(window),
+            'size-changed', sync,
+            'notify::fullscreen', sync,
+            'notify::title', sync,
+            'position-changed', cover,
+            'notify::minimized', cover,
+            'workspace-changed', cover,
             this);
         actor.connectObject(
-            'first-frame', () => this.#later(window),
-            'notify::visible', () => this.#later(window),
-            'notify::size', () => this.#fit(window),
-            'destroy', () => this.#forget(window),
+            'first-frame', sync,
+            'notify::size', sync,
+            // the window's own picture may be replaced by a new actor
+            'child-added', (_actor, child) => {
+                if (state.patches.includes(child))
+                    return;
+                state.patches.forEach(patch => actor.set_child_above_sibling(patch, null));
+                sync();
+            },
+            // the patches go with it; until then they cover a closing window
+            'destroy', () => {
+                window.disconnectObject(this);
+                this.#windows.delete(window);
+                cover();
+            },
             this);
-        this.#later(window);
+        sync();
     }
 
-    #forget(window) {
+    #sync(window) {
         const state = this.#windows.get(window);
         if (!state)
             return;
-        this.#windows.delete(window);
-        if (state.timer)
-            GLib.source_remove(state.timer);
-        this.#drop(window, state);
-        window.disconnectObject(this);
-        state.actor.disconnectObject(this);
+        const {actor, patches} = state;
+        const source = actor.get_children().find(child => !patches.includes(child));
+        const frame = window.get_frame_rect();
+        const side = Math.min(SIDE, Math.floor(Math.min(frame.width, frame.height) / 2));
+        state.shown = Boolean(source) && side >= LEAST && wanted(window);
+        if (state.shown) {
+            const buffer = window.get_buffer_rect();
+            patches.forEach((patch, i) => {
+                const [inwardX, inwardY] = CORNERS[i];
+                const x = frame.x - buffer.x + (inwardX > 0 ? 0 : frame.width - side);
+                const y = frame.y - buffer.y + (inwardY > 0 ? 0 : frame.height - side);
+                resize(patch, side);
+                patch.set_position(x, y);
+                const clone = patch.first_child;
+                clone.source = source;
+                clone.set_position(source.x - x, source.y - y);
+            });
+        }
+        this.#show(state);
+        this.#queueCover();
     }
 
-    #changed(window) {
-        const state = this.#windows.get(window);
-        if (!state)
-            return;
-        if (window.fullscreen || window.is_maximized())
-            this.#drop(window, state);
-        else
-            this.#fit(window);
-        this.#later(window);
+    #show({patches, shown, covered}) {
+        patches.forEach(patch => (patch.visible = shown && !covered));
     }
 
-    #later(window) {
-        const state = this.#windows.get(window);
-        if (!state)
-            return;
-        if (state.timer)
-            GLib.source_remove(state.timer);
-        state.timer = GLib.timeout_add(GLib.PRIORITY_LOW, SETTLE_MS, () => {
-            state.timer = 0;
-            this.#measure(window).catch(e => logError(e, '[GCM] square windows'));
+    // once a frame, however many windows moved
+    #queueCover() {
+        this.#coverId ||= global.compositor.get_laters().add(Meta.LaterType.BEFORE_REDRAW, () => {
+            this.#coverId = 0;
+            this.#cover();
             return GLib.SOURCE_REMOVE;
         });
     }
 
-    async #measure(window) {
-        const state = this.#windows.get(window);
-        // customJS_ding: the desktop's own windows and the hidden video ones.
-        // Asked here, as the mark comes after the window does.
-        if (!state?.actor.mapped || window.customJS_ding || window.fullscreen || window.is_maximized())
-            return;
-        // the picture is taken before the first await, so without our shader
-        state.effect?.set_enabled(false);
-        const pending = measureCorners(state.actor);
-        state.effect?.set_enabled(true);
-        const measured = await pending;
-        // forgotten meanwhile, or a corner that says nothing: keep what was
-        if (this.#windows.get(window) !== state || measured.every(radius => radius === null))
-            return;
-        state.radii = measured.map(radius => radius ?? 0);
-        if (Math.max(...state.radii) < 1) {
-            this.#drop(window, state);
-            return;
+    #cover() {
+        const all = Main.overview.visible || previewing();
+        const above = [];
+        const stacked = global.display.sort_windows_by_stacking([...this.#windows.keys()]);
+        for (const window of stacked.reverse()) {
+            const state = this.#windows.get(window);
+            const frame = window.get_frame_rect();
+            const covered = !all && above.some(other =>
+                canHide(other, window) && other.get_frame_rect().contains_rect(frame));
+            if (covered !== state.covered) {
+                state.covered = covered;
+                this.#show(state);
+            }
+            if (!window.minimized && SOLID.includes(window.window_type) && !window.title?.startsWith('@!'))
+                above.push(window);
         }
-        if (state.effect) {
-            this.#fit(window);
-            return;
-        }
-        state.effect = new FillEffect();
-        state.target.add_effect(state.effect);
-        this.#fit(window);
-        shapeChanged(window);
-    }
-
-    #fit(window) {
-        const state = this.#windows.get(window);
-        if (!state?.effect)
-            return;
-        const buffer = window.get_buffer_rect();
-        const frame = window.get_frame_rect();
-        state.effect.fit(state.target.get_size(),
-            [frame.x - buffer.x, frame.y - buffer.y, frame.width, frame.height], state.radii);
-    }
-
-    #drop(window, state) {
-        if (!state.effect)
-            return;
-        state.target.remove_effect(state.effect);
-        state.effect = null;
-        shapeChanged(window);
     }
 }

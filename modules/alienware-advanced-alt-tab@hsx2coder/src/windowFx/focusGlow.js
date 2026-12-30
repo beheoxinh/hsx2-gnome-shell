@@ -18,7 +18,7 @@ import St from 'gi://St';
 
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 
-import {onShapeChanged} from '../../../../lib/windowShape.js';
+import {onShapeChanged, windowsAreSquare} from '../../../../lib/windowShape.js';
 import {GlowFrame, GlowTextures} from './glowFrame.js';
 import {measureCorners} from './windowCorners.js';
 
@@ -128,10 +128,11 @@ export class FocusGlow {
         St.Settings.get().connectObject('notify::accent-color', repaint, this);
         Main.layoutManager.connectObject('monitors-changed', () => this._dress(), this);
         // corners filled in or given back: what was measured no longer holds
-        this._unlisten = onShapeChanged(window => {
+        this._unlisten = onShapeChanged(() => {
             this._shapes++;
-            this._corners.delete(window);
-            if (this._current?.window === window)
+            this._corners = new WeakMap();
+            this._dress();
+            if (this._current)
                 this._measureSoon();
         });
         this._focusChanged();
@@ -228,7 +229,9 @@ export class FocusGlow {
         if (!this._current)
             return;
         const {window, frame} = this._current;
-        frame.dress(this._textures, this._corners.get(window)?.radii ?? USUAL_RADII,
+        // filled corners are square, whatever a measurement would say
+        const radii = windowsAreSquare() ? [0, 0] : this._corners.get(window)?.radii ?? USUAL_RADII;
+        frame.dress(this._textures, radii,
             global.display.get_monitor_scale(window.get_monitor()));
     }
 
@@ -250,7 +253,7 @@ export class FocusGlow {
 
     async _measure(tries) {
         const follower = this._current;
-        if (!follower?.mapped || this._held.has(follower.source))
+        if (windowsAreSquare() || !follower?.mapped || this._held.has(follower.source))
             return;
         const {window, source} = follower;
         if (!atRest(source)) {
