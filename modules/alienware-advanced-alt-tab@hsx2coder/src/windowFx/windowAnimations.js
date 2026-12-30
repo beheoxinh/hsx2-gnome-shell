@@ -132,7 +132,8 @@ export class WindowAnimations {
     /** dialogs only when asked for; fullscreen windows keep GNOME's effects */
     _wanted(actor) {
         const window = actor.metaWindow;
-        if (window.is_monitor_sized())
+        // the desktop's own windows (icons, live wallpaper) never play one
+        if (window.customJS_ding || window.is_monitor_sized())
             return false;
         return this._settings.get_boolean('fx-dialogs') ||
             window.window_type === Meta.WindowType.NORMAL && !window.get_transient_for();

@@ -3,6 +3,7 @@ import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
 
 import {
+    copyFor,
     decoderRanks,
     fitForStyle,
     gifInfo,
@@ -82,6 +83,22 @@ export default [
     ['kind and poster: a missing file is a picture without a poster', () => {
         eq(mediaKind('/nonexistent/a.gif'), 'image', 'missing gif');
         eq(posterFor('/nonexistent/a.mp4'), null, 'no poster');
+        eq(copyFor('/nonexistent/a.gif'), null, 'no copy');
+    }],
+    ['video copy of a GIF: named after the file and its contents', () => {
+        const dir = GLib.dir_make_tmp('aw-copy-XXXXXX');
+        const path = `${dir}/a.gif`;
+        try {
+            GLib.file_set_contents(path, 'one');
+            const first = copyFor(path);
+            eq([first.endsWith('.webm'), first === copyFor(path), posterFor(path).replace(/png$/, 'webm') === first],
+                [true, true, true], 'stable');
+            GLib.file_set_contents(path, 'longer');
+            eq(copyFor(path) === first, false, 'a changed file gets a new copy');
+        } finally {
+            GLib.unlink(path);
+            GLib.rmdir(dir);
+        }
     }],
     ['fit follows the picture style', () => {
         eq(['zoom', 'scaled', 'stretched', 'centered', 'wallpaper'].map(fitForStyle),
