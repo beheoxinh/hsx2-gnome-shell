@@ -50,9 +50,14 @@
       <description>Any of size, type and modified.</description>
     </key>
     <key name="grid-icon-size" type="i">
-      <range min="48" max="160"/>
+      <range min="48" max="256"/>
       <default>96</default>
       <summary>Size of the icons in the grid view</summary>
+    </key>
+    <key name="grid-captions" type="b">
+      <default>true</default>
+      <summary>Show metadata captions under grid icons</summary>
+      <description>Shows item counts, file sizes, and dates below names in grid view, synced with GNOME Files.</description>
     </key>
     <key name="show-hidden" type="b">
       <default>false</default>

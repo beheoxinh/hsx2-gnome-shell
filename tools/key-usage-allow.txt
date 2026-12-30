@@ -23,8 +23,10 @@ text-scaling-factor
 # ── org.gnome.desktop.privacy (portal file picker) ────────────────────────
 remember-recent-files
 
-# ── org.gnome.nautilus.preferences (desktop menu, as in Files) ────────────
+# ── org.gnome.nautilus.preferences (desktop menu & portal file picker) ────
+date-time-format
 show-create-link
+show-directory-item-counts
 
 # ── org.gnome.desktop.input-sources (Keyboard Shortcut) ───────────────────
 xkb-options

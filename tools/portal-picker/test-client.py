@@ -435,14 +435,18 @@ pump(0.8)
 xdo('key', 'alt+o')
 expect('paste_path', 0, [rich_uri('sub/deep-note.txt')])
 
-# Grid thumbnail zoom (Ctrl++ / Ctrl+-) updates and persists grid-icon-size.
+# Grid thumbnail zoom (Ctrl++, Ctrl+Scroll, Ctrl+0, Ctrl+-) walks Nautilus zoom levels and persists.
 prefer(view="'grid'", grid_icon_size='96')
 open_request('OpenFile', 'grid_zoom', dict(rich))
-xdo('key', 'ctrl+plus')
+xdo('key', 'ctrl+plus')  # 96 -> 128
+xdo('mousemove', '400', '300', 'keydown', 'Control_L', 'click', '4', 'keyup', 'Control_L')  # 128 -> 160
+shot('grid-zoomed')
+xdo('key', 'ctrl+0')  # reset -> 96
+xdo('key', 'ctrl+minus')  # 96 -> 80
 xdo('key', 'Escape')
 expect('grid_zoom', 1)
 pump(1.0)
-check('grid_zoom_persisted', '\ngrid-icon-size=112' in stored(), stored())
+check('grid_zoom_persisted', '\ngrid-icon-size=80' in stored(), stored())
 
 print('FAILED:' if failures else 'ALL PASS', ' '.join(failures))
 sys.exit(1 if failures else 0)

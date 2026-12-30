@@ -1,10 +1,14 @@
-// Logic of the portal file picker (lib/filePicker/logic.js).
+// Logic and metadata formatting of the portal file picker (lib/filePicker/).
+import Gio from 'gi://Gio';
+
 import {
-    History, compareNames, complete, describeFilter, dropTarget, isAllFilesFilter, matchesQuery,
-    nameError, parseBookmarks, parseDroppedPaths, parseState, rememberFolder, resolvePath,
-    serializeBookmarks, splitTyped, startFolder, stemLength, terminalArgv, uniqueName,
+    GRID_ZOOM_LEVELS, History, compareNames, complete, describeFilter, dropTarget,
+    gridZoomPercent, isAllFilesFilter, matchesQuery, nameError, parseBookmarks,
+    parseDroppedPaths, parseState, rememberFolder, resolvePath, serializeBookmarks,
+    splitTyped, startFolder, stemLength, stepGridSize, terminalArgv, uniqueName,
     uniqueSidebarFolders,
 } from '../lib/filePicker/logic.js';
+import {CaptionFormatter, toLanguageTag} from '../lib/filePicker/metadata.js';
 
 export async function run({assert, assertEqual}) {
     const same = (a, b) => assertEqual(JSON.stringify(a), JSON.stringify(b));
@@ -141,6 +145,48 @@ export async function run({assert, assertEqual}) {
                 p => dirs.has(p),
                 4
             ), ['/home/u/Work', '/home/u/Extra']);
+        }],
+        ['stepGridSize walks Nautilus zoom levels and resets cleanly', () => {
+            assertEqual(stepGridSize(96, 1), 128);
+            assertEqual(stepGridSize(128, 1), 160);
+            assertEqual(stepGridSize(256, 1), GRID_ZOOM_LEVELS[GRID_ZOOM_LEVELS.length - 1]);
+            assertEqual(stepGridSize(96, -1), 80);
+            assertEqual(stepGridSize(48, -1), 48);
+            assertEqual(stepGridSize(104, 1), 128);
+            assertEqual(stepGridSize(104, -1), 96);
+            assertEqual(stepGridSize(200, 0), 96);
+            assertEqual(gridZoomPercent(96), 100);
+            assertEqual(gridZoomPercent(192), 200);
+        }],
+        ['CaptionFormatter formats folder counts, dates, sizes, and permissions like Nautilus', () => {
+            assertEqual(toLanguageTag('en_US.UTF-8'), 'en-US');
+            assertEqual(toLanguageTag('vi_VN.UTF-8'), 'vi-VN');
+            assertEqual(toLanguageTag('C'), 'en-US');
+
+            const fmt = new CaptionFormatter({
+                timeLocale: 'en-US', numberLocale: 'en-US', detailedDates: true, clock12h: false,
+            });
+            const dirInfo = new Gio.FileInfo();
+            dirInfo.set_file_type(Gio.FileType.DIRECTORY);
+            dirInfo.set_content_type('inode/directory');
+            dirInfo.set_attribute_uint64('time::modified', 1767100000);
+            dirInfo.set_attribute_uint32('unix::mode', 0o755);
+
+            assertEqual(fmt.get('size', dirInfo, null), '');
+            assertEqual(fmt.get('size', dirInfo, 0), '0 items');
+            assertEqual(fmt.get('size', dirInfo, 1), '1 item');
+            assertEqual(fmt.get('size', dirInfo, 1250), '1,250 items');
+            assert(fmt.get('date_modified', dirInfo).includes(':'), 'detailed date includes time');
+            assertEqual(fmt.get('permissions', dirInfo), 'drwxr-xr-x');
+
+            const simple = new CaptionFormatter({
+                timeLocale: 'en-US', numberLocale: 'en-US', detailedDates: false, clock12h: false,
+            });
+            const now = new Date(2026, 11, 30, 15, 0, 0).getTime();
+            const today = new Date(2026, 11, 30, 9, 30, 0).getTime();
+            const earlier = new Date(2026, 11, 20, 9, 30, 0).getTime();
+            assert(simple.date(today, now).includes('9:30'), simple.date(today, now));
+            assert(simple.date(earlier, now).length > 0);
         }],
     ];
 }
