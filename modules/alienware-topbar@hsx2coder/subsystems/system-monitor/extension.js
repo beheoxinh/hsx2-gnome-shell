@@ -649,9 +649,12 @@ const Chart = class SystemMonitor_Chart {
                 this.data[l].shift();
             }
         }
+        this._unpainted = true;
         if (!this._mappedWatchId) {
+            // a cloned bar that is hidden maps this for the length of each
+            // paint: repainting on every mapping painted again, without end
             this._mappedWatchId = this.actor.connect('notify::mapped', () => {
-                if (this.actor.is_mapped() && this.data[0]?.length)
+                if (this.actor.is_mapped() && this._unpainted)
                     this.actor.queue_repaint();
             });
         }
@@ -667,6 +670,7 @@ const Chart = class SystemMonitor_Chart {
         if (!this.actor.visible) {
             return;
         }
+        this._unpainted = false;
         let [width, height] = this.actor.get_surface_size();
         let cr = this.actor.get_context();
         let min = 0, max;

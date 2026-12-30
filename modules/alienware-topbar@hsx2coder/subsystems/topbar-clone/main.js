@@ -271,8 +271,18 @@ class SizedClone extends Clutter.Clone {
         this._relayoutLaterId = global.compositor.get_laters().add(
             Meta.LaterType.BEFORE_REDRAW, () => {
                 this._relayoutLaterId = 0;
-                if (!this._isDestroyed && this.source)
+                if (this._isDestroyed || !this.source)
+                    return GLib.SOURCE_REMOVE;
+                // Painting a source that sits in a hidden bar maps it for that
+                // one paint. Relayouting on that notify::mapped painted again,
+                // and so on: every monitor redrew at its refresh rate while
+                // the primary one was fullscreen. Only a lasting change counts.
+                const {mapped, width, height} = this.source;
+                const seen = `${mapped} ${width} ${height}`;
+                if (seen !== this._seen) {
+                    this._seen = seen;
                     this.queue_relayout();
+                }
                 return GLib.SOURCE_REMOVE;
             });
     }
