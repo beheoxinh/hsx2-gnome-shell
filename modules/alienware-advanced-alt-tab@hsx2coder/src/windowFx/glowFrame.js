@@ -114,8 +114,14 @@ export const GlowFrame = GObject.registerClass({
 
     vfunc_allocate(box) {
         this.set_allocation(box);
-        if (!this._sides)
+        if (!this._sides) {
+            const zero = new Clutter.ActorBox({x1: 0, y1: 0, x2: 0, y2: 0});
+            for (const actor of this._corners)
+                actor.allocate(zero);
+            for (const actor of this._edges)
+                actor.allocate(zero);
             return;
+        }
         const {reach, _depth: depth, _sides: [top, bottom]} = this;
         const right = box.get_width() + reach;
         const end = box.get_height() + reach;

@@ -17,11 +17,21 @@ SERVICE=$DATA/dbus-1/services/$NAME.service
 MARK='# written by hsx2 picker-ctl.sh'
 SYSTEM_CONF=/usr/share/xdg-desktop-portal/gnome-portals.conf
 GTK_ENV=$CONFIG/environment.d/50-hsx2-portal.conf
-# Portal backends are GTK programs: forced through the portal they would call
-# the service that is waiting for them.
+# Portal backends and D-Bus helpers they activate during startup are GTK
+# programs: forced through the portal they would call the service that is
+# waiting for them, deadlocking xdg-desktop-portal for the full 25 s D-Bus
+# timeout at login.
 DROPINS=(
     "$CONFIG/systemd/user/xdg-desktop-portal-gnome.service.d/50-hsx2.conf"
     "$CONFIG/systemd/user/xdg-desktop-portal-gtk.service.d/50-hsx2.conf"
+)
+# System D-Bus services activated without a dedicated systemd unit inherit the
+# user manager's environment; wrap them in $DATA/dbus-1/services/ so they never
+# recurse into xdg-desktop-portal during session startup.
+DBUS_EXEMPTS=(
+    org.gnome.Settings.GlobalShortcutsProvider
+    org.gnome.Shell.PortalHelper
+    org.gnome.Shell.Screencast
 )
 
 install_files() {
@@ -78,10 +88,23 @@ status() {
 }
 
 force_gtk_on() {
-    local dropin
+    local dropin name sys_svc usr_svc exec_line
     for dropin in "${DROPINS[@]}"; do
         mkdir -p "${dropin%/*}"
         printf '%s\n[Service]\nUnsetEnvironment=GDK_DEBUG GTK_USE_PORTAL\n' "$MARK" > "$dropin"
+    done
+    mkdir -p "$DATA/dbus-1/services"
+    for name in "${DBUS_EXEMPTS[@]}"; do
+        sys_svc="/usr/share/dbus-1/services/$name.service"
+        usr_svc="$DATA/dbus-1/services/$name.service"
+        [[ -r $sys_svc ]] || continue
+        if [[ -e $usr_svc ]] && ! grep -qxF "$MARK" "$usr_svc"; then
+            continue
+        fi
+        exec_line=$(sed -n 's/^Exec=//p' "$sys_svc" | head -n 1)
+        [[ -n $exec_line ]] || continue
+        printf '%s\n[D-BUS Service]\nName=%s\nExec=/usr/bin/env GDK_DEBUG=no-portals GTK_USE_PORTAL=0 ADW_DISABLE_PORTAL=1 %s\n' \
+            "$MARK" "$name" "$exec_line" > "$usr_svc"
     done
     mkdir -p "${GTK_ENV%/*}"
     # GTK 3 reads GTK_USE_PORTAL; GTK 4 ignores it and reads GDK_DEBUG.
@@ -89,11 +112,17 @@ force_gtk_on() {
 }
 
 force_gtk_off() {
-    local dropin
+    local dropin name usr_svc
     rm -f "$GTK_ENV"
     for dropin in "${DROPINS[@]}"; do
         rm -f "$dropin"
         rmdir "${dropin%/*}" 2>/dev/null || true
+    done
+    for name in "${DBUS_EXEMPTS[@]}"; do
+        usr_svc="$DATA/dbus-1/services/$name.service"
+        if [[ -e $usr_svc ]] && grep -qxF "$MARK" "$usr_svc"; then
+            rm -f "$usr_svc"
+        fi
     done
 }
 
@@ -132,6 +161,8 @@ case ${1:-} in
         if [[ ${2:-} != --later ]]; then
             rm -f "$PORTAL" "$SERVICE"
             reload
+        else
+            reload_bus 2>/dev/null || true
         fi
         echo disabled
         ;;
@@ -142,6 +173,7 @@ case ${1:-} in
             *) echo "usage: $0 force-gtk on|off" >&2; exit 2 ;;
         esac
         systemctl --user daemon-reload
+        reload_bus 2>/dev/null || true
         echo "force-gtk $2: log out and back in"
         ;;
     status) status ;;

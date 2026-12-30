@@ -170,5 +170,53 @@ export function run({assert}) {
         },
     ]);
 
+    cases.push([
+        'GTK helper subprocesses and portal-picker force-gtk avoid login portal deadlock',
+        () => {
+            const dingSrc = readText('modules/alienware-desktop-enable-gnome@hsx2coder/extension.js');
+            const launchClass = dingSrc.slice(dingSrc.indexOf('class LaunchSubprocess'));
+            assert(launchClass.includes("setenv('GTK_USE_PORTAL', '0', true)") &&
+                launchClass.includes("setenv('GDK_DEBUG', 'no-portals', true)"),
+                'DING LaunchSubprocess must disable GTK portals so login never hits 3s watchdog loop');
+
+            const hubSrc = readText('lib/liveWallpaper/hub.js');
+            const ensureProc = hubSrc.slice(
+                hubSrc.indexOf('_ensureProcess() {'),
+                hubSrc.indexOf('_read(stream, cancellable) {')
+            );
+            assert(ensureProc.includes("setenv('GTK_USE_PORTAL', '0', true)") &&
+                ensureProc.includes("setenv('GDK_DEBUG', 'no-portals', true)"),
+                'LiveWallpaperHub._ensureProcess must disable GTK portals on renderer');
+
+            const ctlSrc = readText('tools/portal-picker/picker-ctl.sh');
+            assert(ctlSrc.includes('org.gnome.Settings.GlobalShortcutsProvider'),
+                'picker-ctl.sh must exempt org.gnome.Settings.GlobalShortcutsProvider when force-gtk is on');
+            assert(ctlSrc.includes('DBUS_EXEMPTS') && ctlSrc.includes('force_gtk_off'),
+                'picker-ctl.sh must manage and clean up D-Bus service exemptions');
+        },
+    ]);
+
+    cases.push([
+        'FocusGlow dresses before stage insertion and GlowFrame allocates children before dress',
+        () => {
+            const glowFrameSrc = readText('modules/alienware-advanced-alt-tab@hsx2coder/src/windowFx/glowFrame.js');
+            const allocBody = glowFrameSrc.slice(glowFrameSrc.indexOf('vfunc_allocate(box) {'));
+            const beforeSides = allocBody.slice(0, allocBody.indexOf('return;'));
+            assert(beforeSides.includes('this._corners') && beforeSides.includes('this._edges') &&
+                beforeSides.includes('.allocate('),
+                'GlowFrame.vfunc_allocate must allocate corner and edge actors even before dress()');
+
+            const focusGlowSrc = readText('modules/alienware-advanced-alt-tab@hsx2coder/src/windowFx/focusGlow.js');
+            const followBody = focusGlowSrc.slice(
+                focusGlowSrc.indexOf('_follow(actor) {'),
+                focusGlowSrc.indexOf('_light(follower) {')
+            );
+            const dressIdx = followBody.indexOf('this._dressFollower(follower)');
+            const insertIdx = followBody.indexOf('insert_child_above(follower, actor)');
+            assert(dressIdx > 0 && insertIdx > dressIdx,
+                'FocusGlow._follow must dress the follower before inserting it into the stage');
+        },
+    ]);
+
     return cases;
 }

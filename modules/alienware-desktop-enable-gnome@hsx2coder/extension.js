@@ -890,18 +890,21 @@ export default class DING extends Extension {
 
     /**
      * Same dangling-process cleanup as before, but each /proc/<pid>/cmdline is
-     * read asynchronously and the /bin/kill subprocess is waited on asynchronously,
-     * so a scan over every running process never blocks the shell's main loop
-     * while the extension is being enabled.
+     * read asynchronously in bounded batches and /bin/kill is waited on
+     * asynchronously, so a scan over every running process never blocks the
+     * shell's main loop and finishes quickly instead of 700+ serial turns.
      * @param {string[]} entries - /proc entries left to inspect
-     * @param {number} index - position in entries, kept across async callbacks
      */
-    _killOldDesktopProcesses(entries, index = 0) {
-        while (index < entries.length) {
-            let entry = entries[index];
-            index++;
+    _killOldDesktopProcesses(entries) {
+        const CONCURRENCY = 16;
+        const targetPrefix = `gjs ${GLib.build_filenamev([this.path, 'app', 'ding.js'])}`;
+        let cursor = 0;
 
-            let processUser = Gio.File.new_for_path(GLib.build_filenamev(['/proc', entry, 'cmdline']));
+        const next = () => {
+            if (cursor >= entries.length)
+                return;
+            const entry = entries[cursor++];
+            const processUser = Gio.File.new_for_path(GLib.build_filenamev(['/proc', entry, 'cmdline']));
             processUser.load_bytes_async(null, (file, res) => {
                 let binaryData = null;
                 try {
@@ -916,30 +919,30 @@ export default class DING extends Extension {
 
                 let contents = '';
                 if (binaryData) {
-                    let readData = binaryData.get_data();
+                    const readData = binaryData.get_data();
                     for (let i = 0; i < readData.length; i++) {
-                        if (readData[i] < 32) {
-                            contents += ' ';
-                        } else {
-                            contents += String.fromCharCode(readData[i]);
-                        }
+                        contents += readData[i] < 32 ? ' ' : String.fromCharCode(readData[i]);
                     }
                 }
 
-                let path = `gjs ${GLib.build_filenamev([this.path, 'app', 'ding.js'])}`;
                 // The scan is async and can still be running when enable()
                 // launches the new helper: never kill our own process.
                 const ownPid = this.data.currentProcess?.subprocess?.get_identifier?.();
-                if (contents.startsWith(path) && entry !== ownPid) {
-                    let proc = new Gio.Subprocess({argv: ['/bin/kill', entry]});
-                    proc.init(null);
-                    proc.wait_async(null, () => this._killOldDesktopProcesses(entries, index));
-                } else {
-                    this._killOldDesktopProcesses(entries, index);
+                if (contents.startsWith(targetPrefix) && entry !== ownPid) {
+                    try {
+                        const proc = new Gio.Subprocess({argv: ['/bin/kill', entry]});
+                        proc.init(null);
+                        proc.wait_async(null, () => next());
+                        return;
+                    } catch {}
                 }
+                next();
             });
-            return;
-        }
+        };
+
+        const workers = Math.min(CONCURRENCY, entries.length);
+        for (let i = 0; i < workers; i++)
+            next();
     }
 
     /**
@@ -1081,6 +1084,12 @@ class LaunchSubprocess {
         this._process_id = process_id;
         this.cancellable = new Gio.Cancellable();
         this._launcher = new Gio.SubprocessLauncher({flags: flags | Gio.SubprocessFlags.STDOUT_PIPE | Gio.SubprocessFlags.STDERR_MERGE});
+        // DING is a desktop-layer helper with a 3s startup watchdog: forcing it
+        // through xdg-desktop-portal stalls Gtk.init() whenever the portal is
+        // still starting at login, triggering kill/backoff loops that delay
+        // desktop icons by 20+ seconds.
+        this._launcher.setenv('GTK_USE_PORTAL', '0', true);
+        this._launcher.setenv('GDK_DEBUG', 'no-portals', true);
         this.subprocess = null;
         this.process_running = false;
         this._launch_timer = 0;

@@ -57,6 +57,7 @@ const Follower = GObject.registerClass({
         super();
         this.source = source;
         this.window = source.metaWindow;
+        this._clipKey = '';
         this.frame = new GlowFrame();
         this.add_child(this.frame);
         this.add_constraint(new Clutter.BindConstraint({source, coordinate: Clutter.BindCoordinate.ALL}));
@@ -81,10 +82,18 @@ const Follower = GObject.registerClass({
         const monitor = Main.layoutManager.monitors[this.window.get_monitor()];
         const leaves = (r, pad) => r.x - pad < monitor.x || r.y - pad < monitor.y ||
             r.x + r.width + pad > monitor.x + monitor.width || r.y + r.height + pad > monitor.y + monitor.height;
-        if (monitor && leaves(frame, reach) && !leaves(frame, 0))
-            this.set_clip(monitor.x - buffer.x, monitor.y - buffer.y, monitor.width, monitor.height);
-        else if (this.has_clip)
+        if (monitor && leaves(frame, reach) && !leaves(frame, 0)) {
+            const cx = monitor.x - buffer.x;
+            const cy = monitor.y - buffer.y;
+            const key = `${cx},${cy},${monitor.width},${monitor.height}`;
+            if (key !== this._clipKey) {
+                this._clipKey = key;
+                this.set_clip(cx, cy, monitor.width, monitor.height);
+            }
+        } else if (this._clipKey || this.has_clip) {
+            this._clipKey = '';
             this.remove_clip();
+        }
     }
 
     stack() {
@@ -193,8 +202,13 @@ export class FocusGlow {
         last?.frame.fadeOut(() => last !== this._current && last.destroy());
         if (!actor)
             return;
-        this._current = [...this._followers].find(f => f.source === actor) ?? this._follow(actor);
-        this._dress();
+        const existing = [...this._followers].find(f => f.source === actor);
+        if (existing) {
+            this._current = existing;
+            this._dress();
+        } else {
+            this._current = this._follow(actor);
+        }
         this._light(this._current);
     }
 
@@ -206,14 +220,18 @@ export class FocusGlow {
             if (this._current === follower)
                 this._current = null;
         });
-        // back from the overview, another workspace or the dock
+        // Dress before inserting into the stage so GlowFrame already has its
+        // corner/edge geometry and textures on its first allocation and map.
+        this._dressFollower(follower);
+        actor.get_parent().insert_child_above(follower, actor);
+        // Connected after insertion: _sync() lights the initial map right after
+        // this returns, so this only handles later re-maps (overview, workspace, dock).
         follower.frame.connect('notify::mapped', () => {
             if (follower.frame.mapped && follower === this._current) {
                 follower.frame.opacity = 0;
                 this._light(follower);
             }
         });
-        actor.get_parent().insert_child_above(follower, actor);
         return follower;
     }
 
@@ -226,9 +244,12 @@ export class FocusGlow {
 
     /** give the glow its look, for this window on this monitor */
     _dress() {
-        if (!this._current)
-            return;
-        const {window, frame} = this._current;
+        if (this._current)
+            this._dressFollower(this._current);
+    }
+
+    _dressFollower(follower) {
+        const {window, frame} = follower;
         // filled corners are square, whatever a measurement would say
         const radii = windowsAreSquare() ? [0, 0] : this._corners.get(window)?.radii ?? USUAL_RADII;
         frame.dress(this._textures, radii,
