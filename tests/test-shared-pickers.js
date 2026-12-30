@@ -1,9 +1,11 @@
-// Pure-function tests for the shared path / app / choice pickers in lib/ui
-// (no display needed: only the helpers are exercised).
-import 'gi://Gtk?version=4.0';
+// Tests for the shared path / app / choice pickers in lib/ui. Only the helpers
+// are exercised, except for the path row, whose case needs a display (it builds
+// widgets, shows no window) and passes without one.
+import Gtk from 'gi://Gtk?version=4.0';
+import Adw from 'gi://Adw?version=1';
 import GLib from 'gi://GLib';
 import {rankItems} from '../lib/ui/searchList.js';
-import {expandPath, contractPath, describePath} from '../lib/ui/pathPicker.js';
+import {expandPath, contractPath, describePath, createPathRow, bindPathRow} from '../lib/ui/pathPicker.js';
 import {programOf, replaceProgram, resolveCommand, appValue} from '../lib/ui/appPicker.js';
 
 const fail = msg => {
@@ -15,7 +17,41 @@ const eq = (a, b, what) => {
 };
 const home = GLib.get_home_dir();
 
+const findButton = (widget, icon) => {
+    if (widget instanceof Gtk.Button && widget.icon_name === icon)
+        return widget;
+    for (let child = widget.get_first_child(); child; child = child.get_next_sibling()) {
+        const found = findButton(child, icon);
+        if (found)
+            return found;
+    }
+    return null;
+};
+
+// what bindPathRow() needs of a Gio.Settings
+const fakeSettings = values => ({
+    get_string: key => values[key],
+    set_string: (key, value) => (values[key] = value),
+    connect: () => 1,
+    disconnect: () => {},
+});
+
 export default [
+    ['a picked or cleared path is saved without the apply button', () => {
+        // false without a display; get_default() alone is null until GTK is up
+        if (!Gtk.init_check())
+            return;
+        Adw.init();
+        const values = {file: '/old/sample.webm'};
+        const changed = [];
+        const row = createPathRow({title: 'File', apply: true, onChanged: v => changed.push(v)});
+        bindPathRow(fakeSettings(values), 'file', row);
+        eq(changed.length, 0, 'showing the stored value is not a change');
+        // the clear button goes the same way as a pick in the file dialog
+        findButton(row, 'edit-clear-symbolic').emit('clicked');
+        eq(values.file, '', 'bound setting');
+        eq(JSON.stringify(changed), '[""]', 'onChanged, once');
+    }],
     ['expandPath handles ~, $HOME and file:// URIs', () => {
         eq(expandPath('~'), home, '~');
         eq(expandPath('~/a/b'), `${home}/a/b`, '~/');
