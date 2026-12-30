@@ -6,6 +6,8 @@ import * as PopupMenu from 'resource:///org/gnome/shell/ui/popupMenu.js';
 import {QuickMenuToggle, SystemIndicator} from 'resource:///org/gnome/shell/ui/quickSettings.js';
 
 import {DisplayController} from './controller.js';
+import {DisplaySwitcher} from './switcher.js';
+import {DisplayConfigTransport} from './transport.js';
 
 const DisplayToggle = GObject.registerClass(
 class AlienwareDisplayToggle extends QuickMenuToggle {
@@ -26,13 +28,14 @@ class AlienwareDisplayToggle extends QuickMenuToggle {
         });
     }
 
-    setState({modes, current, available}) {
+    setState({modes, current, available, busy = false}) {
         this.subtitle = current?.title ?? (available ? 'Custom Layout' : 'Single Display');
         this.icon_name = current?.icon ?? 'video-display-symbolic';
         this.checked = current !== null;
-        this.menu.setHeader(this.icon_name, 'Displays', available
-            ? 'Mirror or extend your desktop'
-            : 'Connect another display to switch modes');
+        this.menu.setHeader(this.icon_name, 'Displays', busy
+            ? 'Applying display configuration…'
+            : available ? 'Mirror or extend your desktop'
+                : 'Connect another display to switch modes');
         this._modes.removeAll();
         for (const mode of modes) {
             const item = new PopupMenu.PopupMenuItem(mode.title);
@@ -69,5 +72,5 @@ export function createDisplayController(settings) {
             createView: createDisplayView,
             closeMenu: () => Main.panel.closeQuickSettings(),
             notifyError: e => Main.notifyError('Cannot switch display mode', e.message),
-        });
+        }, new DisplaySwitcher(settings, new DisplayConfigTransport()));
 }

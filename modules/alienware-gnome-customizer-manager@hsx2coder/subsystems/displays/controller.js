@@ -19,8 +19,8 @@ function modeFromTopology(manager) {
     return null;
 }
 
-// The native Super+P operations let Mutter choose compatible modes/scales;
-// manually constructing a DisplayConfig layout would duplicate that policy.
+// Native mode IDs label the actual state; the injected switcher owns planning
+// and DisplayConfig confirmation instead of Super+P's automatic layout policy.
 export function displayState(manager, types) {
     const modes = [
         {id: 'mirror', type: types.ALL_MIRROR, title: 'Mirror',
@@ -58,12 +58,16 @@ export class DisplayController {
     #settingsId = 0;
     #monitorId = 0;
     #view = null;
+    #switcher;
+    #request = null;
+    #generation = 0;
 
-    constructor(settings, manager, types, ui) {
+    constructor(settings, manager, types, ui, switcher) {
         this.#settings = settings;
         this.#manager = manager;
         this.#types = types;
         this.#ui = ui;
+        this.#switcher = switcher;
     }
 
     start() {
@@ -87,13 +91,21 @@ export class DisplayController {
             return;
         }
         if (!this.#view) {
-            this.#view = this.#ui.createView(id => this.select(id));
+            const generation = this.#generation;
+            this.#view = this.#ui.createView(id => {
+                if (generation === this.#generation)
+                    return this.select(id);
+                return undefined;
+            });
             this.#monitorId = this.#manager.connect('monitors-changed', () => this.refresh());
         }
         this.refresh();
     }
 
     #destroyView() {
+        this.#generation++;
+        this.#switcher.cancel();
+        this.#request = null;
         if (this.#monitorId)
             this.#manager.disconnect(this.#monitorId);
         this.#monitorId = 0;
@@ -102,26 +114,37 @@ export class DisplayController {
     }
 
     refresh() {
-        if (this.#view)
-            this.#view.setState(displayState(this.#manager, this.#types));
+        if (this.#view) {
+            const state = displayState(this.#manager, this.#types);
+            this.#view.setState({...state, busy: this.#request !== null,
+                available: state.available && this.#request === null});
+        }
     }
 
-    select(id) {
-        if (!this.#view || !this.#settingsId)
+    async select(id) {
+        if (!this.#view || !this.#settingsId || this.#request)
             return;
         // Re-read capabilities: a connector can disappear while the menu is open.
         const state = displayState(this.#manager, this.#types);
         const mode = state.modes.find(candidate => candidate.id === id);
         if (!state.available || !mode || mode === state.current)
             return;
-        try {
-            this.#manager.switch_config(mode.type);
-            this.#ui.closeMenu();
-        } catch (e) {
-            this.#ui.notifyError(e);
-        }
-        // Do not optimistically check the requested mode. The native switch is
-        // asynchronous and monitors-changed will report what was actually applied.
+        const request = {};
+        this.#request = request;
         this.refresh();
+        try {
+            await this.#switcher.select(id);
+            if (this.#request === request)
+                this.#ui.closeMenu();
+        } catch (e) {
+            if (this.#request === request)
+                this.#ui.notifyError(e);
+        } finally {
+            if (this.#request === request) {
+                this.#request = null;
+                // No optimistic check: monitors-changed reports actual state.
+                this.refresh();
+            }
+        }
     }
 }

@@ -49,6 +49,10 @@ function fixture(enabled = true) {
             throw new Error('Unsupported monitor configuration');
         manager.calls.push(type);
     };
+    const switcher = {
+        select: id => manager.switch_config({mirror: 0, extend: 1, external: 2, builtin: 3}[id]),
+        cancel() {},
+    };
     const views = [];
     const errors = [];
     let closes = 0;
@@ -66,12 +70,12 @@ function fixture(enabled = true) {
         },
         closeMenu: () => closes++,
         notifyError: error => errors.push(error.message),
-    });
+    }, switcher);
     const toggle = value => {
         settings.enabled = value;
         settings.emit('changed::quick-settings-displays');
     };
-    return {controller, manager, settings, views, errors, toggle, get closes() { return closes; }};
+    return {controller, switcher, manager, settings, views, errors, toggle, get closes() { return closes; }};
 }
 
 function setLayout(manager, ...groups) {
@@ -82,7 +86,7 @@ function setLayout(manager, ...groups) {
 
 export function run({assert, assertEqual}) {
     return [
-        ['unit: laptop exposes the four native Mutter switch modes', () => {
+        ['unit: laptop exposes the four native Mutter switch modes', async () => {
             const {manager} = fixture();
             const state = displayState(manager, TYPES);
             assertEqual(state.modes.map(m => m.id).join(','), 'mirror,extend,external,builtin');
@@ -90,38 +94,38 @@ export function run({assert, assertEqual}) {
             assertEqual(state.current.id, 'extend');
             assertEqual(state.available, true);
         }],
-        ['unit: desktop never offers built-in or external-only modes', () => {
+        ['unit: desktop never offers built-in or external-only modes', async () => {
             const {manager} = fixture();
             manager.has_builtin_panel = false;
             const state = displayState(manager, TYPES);
             assertEqual(state.modes.map(m => m.id).join(','), 'mirror,extend');
         }],
-        ['unit: UNKNOWN without usable topology does not invent a current mode', () => {
+        ['unit: UNKNOWN without usable topology does not invent a current mode', async () => {
             const {manager} = fixture();
             manager.current = TYPES.UNKNOWN;
             const state = displayState(manager, TYPES);
             assertEqual(state.current, null);
             assertEqual(state.available, true);
         }],
-        ['unit: UNKNOWN switch config still detects Extend from two logical displays', () => {
+        ['unit: UNKNOWN switch config still detects Extend from two logical displays', async () => {
             const {manager} = fixture();
             manager.current = TYPES.UNKNOWN;
             setLayout(manager, [true], [false]);
             assertEqual(displayState(manager, TYPES).current?.id, 'extend');
         }],
-        ['unit: vertical or irregular multi-monitor arrangements are still Extend', () => {
+        ['unit: vertical or irregular multi-monitor arrangements are still Extend', async () => {
             const {manager} = fixture();
             manager.current = TYPES.UNKNOWN;
             setLayout(manager, [true], [false], [false]);
             assertEqual(displayState(manager, TYPES).current?.id, 'extend');
         }],
-        ['unit: multiple physical outputs in one logical display are Mirror', () => {
+        ['unit: multiple physical outputs in one logical display are Mirror', async () => {
             const {manager} = fixture();
             manager.current = TYPES.UNKNOWN;
             setLayout(manager, [true, false]);
             assertEqual(displayState(manager, TYPES).current?.id, 'mirror');
         }],
-        ['unit: only built-in or only external active outputs identify single-output modes', () => {
+        ['unit: only built-in or only external active outputs identify single-output modes', async () => {
             const {manager} = fixture();
             manager.current = TYPES.UNKNOWN;
             for (const [builtin, expected] of [[true, 'builtin'], [false, 'external']]) {
@@ -129,13 +133,13 @@ export function run({assert, assertEqual}) {
                 assertEqual(displayState(manager, TYPES).current?.id, expected);
             }
         }],
-        ['unit: multiple external displays are External Only while the laptop panel is off', () => {
+        ['unit: multiple external displays are External Only while the laptop panel is off', async () => {
             const {manager} = fixture();
             manager.current = TYPES.UNKNOWN;
             setLayout(manager, [false], [false]);
             assertEqual(displayState(manager, TYPES).current?.id, 'external');
         }],
-        ['unit: desktops infer Mirror or Extend without inventing laptop-only choices', () => {
+        ['unit: desktops infer Mirror or Extend without inventing laptop-only choices', async () => {
             const {manager} = fixture();
             manager.has_builtin_panel = false;
             manager.current = TYPES.UNKNOWN;
@@ -146,7 +150,7 @@ export function run({assert, assertEqual}) {
             setLayout(manager, [false]);
             assertEqual(displayState(manager, TYPES).current, null);
         }],
-        ['unit: empty or genuinely mixed mirror-and-extend topology is not falsely checked', () => {
+        ['unit: empty or genuinely mixed mirror-and-extend topology is not falsely checked', async () => {
             const {manager} = fixture();
             manager.current = TYPES.UNKNOWN;
             setLayout(manager);
@@ -156,13 +160,13 @@ export function run({assert, assertEqual}) {
             setLayout(manager, [true, false], [false]);
             assertEqual(displayState(manager, TYPES).current, null);
         }],
-        ['unit: reported native mode wins while applied topology is still transitioning', () => {
+        ['unit: reported native mode wins while applied topology is still transitioning', async () => {
             const {manager} = fixture();
             manager.current = TYPES.ALL_LINEAR;
             setLayout(manager, [true, false]);
             assertEqual(displayState(manager, TYPES).current?.id, 'extend');
         }],
-        ['unit: choosing Extend stays selected after Mutter returns UNKNOWN on apply', () => {
+        ['unit: choosing Extend stays selected after Mutter returns UNKNOWN on apply', async () => {
             const f = fixture();
             f.manager.current = TYPES.UNKNOWN;
             setLayout(f.manager, [true, false]);
@@ -173,15 +177,15 @@ export function run({assert, assertEqual}) {
             };
             f.controller.start();
             assertEqual(f.views[0].states.at(-1).current?.id, 'mirror');
-            f.views[0].select('extend');
+            await f.views[0].select('extend');
             assertEqual(f.manager.calls.join(','), `${TYPES.ALL_LINEAR}`);
             assertEqual(f.views[0].states.at(-1).current?.id, 'extend');
             assertEqual(f.closes, 1);
-            f.views[0].select('extend');
+            await f.views[0].select('extend');
             assertEqual(f.manager.calls.length, 1);
             f.controller.stop();
         }],
-        ['unit: hotplug refreshes inferred modes without a remembered user selection', () => {
+        ['unit: hotplug refreshes inferred modes without a remembered user selection', async () => {
             const f = fixture();
             f.manager.current = TYPES.UNKNOWN;
             setLayout(f.manager, [true], [false]);
@@ -192,7 +196,7 @@ export function run({assert, assertEqual}) {
             assertEqual(f.views[0].states.at(-1).current?.id, 'mirror');
             f.controller.stop();
         }],
-        ['unit: restarting the controller re-detects Extend rather than reusing a saved click', () => {
+        ['unit: restarting the controller re-detects Extend rather than reusing a saved click', async () => {
             const f = fixture();
             f.manager.current = TYPES.UNKNOWN;
             setLayout(f.manager, [true]);
@@ -204,14 +208,14 @@ export function run({assert, assertEqual}) {
             assertEqual(f.views[1].states.at(-1).current?.id, 'extend');
             f.controller.stop();
         }],
-        ['unit: Mutter capability, not logical monitor count, gates switching', () => {
+        ['unit: Mutter capability, not logical monitor count, gates switching', async () => {
             const {manager} = fixture();
             manager.current = TYPES.ALL_MIRROR;
             assertEqual(displayState(manager, TYPES).available, true);
             manager.canSwitch = false;
             assertEqual(displayState(manager, TYPES).available, false);
         }],
-        ['unit: disabled feature creates no UI and does not change monitors', () => {
+        ['unit: disabled feature creates no UI and does not change monitors', async () => {
             const f = fixture(false);
             f.controller.start();
             assertEqual(f.views.length, 0);
@@ -220,7 +224,7 @@ export function run({assert, assertEqual}) {
             f.controller.stop();
             assertEqual(f.settings.handlers.size, 0);
         }],
-        ['unit: start is idempotent and paints the current configuration', () => {
+        ['unit: start is idempotent and paints the current configuration', async () => {
             const f = fixture();
             f.controller.start();
             f.controller.start();
@@ -231,7 +235,7 @@ export function run({assert, assertEqual}) {
             assertEqual(f.manager.calls.length, 0);
             f.controller.stop();
         }],
-        ['unit: hotplug and external mode changes refresh the tile', () => {
+        ['unit: hotplug and external mode changes refresh the tile', async () => {
             const f = fixture();
             f.controller.start();
             f.manager.current = TYPES.ALL_MIRROR;
@@ -242,77 +246,109 @@ export function run({assert, assertEqual}) {
             assertEqual(f.views[0].states.at(-1).available, false);
             f.controller.stop();
         }],
-        ['unit: valid choices call only the matching native Mutter operation', () => {
+        ['unit: pending managed switch disables choices, ignores double clicks and cancels on hide', async () => {
+            const f = fixture();
+            let finish;
+            let requests = 0;
+            let cancelled = 0;
+            f.switcher.select = () => { requests++; return new Promise(resolve => { finish = resolve; }); };
+            f.switcher.cancel = () => cancelled++;
+            f.controller.start();
+            const pending = f.views[0].select('mirror');
+            assertEqual(f.views[0].states.at(-1).busy, true);
+            assertEqual(f.views[0].states.at(-1).available, false);
+            await f.views[0].select('builtin');
+            assertEqual(requests, 1);
+            f.toggle(false);
+            assertEqual(cancelled, 1);
+            f.toggle(true);
+            finish();
+            await pending;
+            assertEqual(f.errors.length, 0);
+            assertEqual(f.views[1].states.at(-1).busy, false);
+            f.controller.stop();
+        }],
+        ['unit: stale destroyed tile cannot apply a layout after a new tile was created', async () => {
+            const f = fixture();
+            f.controller.start();
+            const stale = f.views[0];
+            f.toggle(false);
+            f.toggle(true);
+            await stale.select('mirror');
+            assertEqual(f.manager.calls.length, 0);
+            f.controller.stop();
+        }],
+        ['unit: valid choices delegate to the managed switcher rather than native layout policy', async () => {
             for (const [id, type] of [['mirror', 0], ['extend', 1], ['external', 2], ['builtin', 3]]) {
                 const f = fixture();
                 f.manager.current = TYPES.UNKNOWN;
                 f.controller.start();
-                f.views[0].select(id);
+                await f.views[0].select(id);
                 assertEqual(f.manager.calls.join(','), `${type}`);
                 assertEqual(f.closes, 1);
                 assertEqual(f.errors.length, 0);
                 f.controller.stop();
             }
         }],
-        ['unit: choosing the current mode is a no-op', () => {
+        ['unit: choosing the current mode is a no-op', async () => {
             const f = fixture();
             f.controller.start();
-            f.views[0].select('extend');
+            await f.views[0].select('extend');
             assertEqual(f.manager.calls.length, 0);
             assertEqual(f.closes, 0);
             f.controller.stop();
         }],
-        ['unit: invalid and unavailable choices cannot change displays', () => {
+        ['unit: invalid and unavailable choices cannot change displays', async () => {
             const f = fixture();
             f.controller.start();
-            f.views[0].select('unknown');
+            await f.views[0].select('unknown');
             f.manager.has_builtin_panel = false;
-            f.views[0].select('builtin');
-            f.views[0].select('external');
+            await f.views[0].select('builtin');
+            await f.views[0].select('external');
             f.manager.canSwitch = false;
-            f.views[0].select('mirror');
+            await f.views[0].select('mirror');
             assertEqual(f.manager.calls.length, 0);
             assertEqual(f.closes, 0);
             f.controller.stop();
         }],
-        ['unit: capability is re-read when selecting after a monitor disconnect', () => {
+        ['unit: capability is re-read when selecting after a monitor disconnect', async () => {
             const f = fixture();
             f.controller.start();
             f.manager.canSwitch = false;
-            f.views[0].select('mirror');
+            await f.views[0].select('mirror');
             assertEqual(f.manager.calls.length, 0);
             f.controller.refresh();
             assertEqual(f.views[0].states.at(-1).available, false);
             f.controller.stop();
         }],
-        ['unit: rejected switch is reported without pretending the mode changed', () => {
+        ['unit: rejected switch is reported without pretending the mode changed', async () => {
             const f = fixture();
             f.controller.start();
             f.manager.error = true;
-            f.views[0].select('mirror');
+            await f.views[0].select('mirror');
             assertEqual(f.errors[0], 'Unsupported monitor configuration');
             assertEqual(f.closes, 0);
             assertEqual(f.views[0].states.at(-1).current.id, 'extend');
             f.manager.error = false;
-            f.views[0].select('mirror');
+            await f.views[0].select('mirror');
             assertEqual(f.manager.calls.length, 1);
             f.controller.stop();
         }],
-        ['unit: hiding destroys UI and subscriptions but leaves the layout intact', () => {
+        ['unit: hiding destroys UI and subscriptions but leaves the layout intact', async () => {
             const f = fixture();
             f.controller.start();
             f.toggle(false);
             assertEqual(f.views[0].destroyed, true);
             assertEqual(f.manager.handlers.size, 0);
             assertEqual(f.manager.calls.length, 0);
-            f.views[0].select('mirror');
+            await f.views[0].select('mirror');
             assertEqual(f.manager.calls.length, 0);
             f.toggle(true);
             assertEqual(f.views.length, 2);
             assertEqual(f.manager.handlers.size, 1);
             f.controller.stop();
         }],
-        ['unit: stop disconnects everything; stale callbacks cannot switch displays', () => {
+        ['unit: stop disconnects everything; stale callbacks cannot switch displays', async () => {
             const f = fixture();
             f.controller.start();
             f.controller.stop();
@@ -320,13 +356,13 @@ export function run({assert, assertEqual}) {
             assertEqual(f.settings.handlers.size, 0);
             assertEqual(f.manager.handlers.size, 0);
             assert(f.views[0].destroyed);
-            f.views[0].select('mirror');
+            await f.views[0].select('mirror');
             f.toggle(true);
             f.controller.refresh();
             assertEqual(f.manager.calls.length, 0);
             assertEqual(f.views.length, 1);
         }],
-        ['unit: lock/unlock-style restart creates exactly one fresh view', () => {
+        ['unit: lock/unlock-style restart creates exactly one fresh view', async () => {
             const f = fixture();
             f.controller.start();
             f.controller.stop();

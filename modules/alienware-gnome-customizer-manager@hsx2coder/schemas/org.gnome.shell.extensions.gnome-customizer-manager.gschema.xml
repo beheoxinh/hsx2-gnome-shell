@@ -96,7 +96,13 @@
     <key name="quick-settings-displays" type="b">
       <default>true</default>
       <summary>Show display modes in quick settings</summary>
-      <description>Shows the native mirror, extend, external-only and built-in-only display modes. Hiding the tile leaves the current display layout unchanged.</description>
+      <description>Shows mirror, extend, external-only and built-in-only display modes with layout preservation and native Keep/Revert confirmation. Hiding the tile leaves the current display layout unchanged.</description>
+    </key>
+
+    <key name="quick-settings-displays-extend-profile" type="s">
+      <default>''</default>
+      <summary>Saved Extend display configuration</summary>
+      <description>Internal versioned JSON snapshot of the last full Extend layout, including monitor identities, positions, primary output, scales, transforms and mode IDs. Restored only for the same connected displays and supported modes. Never applied automatically on startup.</description>
     </key>
 
     <!-- System proxy (sing-box TUN), see subsystems/proxy -->

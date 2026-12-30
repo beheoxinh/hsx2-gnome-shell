@@ -144,6 +144,14 @@ export function run({assert, assertEqual}) {
             assert(/\.hsx2-display-mode-current\s+\.popup-menu-ornament\s*\{\s*color:\s*#33d17a;\s*\}/.test(css),
                 'only the current display mode ornament should be green');
         }],
+        ['unit: pending switch keeps actual mode check but disables choices without hiding Settings', () => {
+            const f = fixture();
+            f.view.setState({...state, busy: true, available: false});
+            assertEqual(f.tile.subtitle, 'Extend');
+            assertEqual(f.tile.menu.header[2], 'Applying display configuration…');
+            assert(f.tile.menu.items[0].items.every(i => !i.sensitive));
+            assertEqual(f.tile.menu.items.at(-1).sensitive, true);
+        }],
         ['unit: custom configuration is not falsely checked', () => {
             const f = fixture();
             f.view.setState({...state, current: null});

@@ -102,13 +102,37 @@ Bấm ô hoặc mũi tên để mở danh sách:
 - **Display Settings…**: mở trang Displays của GNOME để sắp xếp vị trí màn hình,
   chọn màn hình chính, độ phân giải, scale và các cấu hình chi tiết khác.
 
-Đổi chế độ dùng `Meta.MonitorManager.switch_config()` như phím **Super+P** của
-GNOME. Mutter tự chọn cấu hình tương thích với phần cứng. Tile không tự đổi chế
-độ khi bật/tắt công tắc hiển thị, khóa/mở khóa hoặc disable extension. Khi GNOME
-không cho chuyển (ví dụ chỉ có một màn hình), các chế độ bị vô hiệu hóa nhưng
-**Display Settings…** vẫn truy cập được. Trạng thái theo `monitors-changed`,
-không polling. Khi `get_switch_config()` trả `UNKNOWN` (kể cả sau khi chọn
-Extend hoặc khôi phục cấu hình từ GNOME Settings), tile đọc topology thực tế:
+Đổi chế độ dùng `org.gnome.Mutter.DisplayConfig`, không còn nhờ
+`switch_config()` của **Super+P** tự chọn primary/scale:
+
+- Trước khi rời bố cục Extend đầy đủ, lưu snapshot vị trí, primary, scale,
+  transform, mode ID (bao gồm refresh rate) và thuộc tính màu/underscan.
+  Quay lại Extend sẽ khôi phục nguyên bố cục nếu cùng các màn hình/connector,
+  layout mode và các mode/scale vẫn được phần cứng hỗ trợ. Snapshot được lưu
+  trong key nội bộ `quick-settings-displays-extend-profile`, tồn tại qua relog;
+  không tự áp dụng khi khởi động extension.
+- Mirror ưu tiên primary đã dùng trước đó, đặt màn đó đầu nhóm mirror để
+  Mutter giữ đúng physical primary, chọn độ phân giải chung và scale gần nhất
+  với scale của primary. Refresh rate được chọn riêng cho mỗi màn hình, ưu tiên
+  giữ mode hiện tại khi tương thích. Mirror chỉ có **một scale chung** nên không
+  thể giữ đồng thời scale riêng của từng màn như Extend.
+- External/Built-in Only dùng thông số độc lập đã lưu khi còn hợp lệ, giữ
+  primary nếu màn đó vẫn thuộc nhóm được bật. Nếu đổi bộ màn hình, snapshot
+  cũ không được áp dụng mù; Extend dựng lại bố cục liên tiếp an toàn từ các
+  mode hiện có (ưu tiên mode độc lập hiện tại hoặc preferred/native).
+- Luôn đọc serial mới và gọi **VERIFY** trước khi apply **PERSISTENT**.
+  GNOME hiện **Keep Changes / Revert Settings**; không xác nhận kịp thì Mutter
+  tự hoàn tác. Không retry cấu hình stale và không fallback sang Super+P nếu
+  phần cứng từ chối. Lỗi được thông báo, không đánh dấu chế độ chưa áp dụng.
+
+Tile không tự đổi chế độ khi bật/tắt công tắc hiển thị, khóa/mở khóa hoặc disable
+extension. Các lựa chọn tạm khóa khi có request đang chạy để tránh bấm chồng;
+ẩn tile/disable hủy request chưa gửi, còn confirmation đã gửi vẫn do Mutter
+quản lý rollback. Khi GNOME không cho chuyển (ví dụ chỉ có một màn hình), các
+chế độ bị vô hiệu hóa nhưng **Display Settings…** vẫn truy cập được. Trạng thái
+theo `monitors-changed`, không polling. Khi `get_switch_config()` trả `UNKNOWN`
+(kể cả sau khi chọn Extend hoặc khôi phục cấu hình từ GNOME Settings), tile đọc
+topology thực tế:
 
 - Nhiều logical monitor, mỗi logical có một màn hình: **Extend**, kể cả sắp
   xếp dọc hoặc không thẳng hàng.
@@ -122,14 +146,14 @@ chế độ hiện tại. **Custom Layout** chỉ dành cho topology không kh�
 vào lần bấm cuối để báo một chế độ chưa được áp dụng.
 
 Runtime và key `quick-settings-displays` nằm trong module GCM tại
-`subsystems/displays/{controller,indicator,prefs}.js`. Khi disable, controller
-gỡ signal và hủy cả tile lẫn submenu đã được Quick Settings reparent, không
-khôi phục/ghi đè bố cục màn hình.
+`subsystems/displays/{controller,indicator,layout,switcher,transport,prefs}.js`.
+Khi disable, controller gỡ signal, hủy request đang chờ và hủy cả tile lẫn
+submenu đã được Quick Settings reparent, không tự apply cấu hình khác.
 
 Unit tests (monitor manager và UI dùng in-process fakes, không đổi màn hình thật):
 
 ```bash
-gjs -m tests/run.js -- tests/test-display-modes.js tests/test-display-tile.js tests/test-display-settings.js
+gjs -m tests/run.js -- tests/test-display-modes.js tests/test-display-tile.js tests/test-display-settings.js tests/test-display-layout.js tests/test-display-switcher.js tests/test-display-transport.js
 ```
 
 ## Giữ Wired (LAN) luôn hiện trong Quick Settings

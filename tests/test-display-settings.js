@@ -39,6 +39,14 @@ export function run({assert, assertEqual}) {
             assertEqual(bindings[0][2], 'active');
             assertEqual(bindings[0][3], Gio.SettingsBindFlags.DEFAULT);
         }],
+        ['unit: saved Extend profile has an empty string default and is not a mode switch', () => {
+            const schema = Gio.SettingsSchemaSource.new_from_directory(`${DIR}/schemas`,
+                Gio.SettingsSchemaSource.get_default(), false)
+                .lookup('org.gnome.shell.extensions.gnome-customizer-manager', false);
+            const key = 'quick-settings-displays-extend-profile';
+            assert(schema.has_key(key));
+            assertEqual(schema.get_key(key).get_default_value().deepUnpack(), '');
+        }],
         ['unit: the display visibility schema is boolean and enabled by default', () => {
             const schema = Gio.SettingsSchemaSource.new_from_directory(`${DIR}/schemas`,
                 Gio.SettingsSchemaSource.get_default(), false)
