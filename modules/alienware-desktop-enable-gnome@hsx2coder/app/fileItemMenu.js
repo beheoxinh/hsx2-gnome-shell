@@ -49,14 +49,17 @@ var FileItemMenu = class {
         this._menu = null;
         this._menuSignals = new SignalManager.SignalManager();
         this._desktopManager = desktopManager;
-        DBusUtils.GnomeArchiveManager.connect('changed-status', () => {
-            // wait a second to ensure that everything has settled
-            GLib.timeout_add(GLib.PRIORITY_DEFAULT, 1000, () => {
-                this._getExtractionSupportedTypes();
-                return false;
-            });
-        });
+        this._decompressibleTypes = [];
         this._askedSupportedTypes = false;
+        this._supportedTypesLoaded = false;
+        // Avoid D-Bus activating file-roller --service (~50 MB RSS) at every
+        // login: query extractable types lazily on the first file context menu,
+        // and only refresh on changed-status if we already queried once.
+        DBusUtils.GnomeArchiveManager.connect('changed-status', () => {
+            if (!this._askedSupportedTypes)
+                return;
+            this._getExtractionSupportedTypes();
+        });
         this._scriptsMonitor = new TemplatesScriptsManager.TemplatesScriptsManager(
             DesktopIconsUtil.getScriptsDir(),
             TemplatesScriptsManager.TemplatesScriptsManagerFlags.ONLY_EXECUTABLE,
@@ -65,6 +68,7 @@ var FileItemMenu = class {
 
     _getExtractionSupportedTypes() {
         this._decompressibleTypes = [];
+        this._supportedTypesLoaded = false;
         try {
             if (DBusUtils.GnomeArchiveManager.isAvailable) {
                 DBusUtils.GnomeArchiveManager.proxy.GetSupportedTypesRemote('extract',
@@ -78,6 +82,7 @@ var FileItemMenu = class {
                                 this._decompressibleTypes.push(Object.values(type)[0]);
                             }
                         }
+                        this._supportedTypesLoaded = true;
                     }
                 );
             }
@@ -664,6 +669,8 @@ var FileItemMenu = class {
 
     _getExtractable() {
         for (let item of this._desktopManager.getCurrentSelection(false)) {
+            if (!this._supportedTypesLoaded)
+                return this._desktopManager.autoAr.fileIsCompressed(item.fileName);
             return this._decompressibleTypes.includes(item.attributeContentType);
         }
         return false;

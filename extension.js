@@ -601,6 +601,7 @@ export default class AlienwareSuiteExtension extends Extension {
         this._cancelLoginReveal?.();
         this._cancelLoginReveal = null;
         const gen = ++this._loginRevealGen;
+        const startUs = GLib.get_monotonic_time();
 
         let deadlineId = 0;
         let cancelSettle = null;
@@ -621,10 +622,12 @@ export default class AlienwareSuiteExtension extends Extension {
                 this._cancelLoginReveal = null;
         };
 
-        const revealNow = () => {
+        const revealNow = (via = 'settle') => {
             if (done || gen !== this._loginRevealGen)
                 return;
             stop();
+            const elapsedMs = Math.round((GLib.get_monotonic_time() - startUs) / 1000);
+            log(`[alienware-suite][perf] phase=login-reveal elapsed=${elapsedMs}ms via=${via}`);
             this._removeLoginHideWatcher();
             setLoginBuilding(false);
             const animate = St.Settings.get().enable_animations;
@@ -661,7 +664,7 @@ export default class AlienwareSuiteExtension extends Extension {
 
         deadlineId = GLib.timeout_add(GLib.PRIORITY_DEFAULT, LOGIN_REVEAL_DEADLINE, () => {
             deadlineId = 0;
-            revealNow();
+            revealNow('deadline');
             return GLib.SOURCE_REMOVE;
         });
 
@@ -681,7 +684,7 @@ export default class AlienwareSuiteExtension extends Extension {
             }
             cancelFrame = afterNextFrame(() => {
                 cancelFrame = null;
-                revealNow();
+                revealNow('settle');
             }, 150);
         }, 900);
     }
@@ -736,10 +739,41 @@ export default class AlienwareSuiteExtension extends Extension {
             hideLoginPanels();
         }
 
+        const buildStartUs = GLib.get_monotonic_time();
+        let cssMs = 0;
+        const modTimings = [];
+        let lastTickUs = buildStartUs;
+        let maxGapMs = 0;
+        let maxGapPhase = 'init';
+        let currentPhase = 'css';
+        let gapProbeId = GLib.timeout_add(GLib.PRIORITY_DEFAULT, 16, () => {
+            const now = GLib.get_monotonic_time();
+            const gapMs = (now - lastTickUs) / 1000;
+            lastTickUs = now;
+            if (gapMs > maxGapMs) {
+                maxGapMs = gapMs;
+                maxGapPhase = currentPhase;
+            }
+            if (this._buildToken !== token) {
+                gapProbeId = 0;
+                return GLib.SOURCE_REMOVE;
+            }
+            return GLib.SOURCE_CONTINUE;
+        });
+        const stopGapProbe = () => {
+            if (gapProbeId) {
+                GLib.source_remove(gapProbeId);
+                gapProbeId = 0;
+            }
+        };
+
         (async () => {
             try {
                 if (!this._loadedStylesheets) {
+                    currentPhase = 'css';
+                    const cssStart = GLib.get_monotonic_time();
                     await this._ensureStylesheetsLoadedStaged(turns, () => this._buildToken !== token);
+                    cssMs = Math.round((GLib.get_monotonic_time() - cssStart) / 1000);
                     if (this._buildToken !== token)
                         return;
                 }
@@ -750,9 +784,14 @@ export default class AlienwareSuiteExtension extends Extension {
                     if (!wanted(def))
                         continue;
 
+                    const shortName = def.uuid.replace(/^alienware-|@hsx2coder$/g, '');
+                    currentPhase = shortName;
+                    const modStart = GLib.get_monotonic_time();
                     const pending = this._enableModule(def);
                     if (pending && typeof pending.then === 'function')
                         await pending;
+                    const modMs = Math.round((GLib.get_monotonic_time() - modStart) / 1000);
+                    modTimings.push(`${shortName}:${modMs}ms`);
 
                     if (this._buildToken !== token)
                         return;
@@ -763,18 +802,24 @@ export default class AlienwareSuiteExtension extends Extension {
                 }
 
                 if (this._toggleDirty && this._buildToken === token) {
+                    currentPhase = 'reconcile';
                     await this._reconcileToggles(turns, token);
                     if (isLogin && this._buildToken === token)
                         hideLoginPanels();
                 }
 
                 if (this._buildToken === token) {
+                    currentPhase = 'finalize';
                     // Push panel margins to DING immediately instead of waiting
                     // for PanelManager's 3s safety timer.
                     const dtp = this._loaded.get('alienware-dash-to-panel@hsx2coder');
                     dtp?.panelManager?._setDesktopIconsMargins?.(true);
 
                     this._releaseUiBatch();
+                    const totalMs = Math.round((GLib.get_monotonic_time() - buildStartUs) / 1000);
+                    log(`[alienware-suite][perf] phase=${isLogin ? 'login' : 'unlock'} ` +
+                        `total=${totalMs}ms css=${cssMs}ms maxGap=${Math.round(maxGapMs)}ms@${maxGapPhase} ` +
+                        `modules=${modTimings.join(',')}`);
                     if (isLogin)
                         this._startLoginReveal();
                     this._endBuild();
@@ -790,6 +835,8 @@ export default class AlienwareSuiteExtension extends Extension {
                     this._removeLoginHideWatcher();
                     setLoginBuilding(false);
                 }
+            } finally {
+                stopGapProbe();
             }
         })();
     }

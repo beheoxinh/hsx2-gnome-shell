@@ -140,8 +140,8 @@ export const PanelManager = class {
     this._stagedResets = true
     this._suppressHotCorners = true
     try {
-      for (const [i, entry] of plan.entries()) {
-        if (i > 0 && !(await turns.nextFrame())) return false
+      for (const entry of plan) {
+        if (!(await turns.nextFrame())) return false
         // Panel.vfunc_allocate() only allocates the elements grouped by
         // updateElementPositions(), which enable() runs before the first frame
         // (_panelsCreated). Frames come between these turns: without it a new
@@ -152,6 +152,7 @@ export const PanelManager = class {
 
       if (!(await turns.nextFrame())) return false
       this._panelsCreated(signature, true)
+      if (!(await turns.nextFrame())) return false
       this._enableGlobals()
 
       // The monitors-changed handlers were only connected just now: a change

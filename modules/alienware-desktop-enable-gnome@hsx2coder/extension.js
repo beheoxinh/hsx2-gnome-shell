@@ -175,6 +175,7 @@ export default class DING extends Extension {
             this.doKillAllOldDesktopProcesses();
         }
         this.data.fastFailures = 0;
+        this.data.launchAttempts = 0;
         this.data.unlockRecoveryId = 0;
     }
 
@@ -1023,7 +1024,8 @@ export default class DING extends Extension {
             }
         }
 
-        this.data.currentProcess = new LaunchSubprocess(0, 'DING');
+        this.data.launchAttempts = (this.data.launchAttempts ?? 0) + 1;
+        this.data.currentProcess = new LaunchSubprocess(0, 'DING', this.data.launchAttempts);
         this.data.currentProcess.set_cwd(GLib.get_home_dir());
         if (this.data.currentProcess.spawnv(argv) === null) {
             this.doRelaunch(this._nextRespawnDelay(false));
@@ -1080,8 +1082,11 @@ export default class DING extends Extension {
  * @param {string} process_id An string id for the debug output
  */
 class LaunchSubprocess {
-    constructor(flags, process_id) {
+    constructor(flags, process_id, attempt = 1) {
         this._process_id = process_id;
+        this._attempt = attempt;
+        this._spawnUs = 0;
+        this._expectedMonitors = 0;
         this.cancellable = new Gio.Cancellable();
         this._launcher = new Gio.SubprocessLauncher({flags: flags | Gio.SubprocessFlags.STDOUT_PIPE | Gio.SubprocessFlags.STDERR_MERGE});
         // DING is a desktop-layer helper with a 3s startup watchdog: forcing it
@@ -1146,12 +1151,15 @@ class LaunchSubprocess {
                 }
             });
             this.process_running = true;
+            this._spawnUs = GLib.get_monotonic_time();
             if (is_wayland_compositor() && (Main.layoutManager.monitors.length != 0)) {
                 // This ensures that, if the DING window isn't detected in three seconds
                 // after launch, the desktop will be killed and, thus, relaunched again.
-                this._waiting_for_windows = Main.layoutManager.monitors.length;
+                this._expectedMonitors = Main.layoutManager.monitors.length;
+                this._waiting_for_windows = this._expectedMonitors;
                 this._launch_timer = GLib.timeout_add(GLib.PRIORITY_DEFAULT, 3000, () => {
                     this._launch_timer = 0;
+                    console.warn(`[DING][perf] watchdog-kill after=3000ms attempt=${this._attempt} remaining=${this._waiting_for_windows}`);
                     this.subprocess.force_exit();
                     return false;
                 });
@@ -1213,6 +1221,8 @@ class LaunchSubprocess {
                 if (this._waiting_for_windows == 0) {
                     GLib.source_remove(this._launch_timer);
                     this._launch_timer = 0;
+                    const readyMs = Math.round((GLib.get_monotonic_time() - this._spawnUs) / 1000);
+                    console.log(`[DING][perf] ready=${readyMs}ms attempts=${this._attempt} monitors=${this._expectedMonitors}`);
                 }
             }
             return ownsWindow;

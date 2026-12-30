@@ -11,6 +11,8 @@ import System from 'system';
 // very process: read GSettings instead.
 GLib.setenv('ADW_DISABLE_PORTAL', '1', true);
 
+const START_US = GLib.get_monotonic_time();
+
 // Keep GTK4/Adwaita/EGL uninitialized at login: xdg-desktop-portal probes this
 // bus name at session start, and eagerly calling Adw.init() pins ~190 MB of
 // idle RSS before the user ever opens a file dialog. Load UI modules on demand
@@ -18,12 +20,15 @@ GLib.setenv('ADW_DISABLE_PORTAL', '1', true);
 let uiPromise = null;
 function ensureUi() {
     uiPromise ??= (async () => {
+        const t0 = GLib.get_monotonic_time();
         const [{default: Adw}, {openPicker}] = await Promise.all([
             import('gi://Adw?version=1'),
             import('../../lib/filePicker/window.js'),
         ]);
         // Also initializes GTK; without that the first widget segfaults.
         Adw.init();
+        const ms = Math.round((GLib.get_monotonic_time() - t0) / 1000);
+        console.log(`[hsx2-picker][perf] ui-ready=${ms}ms`);
         return openPicker;
     })();
     return uiPromise;
@@ -142,6 +147,9 @@ const chooserObject = Gio.DBusExportedObject.wrapJSObject(FILE_CHOOSER_XML, {
 const loop = new GLib.MainLoop(null, false);
 Gio.bus_own_name(Gio.BusType.SESSION, BUS_NAME, Gio.BusNameOwnerFlags.NONE,
     connection => chooserObject.export(connection, OBJECT_PATH),
-    null,
+    () => {
+        const ms = Math.round((GLib.get_monotonic_time() - START_US) / 1000);
+        console.log(`[hsx2-picker][perf] bus-ready=${ms}ms`);
+    },
     () => loop.quit());
 loop.run();
