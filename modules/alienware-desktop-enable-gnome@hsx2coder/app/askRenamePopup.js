@@ -29,11 +29,10 @@ const SignalManager = imports.signalManager;
 const _ = Gettext.gettext;
 
 var AskRenamePopup = class extends SignalManager.SignalManager {
-    constructor(extensionManager, fileItem, allowReturnOnSameName, closeCB) {
+    constructor(extensionManager, fileItem, closeCB) {
         super();
         this._extensionManager = extensionManager
         this._closeCB = closeCB;
-        this._allowReturnOnSameName = allowReturnOnSameName;
         this._desktopPath = GLib.get_user_special_dir(GLib.UserDirectory.DIRECTORY_DESKTOP);
         this._fileItem = fileItem;
         this._popover = new Gtk.Popover({
@@ -57,7 +56,7 @@ var AskRenamePopup = class extends SignalManager.SignalManager {
         this._textArea = new Gtk.Entry();
         this._textArea.text = fileItem.fileName;
         contentBox.attach(this._textArea, 0, 1, 1, 1);
-        this._button = new Gtk.Button({label: allowReturnOnSameName ? _('OK') : _('Rename')});
+        this._button = new Gtk.Button({label: _('Rename')});
         contentBox.attach(this._button, 1, 1, 1, 1);
         this.connectSignal(this._button, 'clicked', this._do_rename.bind(this));
         this.connectSignal(this._textArea, 'changed', this._validate.bind(this));
@@ -98,8 +97,7 @@ var AskRenamePopup = class extends SignalManager.SignalManager {
         let finalPath = `${this._desktopPath}/${text}`;
         let finalFile = Gio.File.new_for_commandline_arg(finalPath);
         if ((text == '') || (text.indexOf('/') !== -1) ||
-           ((text == this._fileItem.fileName) && !this._allowReturnOnSameName) ||
-           (finalFile.query_exists(null) && (text !== this._fileItem.fileName))) {
+           (text == this._fileItem.fileName) || finalFile.query_exists(null)) {
             this._button.sensitive = false;
         } else {
             this._button.sensitive = true;
@@ -111,9 +109,6 @@ var AskRenamePopup = class extends SignalManager.SignalManager {
             return;
         }
         this._popover.popdown();
-        if (this._fileItem.fileName == this._textArea.text) {
-            return;
-        }
         DBusUtils.RemoteFileOperations.RenameURIRemote(
             this._fileItem.file.get_uri(), this._textArea.text
         );

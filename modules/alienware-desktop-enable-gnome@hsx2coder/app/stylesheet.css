@@ -242,4 +242,31 @@ window.ding-alert-dialog .ding-alert-actions button.destructive-action:focus {
     outline-offset: -3px;
 }
 
+/* ===== New Folder dialog (NautilusNewFolderDialog parity) ===== */
+window.ding-name-dialog {
+    border-radius: 0;
+}
+
+.ding-name-content {
+    min-width: 370px;
+    padding: 18px 24px 24px 24px;
+}
+
+window.ding-name-dialog entry {
+    min-height: 36px;
+    border-radius: 0;
+}
+
+.ding-name-warning {
+    color: @warning_color;
+    font-size: 9.5pt;
+}
+
+window.ding-name-dialog button.ding-name-create {
+    min-height: 34px;
+    padding: 2px 32px;
+    font-weight: 700;
+    border-radius: 0;
+}
+
 

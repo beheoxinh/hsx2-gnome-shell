@@ -275,15 +275,17 @@ var FileItem = class extends desktopIconItem.desktopIconItem {
 
     _doLabelSizeAllocated() {
         super._doLabelSizeAllocated();
-        this._checkForRename();
+        this._selectIfNewFolder();
     }
 
-    _checkForRename() {
-        if (this._desktopManager.newFolderDoRename) {
-            if (this._desktopManager.newFolderDoRename == this.fileName) {
-                this._desktopManager.doRename(this, true);
-            }
-        }
+    /* A folder just created is selected, as in Nautilus */
+    _selectIfNewFolder() {
+        if (this._desktopManager.newFolderURI !== this.uri)
+            return;
+        this._desktopManager.newFolderURI = null;
+        // as in Nautilus, the new folder alone is selected
+        this._desktopManager.unselectAll();
+        this.setSelected();
     }
 
     _refreshMetadataAsync(rebuild) {

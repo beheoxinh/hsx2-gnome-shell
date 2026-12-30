@@ -36,6 +36,7 @@ const Enums = imports.enums;
 const NotifyX11UnderWayland = imports.notifyX11UnderWayland;
 const DBusUtils = imports.dbusUtils;
 const AskRenamePopup = imports.askRenamePopup;
+const NewFolderDialog = imports.newFolderDialog;
 const ShowErrorPopup = imports.showErrorPopup;
 const TemplatesScriptsManager = imports.templatesScriptsManager;
 const Thumbnails = imports.thumbnails;
@@ -84,6 +85,8 @@ var DesktopManager = class {
         }
         this._selectedFiles = null;
         this._popupCounter = 0;
+        this._newFolderDialog = null;
+        this.newFolderURI = null;
 
         this.dbusManager = dbusManager;
         this._autoAr = null;
@@ -1303,7 +1306,7 @@ var DesktopManager = class {
         } else if (symbol == Gdk.KEY_F2) {
             if (selection && (selection.length == 1)) {
                 // Support renaming other grids file items.
-                this.doRename(selection[0], false);
+                this.doRename(selection[0]);
                 return true;
             }
         } else if (selection && symbol == Gdk.KEY_space) {
@@ -1336,7 +1339,7 @@ var DesktopManager = class {
             }
             return true;
         } else if (isCtrl && isShift && ((symbol == Gdk.KEY_N) || (symbol == Gdk.KEY_n))) {
-            this.doNewFolder();
+            this.askNewFolder();
             return true;
         } else if ((symbol == Gdk.KEY_Menu) || ((symbol == Gdk.KEY_F10) && (isShift))) {
             if (selection) {
@@ -1529,7 +1532,7 @@ var DesktopManager = class {
         this._menu.add(new Gtk.SeparatorMenuItem());
 
         let newFolder = this._createIconMenuItem(_('New Folder'), 'folder-new-symbolic');
-        newFolder.connect('activate', () => this.doNewFolder());
+        newFolder.connect('activate', () => this.askNewFolder());
         this._menu.add(newFolder);
 
         this._newDocumentItem = this._createIconMenuItem(_('New Document'), 'document-new-symbolic');
@@ -2785,16 +2788,15 @@ var DesktopManager = class {
         return null;
     }
 
-    doRename(fileItem, allowReturnOnSameName) {
+    doRename(fileItem) {
         if (!fileItem || !fileItem.canRename) {
             return;
         }
         this.unselectAll();
         if (!this._renameWindow) {
             this._renamingFile = fileItem.fileName;
-            this._renameWindow = new AskRenamePopup.AskRenamePopup(this, fileItem, allowReturnOnSameName, () => {
+            this._renameWindow = new AskRenamePopup.AskRenamePopup(this, fileItem, () => {
                 this._renameWindow = null;
-                this.newFolderDoRename = null;
                 this._renamingFile = null;
             });
         }
@@ -2821,58 +2823,88 @@ var DesktopManager = class {
         return newName;
     }
 
-    doNewFolder(position = null, suggestedName = null, opts = {rename: true}) {
+    /* As in Nautilus, a folder is created only once its name has been
+     * accepted. Resolves with its URI, or with null when nothing was made.
+     * beforeCreate() runs between the two. */
+    async askNewFolder({position = null, initialName = '', beforeCreate = null} = {}) {
+        if (this._newFolderDialog) {
+            this._newFolderDialog.present();
+            return null;
+        }
+        // where the menu was opened, whatever is clicked while the dialog is up
+        const place = position ?? [this._clickX, this._clickY];
+        const desktopDir = DesktopIconsUtil.getDesktopDir();
+        let name = null;
+        this.showPopup();
+        try {
+            name = await new Promise(resolve => {
+                this._newFolderDialog = new NewFolderDialog.NewFolderDialog({
+                    initialName,
+                    exists: child => desktopDir.get_child(child).query_exists(null),
+                    onClose: resolve,
+                });
+            });
+        } finally {
+            this._newFolderDialog = null;
+            this.hidePopup();
+        }
+        if (name === null)
+            return null;
+        beforeCreate?.();
+        // its icon gets selected once it is there, as in Nautilus; a folder
+        // made without asking ("Extract Here") does not
+        this.newFolderURI = this.doNewFolder(place, name);
+        return this.newFolderURI;
+    }
+
+    /* Creates the folder without asking. A taken name gets a number. */
+    doNewFolder(position, baseName) {
         this.unselectAll();
 
         if (!position) {
             position = [this._clickX, this._clickY];
         }
 
-        const baseName = suggestedName ? suggestedName :  _('New Folder');
         let newName = this.getDesktopUniqueFileName(baseName);
-
-        if (newName) {
-            // The icon list learns about a new folder only when the monitor fires,
-            // so a second quick "New Folder" gets the same name from
-            // getDesktopUniqueFileName(). make_directory() is the real claim on the
-            // name: on EXISTS, move on to the next suffix instead of failing.
-            const fileParts = DesktopIconsUtil.getFileExtensionOffset(baseName);
-            const desktopDir = DesktopIconsUtil.getDesktopDir();
-            let dir = null;
-            let suffix = 0;
-            try {
-                for (;;) {
-                    dir = desktopDir.get_child(newName);
-                    try {
-                        dir.make_directory(null);
-                        break;
-                    } catch (e) {
-                        if (!e.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.EXISTS) || suffix >= 100)
-                            throw e;
-                        suffix += 1;
-                        newName = `${fileParts.basename} ${suffix}${fileParts.extension}`;
-                    }
+        // The icon list learns about a new folder only when the monitor fires,
+        // so a second quick one gets the same name from
+        // getDesktopUniqueFileName(). make_directory() is the real claim on the
+        // name: on EXISTS, move on to the next suffix instead of failing.
+        const fileParts = DesktopIconsUtil.getFileExtensionOffset(baseName);
+        const desktopDir = DesktopIconsUtil.getDesktopDir();
+        let dir = null;
+        let suffix = 0;
+        try {
+            for (;;) {
+                dir = desktopDir.get_child(newName);
+                try {
+                    dir.make_directory(null);
+                    break;
+                } catch (e) {
+                    if (!e.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.EXISTS) || suffix >= 100)
+                        throw e;
+                    suffix += 1;
+                    newName = `${fileParts.basename} ${suffix}${fileParts.extension}`;
                 }
-                const info = new Gio.FileInfo();
-                info.set_attribute_string('metadata::nautilus-drop-position', `${position.join(',')}`);
-                for (const name of Enums.POSITION_ATTRIBUTES)
-                    info.set_attribute_string(name, '');
-                dir.set_attributes_from_info(info, Gio.FileQueryInfoFlags.NONE, null);
-            } catch (e) {
-                console.error(e, 'Failed to create folder');
-                const header = _('Folder Creation Failed');
-                const text = _('Error while trying to create a Folder');
-                this.dbusManager.doNotify(header, text);
-                return null;
             }
-            if (opts.rename) {
-                this.newFolderDoRename = newName;
-            }
-            if (position || suggestedName) {
-                return dir.get_uri();
-            }
+        } catch (e) {
+            console.error(e, 'Failed to create folder');
+            const header = _('Folder Creation Failed');
+            const text = _('Error while trying to create a Folder');
+            this.dbusManager.doNotify(header, text);
+            return null;
         }
-        return null;
+        try {
+            const info = new Gio.FileInfo();
+            info.set_attribute_string('metadata::nautilus-drop-position', `${position.join(',')}`);
+            for (const name of Enums.POSITION_ATTRIBUTES)
+                info.set_attribute_string(name, '');
+            dir.set_attributes_from_info(info, Gio.FileQueryInfoFlags.NONE, null);
+        } catch (e) {
+            // the folder is there all the same, it only takes the first free place
+            console.error(e, 'Failed to save the place of the new folder');
+        }
+        return dir.get_uri();
     }
 
     _newDocument(template) {

@@ -334,8 +334,6 @@ var desktopIconItem = class desktopIconItem extends SignalManager.SignalManager 
 
     /* One line below the name for each text, see captions.js */
     _setCaptions(texts) {
-        // only a cell with captions has room for a third line of the name
-        this._label.set_lines(texts.length ? 3 : 2);
         while (this._captionLabels.length > texts.length) {
             this._captionLabels.pop().destroy();
         }
@@ -503,6 +501,9 @@ var desktopIconItem = class desktopIconItem extends SignalManager.SignalManager 
     }
 
     _setSelectedStatus() {
+        // the list keeps a removed icon until the next redraw
+        if (this._destroyed)
+            return;
         if (this._isSelected  && !this._fullStyleContext.has_class('desktop-icons-selected')) {
             this._fullStyleContext.add_class('desktop-icons-selected');
             if (!this._isKeyboardSelected) {

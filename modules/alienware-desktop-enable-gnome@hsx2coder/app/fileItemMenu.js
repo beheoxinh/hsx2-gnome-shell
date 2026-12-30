@@ -27,6 +27,7 @@ const Prefs = imports.preferences;
 const ShowErrorPopup = imports.showErrorPopup;
 const SignalManager = imports.signalManager;
 const NewNames = imports.newNames;
+const NewFolderRules = imports.newFolderRules;
 
 const Gettext = imports.gettext.domain('ding');
 
@@ -251,7 +252,7 @@ var FileItemMenu = class {
                 this._addElementToMenu(
                     _('Rename…'),
                     () => {
-                        this._desktopManager.doRename(this._currentFileItem, false);
+                        this._desktopManager.doRename(this._currentFileItem);
                     }
                 );
             }
@@ -630,7 +631,7 @@ var FileItemMenu = class {
 
         if (extractHere) {
             extractFolderName = DesktopIconsUtil.getFileExtensionOffset(extractFolderName).basename;
-            const targetURI = this._desktopManager.doNewFolder(position, extractFolderName, {rename: false});
+            const targetURI = this._desktopManager.doNewFolder(position, extractFolderName);
             if (targetURI) {
                 DBusUtils.RemoteFileOperations.ExtractRemote(extractFileItemURI, targetURI, true);
             } else {
@@ -702,17 +703,30 @@ var FileItemMenu = class {
         this._desktopManager.unselectAll();
     }
 
-    _doNewFolderFromSelection(clickedItem) {
+    async _doNewFolderFromSelection(clickedItem) {
         if (!clickedItem) {
             return;
         }
-        let position = clickedItem.savedCoordinates;
-        let newFolderFileItems = this._desktopManager.getCurrentSelection(true);
-        this._desktopManager.unselectAll();
-        clickedItem.removeFromGrid(true);
-        let newFolder = this._desktopManager.doNewFolder(position);
+        const desktop = this._desktopManager;
+        const selection = desktop.getCurrentSelection(false);
+        if (!selection)
+            return;
+        // read now: the desktop may be redrawn while the dialog is up
+        const uris = selection.map(item => item.uri);
+        const {uri, savedCoordinates} = clickedItem;
+        const newFolder = await desktop.askNewFolder({
+            position: savedCoordinates,
+            initialName: NewFolderRules.commonPrefix(
+                selection.map(item => ({name: item.fileName, isDirectory: item.isDirectory}))),
+            // the folder takes the place of the icon the menu was opened on;
+            // unselect first, a removed icon must not be restyled later
+            beforeCreate: () => {
+                desktop.unselectAll();
+                desktop.updateFileList().find(item => item.uri === uri)?.removeFromGrid(true);
+            },
+        });
         if (newFolder) {
-            DBusUtils.RemoteFileOperations.MoveURIsRemote(newFolderFileItems, newFolder);
+            DBusUtils.RemoteFileOperations.MoveURIsRemote(uris, newFolder);
         }
     }
 

@@ -414,28 +414,19 @@ export default [
         captions._textSizes = new Map();
         captions._types = ['size'];
         captions._allTypes = ['size', 'date_modified'];
-        captions._measure = types => ({labelWidth: iconSize + 36, nameHeight: 57, lineNameHeight: 19, wideNameHeight: 38,
+        captions._measure = types => ({labelWidth: iconSize + 36, nameHeight: 38, lineNameHeight: 19,
             captionHeight: types.length > 1 ? 48 : 15, dateWidth: 125, lineHeight: 15});
-        equal(captions.getCellSize(true), [94, 120], 'small: the frame is not reserved');
-        equal(captions.getFullCellSize(), [94, 153], 'with all the captions of Nautilus');
+        equal(captions.getCellSize(true), [94, 101], 'small: the frame is not reserved');
+        equal(captions.getFullCellSize(), [94, 134], 'with all the captions of Nautilus');
         equal(captions.getLineHeights(), {name: 19, captions: 15}, 'lines');
-        equal(captions.getWideCellSize(), [139, 130], 'the wider cells had two lines of a name');
+        equal(captions.getWideCellSize(), [139, 130], 'the wider cells');
         iconSize = 96;
-        equal(captions.getCellSize(true), [142, 168], 'large, measured again');
+        equal(captions.getCellSize(true), [142, 149], 'large, measured again');
         equal(captions.getCellSize(false), [90, 90], 'without captions');
     }],
-    ['a name has a third line only next to captions', () => {
-        const item = new Function('Captions', `return {${member(`${APP}/desktopIconItem.js`, '_setCaptions')}};`)(
-            {Captions: {newLabel: () => ({set_text() {}, destroy() {}})}});
-        let lines = null;
-        item._label = {set_lines: count => (lines = count)};
-        item._labelContainer = {pack_start() {}};
-        item._captionLabels = [];
-        item._desktopManager = {darkText: false};
-        item._setCaptions(['46 items', '11:08']);
-        equal(lines, 3, 'with captions');
-        item._setCaptions([]);
-        equal(lines, 2, 'without captions');
+    ['a name takes two lines at most, with captions or without', () => {
+        const source = new TextDecoder().decode(GLib.file_get_contents(`${APP}/desktopIconItem.js`)[1]);
+        equal(source.match(/set_lines\([^)]*\)/g), ['set_lines(2)'], 'set once, to two lines');
     }],
     ['a name does not break right after its first characters', () => {
         const item = new Function(`return {${member(`${APP}/desktopIconItem.js`, '_setLabelName')}};`)();
