@@ -13,6 +13,7 @@ import * as Main from 'resource:///org/gnome/shell/ui/main.js'
 import * as PopupMenu from 'resource:///org/gnome/shell/ui/popupMenu.js'
 import { gettext as _ } from 'resource:///org/gnome/shell/extensions/extension.js'
 
+import { offerGlass } from '../../lib/glassOffers.js'
 import { sharpenText } from '../../lib/sharpText.js'
 import { shellRadius } from '../../lib/windowShape.js'
 import * as AppIcons from './appIcons.js'
@@ -978,6 +979,7 @@ export const OverflowFanOverlay = GObject.registerClass(
           `padding: ${metrics.labelPadV}px ${metrics.labelPadH}px; ` +
           `border-radius: ${shellRadius(metrics.labelRadius)}px;`,
       })
+      offerGlass(labelPill)
 
       const iconBox = new St.Widget({
         style_class: 'dtp-fan-icon-box',
@@ -1167,6 +1169,7 @@ export const OverflowFanOverlay = GObject.registerClass(
           `padding: ${metrics.labelPadV}px ${metrics.labelPadH}px; ` +
           `border-radius: ${shellRadius(metrics.labelRadius)}px;`,
       })
+      offerGlass(labelPill)
 
       const iconBox = new St.Widget({
         style_class: 'dtp-fan-icon-box dtp-fan-more-icon-box',

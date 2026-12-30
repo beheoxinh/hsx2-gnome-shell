@@ -1,7 +1,8 @@
 /**
  * Frosted glass for whatever GNOME Shell pops up: every popup menu, the OSD,
  * notification banners, system dialogs, the window and workspace switchers and
- * the dock's window previews (logic.js, surfacesOf).
+ * the dock's window previews (logic.js, surfacesOf), plus what the suite's fans
+ * offer (lib/glassOffers.js).
  *
  * The shell theme keeps colour, border and shape: only the alpha of its own
  * popup colour changes, and a background blur is added behind the popup. Some
@@ -26,6 +27,7 @@ import St from 'gi://St';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 
 import {dropChip, eachChipTarget, surfacesOf, syncChip, tintedStyle} from './logic.js';
+import {offeredGlass, onGlassOffered} from '../../../../lib/glassOffers.js';
 
 const KEY_ENABLED = 'glass-menus';
 const KEY_OPACITY = 'glass-opacity';
@@ -52,6 +54,7 @@ export class GlassSubsystem {
     #chipsId = 0;
     #stale = new Set(); // open menus whose content changed
     #chips = new Set(); // tiles and cards being followed
+    #unlisten = null;
 
     constructor(settings) {
         this.#settings = settings;
@@ -66,6 +69,7 @@ export class GlassSubsystem {
         // whatever pops up later, or is rebuilt
         for (const container of containers())
             container.connectObject('child-added', () => this.#queueAdopt(), this);
+        this.#unlisten = onGlassOffered(() => this.#queueAdopt());
         this.#sync();
     }
 
@@ -73,6 +77,8 @@ export class GlassSubsystem {
         this.#settings?.disconnectObject(this);
         St.ThemeContext.get_for_stage(global.stage).disconnectObject(this);
         containers().forEach(container => container.disconnectObject(this));
+        this.#unlisten?.();
+        this.#unlisten = null;
         this.#release();
         this.#settings = null;
     }
@@ -91,16 +97,17 @@ export class GlassSubsystem {
         const windows = [global.window_group, global.top_window_group, Main.layoutManager.overviewGroup];
         const popups = containers().flatMap(container => container.get_children())
             .filter(actor => !windows.includes(actor));
-        for (const actor of popups) {
-            for (const surface of surfacesOf(actor)) {
-                if (this.#surfaces.has(surface.box))
-                    continue;
-                // a theme may give a pop-up no background at all: leave that one
-                if (!surface.later && !surface.box.get_theme_node().get_background_color().alpha)
-                    continue;
-                this.#prepare(actor, surface);
-                this.#apply(surface.box);
-            }
+        const found = popups.flatMap(actor => surfacesOf(actor).map(surface => [actor, surface]));
+        // an offered widget not on the stage yet has no style to read
+        found.push(...offeredGlass().filter(box => box.get_stage()).map(box => [box, {box}]));
+        for (const [actor, surface] of found) {
+            if (this.#surfaces.has(surface.box))
+                continue;
+            // a theme may give a pop-up no background at all: leave that one
+            if (!surface.later && !surface.box.get_theme_node().get_background_color().alpha)
+                continue;
+            this.#prepare(actor, surface);
+            this.#apply(surface.box);
         }
     }
 

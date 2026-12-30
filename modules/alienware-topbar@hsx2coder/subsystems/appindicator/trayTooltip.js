@@ -5,6 +5,7 @@ import St from 'gi://St';
 
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 
+import {offerGlass} from '../../../../lib/glassOffers.js';
 import {sharpenText} from '../../../../lib/sharpText.js';
 
 const SHOW_DELAY_MS = 300;
@@ -101,6 +102,7 @@ export class TrayTooltip {
         // the look of the names in the tray fan
         this._label = new St.Label({style_class: 'appindicator-fan-label', text, opacity: 0});
         Main.uiGroup.add_child(this._label);
+        offerGlass(this._label);
         this._monitor = Main.layoutManager.findMonitorForActor(button);
         sharpenText(this._label, this._monitor);
         this._place();

@@ -22,6 +22,7 @@ import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import * as PanelMenu from 'resource:///org/gnome/shell/ui/panelMenu.js';
 import {Extension} from 'resource:///org/gnome/shell/extensions/extension.js';
 
+import {offerGlass} from '../../../../lib/glassOffers.js';
 import {sharpenText} from '../../../../lib/sharpText.js';
 import {PanelHost} from '../panel/host.js';
 import * as AppIndicator from './appIndicator.js';
@@ -623,6 +624,8 @@ class TrayFanView {
             if (this.opened && row._slot)
                 this._placeRow(row);
         };
+        offerGlass(label);
+        offerGlass(iconBox);
         row._refresh = refresh;
         refresh();
         const ids = ['label', 'status', 'accessible-name'].map(signal =>

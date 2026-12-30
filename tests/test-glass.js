@@ -1,5 +1,6 @@
 // Pure-function tests of the glass popups: which actors are marked as tiles and
 // cards, the inline style, and which pop-ups get glass (headless-safe).
+import {offerGlass, offeredGlass, onGlassOffered} from '../lib/glassOffers.js';
 import GLib from 'gi://GLib';
 
 import {
@@ -99,6 +100,18 @@ export default [
         same(surfacesOf({menu: preview}).map(s => s.later), [true], 'coloured on opening');
         const tip = actor('sm-tooltip-box');
         same(boxes({name: 'sm-tooltip-actor', first_child: tip})[0] === tip, true, 'tooltip');
+    }],
+    ['a widget offered for glass is listed until it is destroyed', () => {
+        let destroyed, heard = 0;
+        const widget = {connect: (_signal, handler) => (destroyed = handler)};
+        const stop = onGlassOffered(() => heard++);
+        offerGlass(widget);
+        same([heard, offeredGlass().includes(widget)], [1, true], 'offered');
+        destroyed();
+        same(offeredGlass().includes(widget), false, 'gone');
+        stop();
+        offerGlass({connect: () => {}});
+        same(heard, 1, 'no longer listening');
     }],
     ['every rule of the stylesheet is scoped to the marker', () => {
         const root = GLib.path_get_dirname(GLib.path_get_dirname(
