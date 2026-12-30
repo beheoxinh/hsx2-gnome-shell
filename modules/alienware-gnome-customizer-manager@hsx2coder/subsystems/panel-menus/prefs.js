@@ -9,6 +9,7 @@ import Gio from 'gi://Gio';
 import Gtk from 'gi://Gtk';
 
 import {buildProxyGroup} from '../proxy/prefs.js';
+import {buildDisplayGroup} from '../displays/prefs.js';
 
 const FLAGS = Gio.SettingsBindFlags.DEFAULT;
 
@@ -55,6 +56,8 @@ const QUICK_SETTINGS_PAGE = {
                 ['quick-settings-do-not-disturb', 'Do not disturb', 'GNOME 49 and later', 'b'],
                 ['quick-settings-backlight', 'Backlight slider', 'Laptops with a panel backlight only', 'b'],
                 ['quick-settings-airplane-mode', 'Airplane mode', null, 'b'],
+                ['quick-settings-wired-always-show', 'Always show Wired (LAN)',
+                    'Keep the Wired tile visible without an Ethernet cable. Turn off to restore GNOME’s default visibility; connection state is not changed.', 'b'],
             ],
         },
     ],
@@ -178,6 +181,7 @@ export function buildClockPage(settings, moduleDir) {
  */
 export function buildQuickSettingsPage(settings, target = {}) {
     const page = buildPage(settings, QUICK_SETTINGS_PAGE);
+    page.add(buildDisplayGroup(settings));
     try {
         page.add(buildProxyGroup(settings, {openDialog: target.action === 'proxy'}));
     } catch (e) {

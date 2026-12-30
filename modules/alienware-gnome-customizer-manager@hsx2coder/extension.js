@@ -41,6 +41,7 @@ import {QuickSettingsCustomizer} from './subsystems/panel-menus/quick-settings.j
 import {DateMenuCustomizer} from './subsystems/panel-menus/date-menu.js';
 import {LockScreenSubsystem} from './subsystems/lock-screen/subsystem.js';
 import {ProxyController} from './subsystems/proxy/indicator.js';
+import {createDisplayController} from './subsystems/displays/indicator.js';
 import {FrameProbeSubsystem} from './subsystems/frame-probe/subsystem.js';
 import {KeyboardSubsystem} from './subsystems/keyboard/subsystem.js';
 import {GlassSubsystem} from './subsystems/glass/subsystem.js';
@@ -74,6 +75,7 @@ export default class GnomeCustomizerManagerExtension extends Extension {
     #shellTheme = null;
     #quickSettings = null;
     #proxy = null;
+    #displays = null;
     #dateMenu = null;
     #lockScreen = null;
     #frameProbe = null;
@@ -163,6 +165,12 @@ export default class GnomeCustomizerManagerExtension extends Extension {
             logError(e, '[GCM] proxy toggle start failed');
         }
         try {
+            this.#displays = createDisplayController(settings);
+            this.#displays.start();
+        } catch (e) {
+            logError(e, '[GCM] display toggle start failed');
+        }
+        try {
             // on demand only: one settings handler until a measurement is asked for
             this.#frameProbe = new FrameProbeSubsystem(settings);
             this.#frameProbe.start();
@@ -244,6 +252,7 @@ export default class GnomeCustomizerManagerExtension extends Extension {
             ['lock screen', this.#lockScreen],
             ['date menu', this.#dateMenu],
             ['proxy toggle', this.#proxy],
+            ['display toggle', this.#displays],
             ['quick settings', this.#quickSettings],
             ['customizer manager', this.#manager],
         ]) {
@@ -263,6 +272,7 @@ export default class GnomeCustomizerManagerExtension extends Extension {
         this.#dateMenu = null;
         this.#quickSettings = null;
         this.#proxy = null;
+        this.#displays = null;
         this.#manager = null;
 
         try {

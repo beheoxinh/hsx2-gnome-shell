@@ -1,0 +1,71 @@
+import GObject from 'gi://GObject';
+import Meta from 'gi://Meta';
+
+import * as Main from 'resource:///org/gnome/shell/ui/main.js';
+import * as PopupMenu from 'resource:///org/gnome/shell/ui/popupMenu.js';
+import {QuickMenuToggle, SystemIndicator} from 'resource:///org/gnome/shell/ui/quickSettings.js';
+
+import {DisplayController} from './controller.js';
+
+const DisplayToggle = GObject.registerClass(
+class AlienwareDisplayToggle extends QuickMenuToggle {
+    constructor(select) {
+        super({title: 'Displays', iconName: 'video-display-symbolic', toggleMode: false});
+        // A click opens the chooser instead of unexpectedly turning a display off.
+        this.connect('clicked', () => this.menu.open());
+        this._select = select;
+        this._modes = new PopupMenu.PopupMenuSection();
+        this.menu.addMenuItem(this._modes);
+        this.menu.addMenuItem(new PopupMenu.PopupSeparatorMenuItem());
+        this.menu.addSettingsAction('Display Settings…', 'gnome-display-panel.desktop');
+        this.connect('destroy', () => {
+            // QuickSettingsMenu reparents this actor into its overlay.
+            this.menu?.destroy();
+            this.menu = null;
+            this._select = null;
+        });
+    }
+
+    setState({modes, current, available}) {
+        this.subtitle = !available ? 'Single Display' : current?.title ?? 'Custom Layout';
+        this.icon_name = current?.icon ?? 'video-display-symbolic';
+        this.checked = available && current !== null;
+        this.menu.setHeader(this.icon_name, 'Displays', available
+            ? 'Mirror or extend your desktop'
+            : 'Connect another display to switch modes');
+        this._modes.removeAll();
+        for (const mode of modes) {
+            const item = new PopupMenu.PopupMenuItem(mode.title);
+            item.setOrnament(mode.id === current?.id
+                ? PopupMenu.Ornament.CHECK : PopupMenu.Ornament.NONE);
+            item.setSensitive(available);
+            item.connect('activate', () => this._select?.(mode.id));
+            this._modes.addMenuItem(item);
+        }
+    }
+});
+
+export function createDisplayView(select) {
+    // No extra panel icon: only the tile belongs to this indicator.
+    const indicator = new SystemIndicator();
+    const toggle = new DisplayToggle(select);
+    indicator.quickSettingsItems.push(toggle);
+    Main.panel.statusArea.quickSettings.addExternalIndicator(indicator);
+    return {
+        setState: state => toggle.setState(state),
+        destroy() {
+            toggle.destroy();
+            indicator.quickSettingsItems.length = 0;
+            indicator.destroy();
+        },
+    };
+}
+
+export function createDisplayController(settings) {
+    return new DisplayController(settings, global.backend.get_monitor_manager(),
+        Meta.MonitorSwitchConfigType, {
+            createView: createDisplayView,
+            closeMenu: () => Main.panel.closeQuickSettings(),
+            notifyError: e => Main.notifyError('Cannot switch display mode', e.message),
+        });
+}

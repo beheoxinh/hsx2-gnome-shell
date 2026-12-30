@@ -1,0 +1,134 @@
+// Unit tests only: execute the Shell adapter against in-process widget fakes.
+import Gio from 'gi://Gio';
+import GLib from 'gi://GLib';
+
+const PATH = 'modules/alienware-gnome-customizer-manager@hsx2coder/subsystems/displays/indicator.js';
+
+class Actor {
+    constructor(params = {}) {
+        Object.assign(this, params);
+        this.signals = new Map();
+        this.destroyed = false;
+    }
+
+    connect(signal, callback) { this.signals.set(signal, callback); }
+    emit(signal) { this.signals.get(signal)?.(); }
+    destroy() {
+        this.emit('destroy');
+        this.destroyed = true;
+    }
+    setOrnament(value) { this.ornament = value; }
+    setSensitive(value) { this.sensitive = value; }
+}
+
+class Menu {
+    constructor() {
+        this.items = [];
+        this.opens = 0;
+    }
+
+    addMenuItem(item) { this.items.push(item); }
+    removeAll() { this.items = []; }
+    setHeader(...args) { this.header = args; }
+    open() { this.opens++; }
+    addSettingsAction(title, desktopFile) {
+        const item = new Actor({title, desktopFile, sensitive: true});
+        this.items.push(item);
+        return item;
+    }
+    destroy() { this.destroyed = true; }
+}
+
+function fixture() {
+    const [, bytes] = Gio.File.new_for_path(`${GLib.get_current_dir()}/${PATH}`).load_contents(null);
+    const source = new TextDecoder().decode(bytes)
+        .replace(/^import .*;\n/gm, '').replace(/^export /gm, '');
+    const indicators = [];
+    const main = {panel: {statusArea: {quickSettings: {
+        addExternalIndicator: indicator => indicators.push(indicator),
+    }}}};
+    const popup = {
+        PopupMenuSection: Menu,
+        PopupSeparatorMenuItem: Actor,
+        PopupMenuItem: class extends Actor {
+            constructor(title) { super({title}); }
+        },
+        Ornament: {CHECK: 'check', NONE: 'none'},
+    };
+    const api = new Function('GObject', 'Meta', 'Main', 'PopupMenu', 'QuickMenuToggle',
+        'SystemIndicator', 'DisplayController', `${source}\nreturn {createDisplayView};`)(
+        {registerClass: type => type}, {}, main, popup,
+        class extends Actor {
+            constructor(params) { super(params); this.menu = new Menu(); }
+        },
+        class extends Actor {
+            constructor() { super(); this.quickSettingsItems = []; }
+        },
+        class {});
+    const selected = [];
+    const view = api.createDisplayView(id => selected.push(id));
+    const indicator = indicators[0];
+    return {view, indicator, tile: indicator.quickSettingsItems[0], selected};
+}
+
+const modes = [
+    {id: 'mirror', title: 'Mirror', icon: 'mirror-icon'},
+    {id: 'extend', title: 'Extend', icon: 'extend-icon'},
+];
+const state = {modes, current: modes[1], available: true};
+
+export function run({assert, assertEqual}) {
+    return [
+        ['unit: display tile and arrow open a chooser, never cycle display modes', () => {
+            const f = fixture();
+            f.view.setState(state);
+            assertEqual(f.tile.title, 'Displays');
+            assertEqual(f.tile.toggleMode, false);
+            f.tile.emit('clicked');
+            assertEqual(f.tile.menu.opens, 1);
+            assertEqual(f.selected.length, 0);
+            const section = f.tile.menu.items[0];
+            assertEqual(section.items.map(i => i.title).join(','), 'Mirror,Extend');
+            section.items[0].emit('activate');
+            assertEqual(f.selected.join(','), 'mirror');
+        }],
+        ['unit: current mode paints the subtitle, icon and menu check mark', () => {
+            const f = fixture();
+            f.view.setState(state);
+            assertEqual(f.tile.subtitle, 'Extend');
+            assertEqual(f.tile.icon_name, 'extend-icon');
+            assertEqual(f.tile.checked, true);
+            assertEqual(f.tile.menu.items[0].items[0].ornament, 'none');
+            assertEqual(f.tile.menu.items[0].items[1].ornament, 'check');
+            f.view.setState({...state, current: modes[0]});
+            assertEqual(f.tile.subtitle, 'Mirror');
+            assertEqual(f.tile.menu.items[0].items[0].ornament, 'check');
+        }],
+        ['unit: custom configuration is not falsely checked', () => {
+            const f = fixture();
+            f.view.setState({...state, current: null});
+            assertEqual(f.tile.subtitle, 'Custom Layout');
+            assertEqual(f.tile.checked, false);
+            assert(f.tile.menu.items[0].items.every(i => i.ornament === 'none'));
+        }],
+        ['unit: one display disables mode choices, but Display Settings stays usable', () => {
+            const f = fixture();
+            f.view.setState({...state, available: false});
+            assertEqual(f.tile.subtitle, 'Single Display');
+            assertEqual(f.tile.checked, false);
+            assert(f.tile.menu.items[0].items.every(i => i.sensitive === false));
+            const action = f.tile.menu.items.at(-1);
+            assertEqual(action.desktopFile, 'gnome-display-panel.desktop');
+            assertEqual(action.sensitive, true);
+        }],
+        ['unit: destroying a view destroys its detached submenu, tile and indicator', () => {
+            const f = fixture();
+            const menu = f.tile.menu;
+            f.view.destroy();
+            assert(menu.destroyed);
+            assert(f.tile.destroyed);
+            assert(f.indicator.destroyed);
+            assertEqual(f.indicator.quickSettingsItems.length, 0);
+        }],
+    ];
+}

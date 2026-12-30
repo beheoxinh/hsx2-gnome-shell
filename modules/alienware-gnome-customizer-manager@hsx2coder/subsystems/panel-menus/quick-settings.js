@@ -18,6 +18,7 @@
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 
 import {hasBacklight, isHeadlessSession} from '../../../../lib/headless.js';
+import {keepWiredVisible} from './wired-visibility.js';
 
 const LOG = '[GCM quick-settings]';
 
@@ -32,6 +33,7 @@ export class QuickSettingsCustomizer {
     #rfkillToggle = null;
     #backlightShowSignal = null;
     #backlightItem = null;
+    #restoreWired = null;
 
     /**
      * @param {Gio.Settings} settings gnome-customizer-manager settings
@@ -83,6 +85,8 @@ export class QuickSettingsCustomizer {
                 ? this.#backlightShow() : this.#backlightHide()],
             ['quick-settings-airplane-mode', r => on('quick-settings-airplane-mode', r)
                 ? this.#airplaneModeShow() : this.#airplaneModeHide()],
+            ['quick-settings-wired-always-show', r => this.#wiredAlwaysShow(
+                !r && s.get_boolean('quick-settings-wired-always-show'))],
         ];
     }
 
@@ -221,6 +225,19 @@ export class QuickSettingsCustomizer {
         }
         this.#backlightShowSignal = null;
         this.#backlightItem = null;
+    }
+
+    // ── wired LAN ────────────────────────────────────────────────────────
+
+    #wiredAlwaysShow(enabled) {
+        this.#disconnectPropertyCall('_network');
+        this.#restoreWired?.();
+        this.#restoreWired = null;
+        if (!enabled)
+            return;
+        this.#onPropertyCall('_network', network => {
+            this.#restoreWired = keepWiredVisible(network?._wiredToggle);
+        });
     }
 
     // ── async quick settings properties ──────────────────────────────────

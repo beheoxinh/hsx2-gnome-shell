@@ -87,6 +87,18 @@
       <summary>Airplane mode toggle in quick settings</summary>
     </key>
 
+    <key name="quick-settings-wired-always-show" type="b">
+      <default>false</default>
+      <summary>Always show Wired (LAN) in quick settings</summary>
+      <description>Keeps the stock Wired tile visible even without an Ethernet cable. Turning this off restores GNOME's native visibility. This does not enable networking or change connections.</description>
+    </key>
+
+    <key name="quick-settings-displays" type="b">
+      <default>true</default>
+      <summary>Show display modes in quick settings</summary>
+      <description>Shows the native mirror, extend, external-only and built-in-only display modes. Hiding the tile leaves the current display layout unchanged.</description>
+    </key>
+
     <!-- System proxy (sing-box TUN), see subsystems/proxy -->
     <key name="quick-settings-proxy" type="b">
       <default>true</default>

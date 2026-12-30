@@ -85,6 +85,65 @@ revert đúng.
 - Ba vùng: trái (workspace switcher), giữa (clock), phải (status area),
   điều khiển bằng `clone-show-clock` / `clone-show-tray`.
 
+## Chuyển chế độ màn hình trong Quick Settings
+
+**Gnome Customizer Manager → Quick Settings → Display Modes → Show Displays
+in Quick Settings** ẩn/hiện ô **Displays** (mặc định bật). Quick Settings thuộc
+Gnome Customizer Manager, không nằm trong Topbar & Indicators; module GCM phải
+được bật. Multi-Monitor Clone ở Topbar chỉ điều khiển bản sao thanh top bar.
+
+Bấm ô hoặc mũi tên để mở danh sách:
+
+- **Mirror**: cùng một desktop trên các màn hình (nhân bản nội dung, không phải
+  chỉ clone thanh top bar).
+- **Extend**: nối các màn hình thành vùng desktop mở rộng.
+- **External Only** / **Built-in Only**: chỉ dùng màn hình ngoài / màn hình tích
+  hợp; hai lựa chọn này chỉ có trên máy có màn hình tích hợp.
+- **Display Settings…**: mở trang Displays của GNOME để sắp xếp vị trí màn hình,
+  chọn màn hình chính, độ phân giải, scale và các cấu hình chi tiết khác.
+
+Đổi chế độ dùng `Meta.MonitorManager.switch_config()` như phím **Super+P** của
+GNOME. Mutter tự chọn cấu hình tương thích với phần cứng. Tile không tự đổi chế
+độ khi bật/tắt công tắc hiển thị, khóa/mở khóa hoặc disable extension. Khi GNOME
+không cho chuyển (ví dụ chỉ có một màn hình), các chế độ bị vô hiệu hóa nhưng
+**Display Settings…** vẫn truy cập được. Trạng thái theo `monitors-changed`,
+không polling; cấu hình tùy chỉnh được ghi **Custom Layout**, không đoán thành
+Mirror hay Extend.
+
+Runtime và key `quick-settings-displays` nằm trong module GCM tại
+`subsystems/displays/{controller,indicator,prefs}.js`. Khi disable, controller
+gỡ signal và hủy cả tile lẫn submenu đã được Quick Settings reparent, không
+khôi phục/ghi đè bố cục màn hình.
+
+Unit tests (monitor manager và UI dùng in-process fakes, không đổi màn hình thật):
+
+```bash
+gjs -m tests/run.js -- tests/test-display-modes.js tests/test-display-tile.js tests/test-display-settings.js
+```
+
+## Giữ Wired (LAN) luôn hiện trong Quick Settings
+
+**Gnome Customizer Manager → Quick Settings → Toggles inside the menu → Always
+show Wired (LAN)** điều khiển key `quick-settings-wired-always-show` (mặc định
+`tắt`, giữ hành vi GNOME).
+
+- Bật: giữ ô Wired gốc hiện cả khi chưa cắm dây. Khi không có connection item,
+  ô hiện **Disconnected**, **Networking Disabled** hoặc **Unavailable** theo
+  trạng thái client; bấm mở menu có sẵn để truy cập **Wired Settings**.
+- Tắt: khôi phục ngay `_sync()` / `activate()` gốc và để GNOME tính lại việc
+  hiện/ẩn theo trạng thái mạng hiện tại.
+- Không tạo connection, không bật/tắt networking, không thay carrier và không
+  ép icon LAN trên thanh panel hiện như thể đã kết nối.
+- Module disable/lock gỡ hook và callback đang chờ network indicator tạo xong;
+  unlock áp lại theo công tắc. Không polling hoặc tạo thêm NM client.
+
+Implementation: GCM `subsystems/panel-menus/wired-visibility.js`, gọi từ
+`quick-settings.js`. Unit tests với tile/settings/NetworkManager giả lập:
+
+```bash
+gjs -m tests/run.js -- tests/test-wired-visibility.js tests/test-wired-quick-settings.js
+```
+
 ## Widgets
 
 `clipboard` và `command-menu` là `Extension` thật, cần `settings-schema` riêng
