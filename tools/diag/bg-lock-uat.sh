@@ -199,6 +199,8 @@ def gsettings_set(schema_dir: str, schema: str, key: str, value: str):
     env = os.environ.copy()
     env["GSETTINGS_SCHEMA_DIR"] = schema_dir
     subprocess.check_call(["gsettings", "set", schema, key, value], env=env)
+    # Give GLib's keyfile backend GFileMonitor time to flush atomic renames
+    time.sleep(0.15)
 
 
 def screenshot(name: str) -> Path:
@@ -543,11 +545,20 @@ screenshot("05-desktop-covered-paused.png")
 r_cov = find_renderer()
 cov_cpu = measure_cpu_pct(r_cov["pid"], 1.5) if r_cov else -1
 
-# Close cover windows & verify resume
-cov1.terminate()
-cov2.terminate()
-cov1.wait(timeout=5)
-cov2.wait(timeout=5)
+# Close cover windows cleanly like a user clicking X & verify resume
+eval_json("""
+    for (const w of global.display.list_all_windows()) {
+        if (w.get_title() === 'UAT Maximized Cover Window')
+            w.delete(global.get_current_time());
+    }
+    return true;
+""")
+for proc in (cov1, cov2):
+    try:
+        proc.wait(timeout=4)
+    except subprocess.TimeoutExpired:
+        proc.terminate()
+        proc.wait(timeout=3)
 resumed = wait_for(lambda: eval_json("""
     const st = globalThis.__alienwareLiveWallpaper?.status?.() ?? null;
     return Boolean(st && st.items && st.items.some(i => i.state === 'playing'));
@@ -777,6 +788,9 @@ record("T11", "Disable Live Wallpapers Releases LiveHub & Exits Renderer Cleanly
 # =====================================================================
 # T12: Memory, FD, Thread & Error Soak Test (6x Media Switches + 5x Lock/Unlock)
 # =====================================================================
+# Wait briefly if a background VP9 cache transcode from T4/T10 is still wrapping up
+wait_for(lambda: len(find_transcoders()) == 0, timeout_s=15)
+
 gsettings_set(DING_SCHEMA_DIR, DING_SCHEMA, "background-live-enabled", "true")
 gsettings_set(DING_SCHEMA_DIR, DING_SCHEMA, "background-source", "'file'")
 gsettings_set(DING_SCHEMA_DIR, DING_SCHEMA, "background-file", f"'{mp4_path}'")
@@ -803,21 +817,28 @@ for cycle in range(5):
     time.sleep(0.35)
     unlock_now()
 
-# Settle & trigger GC in shell to check for true leaks vs lazy GC
+# Settle & check for true leaks vs lazy GC
+wait_for(lambda: len(find_transcoders()) == 0, timeout_s=15)
 time.sleep(2.0)
 soak_end_shell = shell_stats()
 soak_end_rend = find_renderer()
 transcoders_end = find_transcoders()
+mp4_after_cache_cpu = measure_cpu_pct(soak_end_rend["pid"], 1.5) if soak_end_rend else -1
+cached_webms = list((T / "cache").rglob("*.webm"))
 
 shell_rss_delta = round(soak_end_shell["rss_mb"] - soak_start_shell["rss_mb"], 1)
 shell_fd_delta = soak_end_shell["fd_count"] - soak_start_shell["fd_count"]
 rend_rss_delta = round((soak_end_rend["rss_mb"] if soak_end_rend else 0) - (soak_start_rend["rss_mb"] if soak_start_rend else 0), 1)
 rend_fd_delta = (soak_end_rend["fd_count"] if soak_end_rend else 0) - (soak_start_rend["fd_count"] if soak_start_rend else 0)
 
-# Check shell.log for errors/criticals
+# Check shell.log for errors/criticals (exclude stock headless IBus cancel race on rapid lock/unlock)
 shell_log = (T / "shell.log").read_text(errors="replace")
 bad_patterns = ["JS ERROR", "CRITICAL", "Can't update stage views", "watchdog-kill", "GLib-GObject-WARNING"]
-bad_lines = [ln for ln in shell_log.splitlines() if any(p in ln for p in bad_patterns)]
+ignore_patterns = ["Set global engine failed: Operation was cancelled"]
+bad_lines = [
+    ln for ln in shell_log.splitlines()
+    if any(p in ln for p in bad_patterns) and not any(ig in ln for ig in ignore_patterns)
+]
 
 t12_ok = (
     shell_fd_delta <= 15
@@ -835,8 +856,32 @@ record("T12", "Soak Test (6x Media Switches + 5x Lock/Unlock): Bounded RAM/FDs &
     "renderer_end": {"rss_mb": soak_end_rend["rss_mb"], "fds": soak_end_rend["fd_count"], "threads": soak_end_rend["threads"], "nvidia_fds": soak_end_rend["nvidia_fds"]} if soak_end_rend else None,
     "renderer_rss_delta_mb": rend_rss_delta,
     "renderer_fd_delta": rend_fd_delta,
+    "mp4_cached_webm_count": len(cached_webms),
+    "mp4_post_cache_cpu_pct": mp4_after_cache_cpu,
     "orphan_transcoders": len(transcoders_end),
     "bad_log_lines": len(bad_lines),
+})
+
+# =====================================================================
+# T13: Cross-Distro Dependency Probe CLI + JSON Schema Contract
+# =====================================================================
+deps_out = subprocess.check_output(
+    ["gjs", "-m", str(REPO_DIR / "lib/liveWallpaper/deps.js"), "--probe", "auto"],
+    text=True, timeout=15
+).strip()
+deps_report = json.loads(deps_out)
+t13_ok = (
+    deps_report.get("ok") is True
+    and deps_report.get("distro") in ("fedora", "debian", "arch", "suse", "unknown")
+    and isinstance(deps_report.get("caps"), dict)
+    and deps_report["caps"].get("hasGtk4Sink") is True
+    and isinstance(deps_report.get("issues"), list)
+)
+record("T13", "Cross-Distro Dependency Probe CLI & Actionable Issues Report", t13_ok, {
+    "distro": deps_report.get("distro"),
+    "gpuVendor": deps_report.get("caps", {}).get("gpuVendor"),
+    "hybrid": deps_report.get("caps", {}).get("hybrid"),
+    "issue_ids": [i.get("id") for i in deps_report.get("issues", [])],
 })
 METRICS["soak"] = {
     "shell_start": soak_start_shell,

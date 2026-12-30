@@ -11,6 +11,7 @@ import {buildShellThemeGroup} from './subsystems/user-shell-theme/theme-prefs.js
 import {buildClockPage, buildQuickSettingsPage} from './subsystems/panel-menus/prefs.js';
 import {buildOptimizePage} from './subsystems/optimize/prefs.js';
 import {buildKeyboardPage} from './subsystems/keyboard/prefs.js';
+import {attachLockDepBanners} from './subsystems/lock-screen/prefsDeps.js';
 
 const FLAGS = Gio.SettingsBindFlags.DEFAULT;
 
@@ -412,6 +413,8 @@ export function buildPage(settings, def, moduleDir) {
         }
         if (group.managedBy)
             managed.push({pg, group, rows});
+        if (group.title === 'Lock screen')
+            attachLockDepBanners(settings, pg, page);
         page.add(pg);
     }
     lockManagedGroups(settings, page, managed);

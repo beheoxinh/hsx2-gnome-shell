@@ -1,9 +1,22 @@
 // Regression & contract tests for desktop background + lock screen performance,
-// hybrid GPU pinning, memory/FD leak prevention, and idle timer gating.
+// cross-distro dependency detection, hybrid/single-GPU portability, VP9 auto-cache,
+// memory/FD leak prevention, and idle timer gating.
 import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
 
-import {rendererGpuEnv} from '../lib/liveWallpaper/media.js';
+import {
+    detectDistro,
+    evaluateLiveDeps,
+    evaluateLockDeps,
+    installHint,
+    isMissingDepError,
+} from '../lib/liveWallpaper/deps.js';
+import {
+    detectGpuInfo,
+    isHardwareDecoderName,
+    isSoftwareDecoderName,
+    rendererGpuEnv,
+} from '../lib/liveWallpaper/media.js';
 
 function readText(relPath) {
     const file = Gio.File.new_for_path(`${GLib.get_current_dir()}/${relPath}`);
@@ -13,37 +26,62 @@ function readText(relPath) {
     return new TextDecoder().decode(bytes);
 }
 
+const FULL_CAPS = {
+    gstAvailable: true,
+    hasGtk4Sink: true,
+    hasPlaybin: true,
+    hasGifLibav: true,
+    hasGlycin: true,
+    hasVp9Enc: true,
+    hasWebmMux: true,
+    hasHwVp9: true,
+    hasHwH264: true,
+    hasHwAv1: true,
+    hasNvDec: false,
+    gpuVendor: 'intel',
+    hybrid: true,
+};
+
 export function run({assert, assertEqual}) {
     const hubSrc = readText('lib/liveWallpaper/hub.js');
     const rendererSrc = readText('lib/liveWallpaper/renderer.js');
+    const transcodeSrc = readText('lib/liveWallpaper/transcode.js');
     const controllerSrc = readText('modules/alienware-desktop-enable-gnome@hsx2coder/background/controller.js');
+    const bgPrefsSrc = readText('modules/alienware-desktop-enable-gnome@hsx2coder/background/prefsPage.js');
     const lockSrc = readText('modules/alienware-gnome-customizer-manager@hsx2coder/subsystems/lock-screen/subsystem.js');
     const stripSrc = readText('modules/alienware-gnome-customizer-manager@hsx2coder/subsystems/lock-screen/strip.js');
+    const gcmPrefsSrc = readText('modules/alienware-gnome-customizer-manager@hsx2coder/prefs.js');
 
     return [
-        ['rendererGpuEnv: pins Intel iGPU + disables OBS capture on hybrid Intel+NVIDIA machine', () => {
-            const env = rendererGpuEnv('auto', {
-                exists: p => p === '/usr/lib64/dri/iHD_drv_video.so',
-                listDir: dir => {
-                    if (dir.endsWith('egl_vendor.d'))
-                        return ['10_nvidia.json', '50_mesa.json'];
-                    if (dir.endsWith('icd.d'))
-                        return ['intel_icd.x86_64.json', 'intel_icd.i686.json', 'nvidia_icd.json', 'lvp_icd.x86_64.json'];
-                    if (dir === '/dev/dri')
-                        return ['card0', 'card1', 'renderD128', 'renderD129'];
-                    return [];
-                },
-            });
-            assertEqual(env.__EGL_VENDOR_LIBRARY_FILENAMES, '/usr/share/glvnd/egl_vendor.d/50_mesa.json', 'mesa egl');
-            assertEqual(env.VK_DRIVER_FILES, '/usr/share/vulkan/icd.d/intel_icd.x86_64.json', 'vk driver');
-            assertEqual(env.VK_ICD_FILENAMES, '/usr/share/vulkan/icd.d/intel_icd.x86_64.json', 'vk icd');
-            assertEqual(env.LIBVA_DRIVER_NAME, 'iHD', 'intel vaapi');
-            assertEqual(env.CUDA_VISIBLE_DEVICES, '', 'disable cuda dgpu probe');
-            assertEqual(env.OBS_VKCAPTURE, '0', 'disable obs vkcapture');
+        ['rendererGpuEnv: pins Intel iGPU + disables CUDA/OBS on hybrid Intel+NVIDIA (Fedora/Ubuntu/Arch dri paths)', () => {
+            for (const driPath of [
+                '/usr/lib64/dri/iHD_drv_video.so',
+                '/usr/lib/x86_64-linux-gnu/dri/iHD_drv_video.so',
+                '/usr/lib/dri/iHD_drv_video.so',
+            ]) {
+                const env = rendererGpuEnv('auto', {
+                    exists: p => p === driPath,
+                    listDir: dir => {
+                        if (dir.endsWith('egl_vendor.d'))
+                            return ['10_nvidia.json', '50_mesa.json'];
+                        if (dir.endsWith('icd.d'))
+                            return ['intel_icd.x86_64.json', 'intel_icd.i686.json', 'nvidia_icd.json', 'lvp_icd.x86_64.json'];
+                        if (dir === '/dev/dri')
+                            return ['card0', 'card1', 'renderD128', 'renderD129'];
+                        return [];
+                    },
+                });
+                assertEqual(env.__EGL_VENDOR_LIBRARY_FILENAMES, '/usr/share/glvnd/egl_vendor.d/50_mesa.json', 'mesa egl');
+                assertEqual(env.VK_DRIVER_FILES, '/usr/share/vulkan/icd.d/intel_icd.x86_64.json', 'vk driver');
+                assertEqual(env.VK_ICD_FILENAMES, '/usr/share/vulkan/icd.d/intel_icd.x86_64.json', 'vk icd');
+                assertEqual(env.LIBVA_DRIVER_NAME, 'iHD', `intel vaapi (${driPath})`);
+                assertEqual(env.CUDA_VISIBLE_DEVICES, '', 'disable cuda dgpu probe');
+                assertEqual(env.OBS_VKCAPTURE, '0', 'disable obs vkcapture');
+            }
         }],
-        ['rendererGpuEnv: pins AMD iGPU on hybrid AMD+NVIDIA without forcing Intel VAAPI', () => {
+        ['rendererGpuEnv: pins AMD iGPU on hybrid AMD+NVIDIA with radeonsi VA-API', () => {
             const env = rendererGpuEnv('power-saving', {
-                exists: () => false,
+                exists: p => p === '/usr/lib64/dri/radeonsi_drv_video.so',
                 listDir: dir => {
                     if (dir.endsWith('egl_vendor.d'))
                         return ['10_nvidia.json', '50_mesa.json'];
@@ -56,10 +94,11 @@ export function run({assert, assertEqual}) {
             });
             assertEqual(env.__EGL_VENDOR_LIBRARY_FILENAMES, '/usr/share/glvnd/egl_vendor.d/50_mesa.json', 'mesa egl');
             assertEqual(env.VK_DRIVER_FILES, '/usr/share/vulkan/icd.d/radeon_icd.x86_64.json', 'radeon vk');
-            assertEqual(env.LIBVA_DRIVER_NAME, undefined, 'no iHD on AMD');
+            assertEqual(env.LIBVA_DRIVER_NAME, 'radeonsi', 'amd vaapi');
+            assertEqual(env.CUDA_VISIBLE_DEVICES, '', 'disable cuda on hybrid amd+nv');
             assertEqual(env.OBS_VKCAPTURE, '0', 'disable obs vkcapture');
         }],
-        ['rendererGpuEnv: returns empty object on single-GPU or NVIDIA-only systems', () => {
+        ['rendererGpuEnv: returns empty object on single-GPU, NVIDIA-only, or VM systems', () => {
             const singleGpu = rendererGpuEnv('auto', {
                 exists: () => true,
                 listDir: dir => {
@@ -87,6 +126,10 @@ export function run({assert, assertEqual}) {
                 },
             });
             assertEqual(Object.keys(nvidiaOnly).length, 0, 'no mesa vendor -> no override');
+            assertEqual(detectGpuInfo({
+                exists: () => false,
+                listDir: dir => dir.endsWith('egl_vendor.d') ? ['10_nvidia.json'] : [],
+            }).vendor, 'nvidia', 'nvidia-only vendor detected');
 
             const igpuOnly = rendererGpuEnv('auto', {
                 exists: () => true,
@@ -102,7 +145,87 @@ export function run({assert, assertEqual}) {
             });
             assertEqual(Object.keys(igpuOnly).length, 0, 'no nvidia -> no override');
         }],
-        ['hub: connects window monitor-crossing and destroy signals, checks borderless fullscreen, and applies GPU env', () => {
+        ['decoder classification: distinguishes CPU software decoders from GPU hardware decoders', () => {
+            for (const sw of ['avdec_h264', 'avdec_h265', 'openh264dec', 'vp9dec', 'dav1ddec'])
+                assert(isSoftwareDecoderName(sw) && !isHardwareDecoderName(sw), `${sw} is software`);
+            for (const hw of ['vah264dec', 'vavp9dec', 'vaav1dec', 'qsvvp9dec', 'nvh264dec', 'v4l2h264dec', 'vulkanh264dec'])
+                assert(isHardwareDecoderName(hw) && !isSoftwareDecoderName(hw), `${hw} is hardware`);
+        }],
+        ['deps: detects distro family accurately across Fedora/Nobara, Ubuntu/Debian, Arch, openSUSE', () => {
+            assertEqual(detectDistro('ID=nobara\nID_LIKE=fedora\n'), 'fedora', 'nobara');
+            assertEqual(detectDistro('ID=ubuntu\nID_LIKE=debian\n'), 'debian', 'ubuntu');
+            assertEqual(detectDistro('ID=pop\nID_LIKE="ubuntu debian"\n'), 'debian', 'pop_os');
+            assertEqual(detectDistro('ID=cachyos\nID_LIKE=arch\n'), 'arch', 'cachyos');
+            assertEqual(detectDistro('ID="opensuse-tumbleweed"\nID_LIKE="opensuse suse"\n'), 'suse', 'opensuse');
+            assertEqual(detectDistro('ID=nixos\n'), 'unknown', 'unknown fallback');
+
+            for (const distro of ['fedora', 'debian', 'arch', 'suse', 'unknown']) {
+                for (const id of ['gtk4_sink', 'gif_libav', 'glycin', 'vp9_cache', 'vaapi_intel_h264', 'vaapi_amd', 'vaapi_generic'])
+                    assert(installHint(distro, id).length > 10, `hint ${distro}:${id}`);
+            }
+        }],
+        ['deps: evaluateLiveDeps reports accurate errors/warnings/info across machine configurations', () => {
+            // 1) Full Intel/AMD HW stack -> clean, zero noise
+            const clean = evaluateLiveDeps(FULL_CAPS, 'fedora', 'auto');
+            assertEqual(clean.ok, true, 'full stack ok');
+            assertEqual(clean.issues.length, 0, 'full stack zero issues');
+
+            // 2) Single-GPU NVIDIA desktop -> clean, zero noise
+            const nvDesktop = evaluateLiveDeps({
+                ...FULL_CAPS, hasHwVp9: false, hasHwH264: false, hasHwAv1: false,
+                hasNvDec: true, gpuVendor: 'nvidia', hybrid: false,
+            }, 'arch', 'auto');
+            assertEqual(nvDesktop.ok, true, 'nvidia desktop ok');
+            assertEqual(nvDesktop.issues.length, 0, 'nvidia desktop zero issues');
+
+            // 3) Missing gtk4paintablesink -> critical error with distro command
+            const noSink = evaluateLiveDeps({...FULL_CAPS, hasGtk4Sink: false}, 'debian', 'auto');
+            assertEqual(noSink.ok, false, 'missing sink not ok');
+            assertEqual(noSink.issues[0].severity, 'error', 'error severity');
+            assert(noSink.issues[0].command.includes('apt install gstreamer1.0-gtk4'), 'ubuntu install hint');
+
+            // 4) Fedora free Intel VA-API (VP9 yes, H.264 no) -> info mentioning auto-cache + swap cmd
+            const freeIntel = evaluateLiveDeps({...FULL_CAPS, hasHwH264: false}, 'fedora', 'auto');
+            assertEqual(freeIntel.ok, true, 'free intel still ok');
+            assertEqual(freeIntel.issues.length, 1, 'one advisory');
+            assertEqual(freeIntel.issues[0].id, 'hw_h264_missing', 'hw_h264_missing');
+            assert(freeIntel.issues[0].message.includes('auto-cache as hardware-decoded VP9'), 'mentions vp9 auto-cache');
+            assert(freeIntel.issues[0].command.includes('intel-media-driver'), 'fedora swap hint');
+
+            // 5) VM / no HW decoders -> warning with generic hint; suppressed in software mode
+            const noHw = evaluateLiveDeps({
+                ...FULL_CAPS, hasHwVp9: false, hasHwH264: false, hasHwAv1: false, gpuVendor: 'amd',
+            }, 'arch', 'auto');
+            assert(noHw.issues.some(i => i.id === 'no_hw_decode' && i.severity === 'warning' && i.command.includes('pacman')),
+                'arch amd warning');
+            const swMode = evaluateLiveDeps({
+                ...FULL_CAPS, hasHwVp9: false, hasHwH264: false, hasHwAv1: false, gpuVendor: 'amd',
+            }, 'arch', 'software');
+            assertEqual(swMode.issues.length, 0, 'software mode suppresses hw warnings');
+
+            // 6) Missing both gif_libav and glycin -> warning
+            const noAnim = evaluateLiveDeps({...FULL_CAPS, hasGifLibav: false, hasGlycin: false}, 'suse', 'auto');
+            assert(noAnim.issues.some(i => i.id === 'gif_libav' && i.severity === 'warning' && i.command.includes('zypper')),
+                'missing anim decoders warning');
+        }],
+        ['deps: evaluateLockDeps flags missing fonts, disabled live setting, and critical video errors', () => {
+            const ok = evaluateLockDeps({fonts: ['Doto', 'Bitcount Single', 'Inter'], hasLockVideo: false, styleEnabled: true});
+            assertEqual(ok.issues.length, 0, 'all fonts present -> no issues');
+
+            const off = evaluateLockDeps({fonts: [], hasLockVideo: true, liveEnabled: false, styleEnabled: false});
+            assertEqual(off.issues.length, 0, 'style disabled -> no issues');
+
+            const liveReport = evaluateLiveDeps({...FULL_CAPS, hasGtk4Sink: false}, 'fedora', 'auto');
+            const missing = evaluateLockDeps({
+                fonts: ['Inter'], hasLockVideo: true, liveEnabled: false, liveReport, styleEnabled: true,
+            });
+            assertEqual(missing.ok, false, 'critical video dep propagates');
+            assert(missing.issues.some(i => i.id === 'lock_fonts'), 'missing clock fonts flagged');
+            assert(missing.issues.some(i => i.id === 'lock_live_disabled'), 'disabled live wallpapers flagged');
+            assert(missing.issues.some(i => i.id === 'gtk4_sink' && i.severity === 'error'), 'missing sink flagged');
+            assert(isMissingDepError('GStreamer is missing gtk4paintablesink or playbin'), 'missing dep detector matches');
+        }],
+        ['hub: connects window monitor-crossing and destroy signals, checks borderless fullscreen, applies GPU env, and notifies on missing deps', () => {
             assert(hubSrc.includes("this._connect(global.display, 'window-entered-monitor', sync)"), 'window-entered-monitor connected');
             assert(hubSrc.includes("this._connect(global.display, 'window-left-monitor', sync)"), 'window-left-monitor connected');
             assert(hubSrc.includes("this._connect(global.window_manager, 'destroy', sync)"), 'wm destroy connected');
@@ -110,8 +233,10 @@ export function run({assert, assertEqual}) {
             assert(hubSrc.includes('get animatesOnLock()'), 'animatesOnLock getter exposed');
             assert(hubSrc.includes('rendererGpuEnv(decoderMode)'), 'rendererGpuEnv applied in _ensureProcess');
             assert(hubSrc.includes("launcher.unsetenv('OBS_VKCAPTURE')"), 'OBS_VKCAPTURE unset on renderer');
+            assert(hubSrc.includes('isMissingDepError(message)') && hubSrc.includes('Main.notify('),
+                'hub shows one-shot notification on missing dependency');
         }],
-        ['renderer: TexturePlayer pauses GIF decode when paused after frame 1, triggers GC, and runs Gtk.init before Gst.init', () => {
+        ['renderer & transcode: pauses GIF decode when paused, triggers GC, runs Gtk.init before Gst.init, and auto-caches SW-decoded videos as VP9', () => {
             assert(rendererSrc.includes('this._pauseGif()') && rendererSrc.includes('this._resumeGif()'),
                 'TexturePlayer pauses and resumes GIF decoding when covered/paused');
             assert(rendererSrc.includes('this._drop(bytes);'),
@@ -125,15 +250,27 @@ export function run({assert, assertEqual}) {
             const unsetIdx = rendererSrc.indexOf("GLib.unsetenv('WAYLAND_SOCKET');");
             const gstIdx = rendererSrc.indexOf('Gst.init(null);');
             assert(gtkIdx > 0 && unsetIdx > gtkIdx && gstIdx > unsetIdx,
-                'Gtk.init() and unsetenv(WAYLAND_SOCKET) must precede Gst.init(null) so gst-plugin-scanner never steals WAYLAND_SOCKET');
+                'Gtk.init() and unsetenv(WAYLAND_SOCKET) must precede Gst.init(null)');
+            assert(rendererSrc.includes('_usesSoftwareDecoder()') && rendererSrc.includes('_shouldCacheVideo()'),
+                'VideoPlayer detects software-decoded loop videos for VP9 auto-caching');
+            assert(transcodeSrc.includes("args[0] === '--video'") && transcodeSrc.includes('transcodeVideo('),
+                'transcode.js supports --video mode for H.264/HEVC -> VP9 caching');
+            const segIdx = rendererSrc.indexOf('Gst.MessageType.SEGMENT_DONE');
+            const segSlice = rendererSrc.slice(segIdx, segIdx + 240);
+            assert(segSlice.includes('this._next?.hasPicture') && segSlice.includes('this._handOver()'),
+                'VideoPlayer hands over to cached VP9 copy on SEGMENT_DONE loop boundary');
         }],
-        ['controller: turning off live wallpapers releases LiveHub and cancels pending video wait', () => {
+        ['controller & prefs: releases LiveHub when disabled and wires dependency warning banners in Background & Lock Screen prefs', () => {
             const block = controllerSrc.slice(
                 controllerSrc.indexOf('if (key === BG_KEYS.LIVE_ENABLED)'),
                 controllerSrc.indexOf('if (key === BG_KEYS.SOURCE || key === BG_KEYS.FILE)'),
             );
             assert(block.includes('this._releaseHub()'), 'LIVE_ENABLED=false calls _releaseHub()');
             assert(block.includes('this._cancelVideoWait()'), 'LIVE_ENABLED=false cancels pending video wait');
+            assert(bgPrefsSrc.includes('probeLiveDepsAsync') && bgPrefsSrc.includes('syncDepIssueRows'),
+                'Background prefs probes live deps asynchronously and displays banners');
+            assert(gcmPrefsSrc.includes('attachLockDepBanners'),
+                'GCM Lock Screen prefs attaches lock screen dependency banners');
         }],
         ['lock-screen: hides prompt blur actor on clock page when moving, disables zero-radius blur, caches blur on lock-still, cleans clock signals', () => {
             const makeBg = lockSrc.slice(lockSrc.indexOf('    _makeBackground('), lockSrc.indexOf('    _lockBackground('));

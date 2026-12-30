@@ -633,7 +633,7 @@ export class BackgroundController {
                 this._releaseHub();
             }
             this._refreshFoldersAndSlots();
-            this._syncDisplay(false);
+            this._syncDisplay(true);
             return;
         }
         if (key === BG_KEYS.SOURCE || key === BG_KEYS.FILE) {

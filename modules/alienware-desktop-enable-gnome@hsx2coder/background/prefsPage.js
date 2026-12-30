@@ -7,6 +7,8 @@ import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
 import Gtk from 'gi://Gtk';
 
+import {probeLiveDepsAsync} from '../../../lib/liveWallpaper/deps.js';
+import {syncDepIssueRows} from '../../../lib/ui/depBanner.js';
 import {bindPathRow, contractPath, createPathRow} from '../../../lib/ui/pathPicker.js';
 import {
     BG_KEYS,
@@ -75,6 +77,8 @@ export class BackgroundPage {
 
         this._cancellable = new Gio.Cancellable();
         this._scanCancellable = null;
+        this._depCancellable = null;
+        this._depRows = [];
         this._scanDebounceId = 0;
         this._dbusSubIds = [];
 
@@ -121,6 +125,8 @@ export class BackgroundPage {
         }
         this._cancellable?.cancel();
         this._scanCancellable?.cancel();
+        this._depCancellable?.cancel();
+        this._depRows = [];
         for (const id of this._handlerIds) {
             try {
                 this._schema.disconnect(id);
@@ -425,6 +431,8 @@ export class BackgroundPage {
             this._scheduleFallbackScan();
         });
         this._watch(BG_KEYS.INTERVAL_SECONDS, () => this._refreshStatusRow());
+        this._watch(BG_KEYS.LIVE_DECODER, () => this._refreshLiveDeps());
+        this._watch(BG_KEYS.LIVE_ENABLED, () => this._refreshLiveDeps());
     }
 
     // The same rule as the lock screen: its style on, and the file there
@@ -530,6 +538,26 @@ export class BackgroundPage {
         this._refreshMonitors();
         this._fetchInitialDbusStatus();
         this._scheduleFallbackScan();
+        this._refreshLiveDeps();
+    }
+
+    _refreshLiveDeps() {
+        if (this._destroyed || !this._loaded)
+            return;
+        this._depCancellable?.cancel();
+        if (!this._schema.get_boolean(BG_KEYS.LIVE_ENABLED)) {
+            syncDepIssueRows(this.liveGroup, this._depRows, []);
+            return;
+        }
+        const cancellable = new Gio.Cancellable();
+        this._depCancellable = cancellable;
+        const mode = this._schema.get_string(BG_KEYS.LIVE_DECODER);
+        probeLiveDepsAsync(mode, cancellable).then(report => {
+            if (this._destroyed || this._depCancellable !== cancellable)
+                return;
+            this._depCancellable = null;
+            syncDepIssueRows(this.liveGroup, this._depRows, report?.issues ?? []);
+        });
     }
 
     _subscribeDbus() {
