@@ -90,7 +90,7 @@ folder = {'current_folder': path_bytes(FILES)}
 open_request('OpenFile', 'open_clicked_file', dict(folder))
 if windows('open_clicked_file'):
     subprocess.run(['import', '-window', 'root', f'{SHOTS}/open.png'], check=True)
-    xdo('mousemove', '194', '140', 'click', '1')
+    xdo('mousemove', '242', '95', 'click', '1')
     xdo('key', 'alt+o')
     expect('open_clicked_file', 0, [uri('a.txt')])
 
@@ -99,6 +99,7 @@ xdo('key', 'Escape')
 expect('open_escape', 1)
 
 open_request('SaveFile', 'save_new', {**folder, 'current_name': GLib.Variant('s', 'new.txt')})
+subprocess.run(['import', '-window', 'root', f'{SHOTS}/save.png'], check=True)
 xdo('key', 'Return')
 expect('save_new', 0, [uri('new.txt')])
 
@@ -125,6 +126,149 @@ bus.call_sync('org.freedesktop.portal.Desktop', handle, 'org.freedesktop.portal.
               'Close', None, None, Gio.DBusCallFlags.NONE, 5000, None)
 pump(3, lambda: not windows('caller_closes'))
 check('caller_closes', not windows('caller_closes'))
+
+# Everything below works in a folder with a subfolder, hidden file and picture.
+RICH = f'{FILES}/../rich'
+os.makedirs(f'{RICH}/sub', exist_ok=True)
+for name, text in [('b.txt', 'first line\nsecond line\n'), ('c.md', '# title\n'),
+                   ('.hidden', 'x'), ('sub/deep-note.txt', 'deep\n')]:
+    with open(f'{RICH}/{name}', 'w') as out:
+        out.write(text)
+subprocess.run(['magick', '-size', '320x200', 'gradient:red-blue', f'{RICH}/pic.png'], check=True)
+RICH = os.path.realpath(RICH)
+rich = {'current_folder': path_bytes(RICH)}
+
+
+def rich_uri(name):
+    return GLib.filename_to_uri(f'{RICH}/{name}', None)
+
+
+def shot(name):
+    pump(0.8)
+    subprocess.run(['import', '-window', 'root', f'{SHOTS}/{name}.png'], check=True)
+
+
+def typed(text):
+    xdo('type', '--delay', '30', text)
+
+
+open_request('OpenFile', 'typed_path', dict(folder))
+xdo('key', 'ctrl+l')
+xdo('key', 'ctrl+a')
+typed(f'{RICH}/b.txt')
+xdo('key', 'Return')
+expect('typed_path', 0, [rich_uri('b.txt')])
+
+open_request('OpenFile', 'tab_completes', dict(rich))
+xdo('key', 'ctrl+l')
+typed('su')
+xdo('key', 'Tab')
+typed('dee')
+xdo('key', 'Tab')
+shot('completed')
+xdo('key', 'Return')
+expect('tab_completes', 0, [rich_uri('sub/deep-note.txt')])
+
+open_request('OpenFile', 'type_to_search', dict(rich))
+typed('pic')
+pump(0.6)
+shot('search')
+xdo('key', 'Return')
+expect('type_to_search', 0, [rich_uri('pic.png')])
+
+open_request('OpenFile', 'search_subfolders', dict(rich))
+xdo('key', 'ctrl+f')
+typed('deep')
+shot('search-empty')
+xdo('key', 'Tab')
+xdo('key', 'space')
+pump(1.0)
+shot('search-deep')
+xdo('key', 'shift+Tab')
+xdo('key', 'Return')
+expect('search_subfolders', 0, [rich_uri('sub/deep-note.txt')])
+
+open_request('OpenFile', 'multi_select', {**rich, 'multiple': GLib.Variant('b', True)})
+xdo('key', 'ctrl+a')
+shot('multi')
+xdo('key', 'alt+o')
+got = responses.get('multi_select') or (None, {})
+pump(5, lambda: 'multi_select' in responses)
+got = responses.get('multi_select') or (None, {})
+check('multi_select', got[0] == 0 and sorted(got[1]['uris']) ==
+      sorted(rich_uri(n) for n in ('b.txt', 'c.md', 'pic.png')), f'response={got}')
+
+FILTERS = GLib.Variant('a(sa(us))', [('Images', [(0, '*.png')]), ('Text', [(0, '*.txt')])])
+CHOICES = GLib.Variant('a(ssa(ss)s)', [
+    ('enc', 'Encoding', [('utf8', 'UTF-8'), ('latin', 'Latin')], 'latin'),
+    ('ro', 'Read only', [], 'true')])
+open_request('OpenFile', 'filters_choices', {**rich, 'filters': FILTERS, 'choices': CHOICES})
+typed('pic')
+pump(0.6)
+shot('filters')
+xdo('key', 'Return')
+pump(5, lambda: 'filters_choices' in responses)
+got = responses.get('filters_choices') or (None, {})
+check('filters_choices', got[0] == 0 and got[1].get('uris') == [rich_uri('pic.png')]
+      and got[1].get('choices') == [('enc', 'latin'), ('ro', 'true')]
+      and got[1].get('current_filter', ('',))[0] == 'Images', f'response={got}')
+
+open_request('SaveFile', 'save_typed_name', dict(rich))
+typed('mine.txt')
+xdo('key', 'Return')
+expect('save_typed_name', 0, [rich_uri('mine.txt')])
+
+open_request('OpenFile', 'new_folder', {**rich, 'directory': GLib.Variant('b', True),
+                                        'accept_label': GLib.Variant('s', '_Pick')})
+xdo('key', 'ctrl+shift+n')
+shot('new-folder')
+typed('made here')
+xdo('key', 'Return')
+pump(1.0)
+xdo('key', 'alt+p')
+expect('new_folder', 0, [rich_uri('made here')])
+
+# Row order in RICH: folders (made here, sub), then b.txt, c.md, pic.png.
+ROW = {'b.txt': 162, 'pic.png': 222}
+open_request('OpenFile', 'views', dict(rich))
+xdo('mousemove', '300', str(ROW['pic.png']), 'click', '1')
+shot('preview-image')
+xdo('mousemove', '300', str(ROW['b.txt']), 'click', '1')
+shot('preview-text')
+xdo('key', 'ctrl+h')
+shot('hidden')
+xdo('key', 'ctrl+h')
+xdo('key', 'ctrl+2')
+shot('grid')
+xdo('mousemove', '950', '28', 'click', '1')
+pump(0.8)
+shot('hamburger')
+xdo('key', 'Escape')
+check('escape_closes_hamburger_only', bool(windows('views')) and 'views' not in responses)
+xdo('key', 'ctrl+1')
+xdo('mousemove', '300', str(ROW['b.txt']), 'click', '3')
+shot('menu')
+xdo('key', 'Escape')
+check('escape_closes_menu_only', bool(windows('views')) and 'views' not in responses)
+xdo('mousemove', '300', str(ROW['b.txt']), 'click', '1')
+xdo('key', '68')
+shot('rename')
+typed('renamed')
+xdo('key', 'Return')
+pump(1.0)
+check('rename', os.path.exists(f'{RICH}/renamed.txt') and not os.path.exists(f'{RICH}/b.txt'))
+xdo('mousemove', '300', '192', 'click', '1')
+xdo('key', 'Delete')
+pump(1.5)
+shot('trashed')
+check('trash', not os.path.exists(f'{RICH}/pic.png'))
+xdo('key', 'alt+Up')
+pump(1.0)
+shot('parent')
+xdo('key', 'alt+Left')
+pump(1.0)
+xdo('key', 'Escape')
+expect('views', 1)
 
 print('FAILED:' if failures else 'ALL PASS', ' '.join(failures))
 sys.exit(1 if failures else 0)

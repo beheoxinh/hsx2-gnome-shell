@@ -20,6 +20,9 @@ slowkeys-enable
 stickykeys-enable
 text-scaling-factor
 
+# ── org.gnome.desktop.privacy (portal file picker) ────────────────────────
+remember-recent-files
+
 # ── org.gnome.nautilus.preferences (desktop menu, as in Files) ────────────
 show-create-link
 
