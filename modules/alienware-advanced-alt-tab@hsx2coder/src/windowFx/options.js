@@ -90,6 +90,16 @@ export const OPTIONS = {
         jumps: count('Jumps', 18, 4, 60, 2),
     },
     tube: {glow: px('Glow', 26, 6, 100, 2)},
+    // the whole Show Apps screen
+    grow: {size: percent('Start Size', 8, 5, 60, 1)},
+    circle: {
+        edge: px('Soft Edge', 40, 4, 200, 4),
+        glow: percent('Light on the Edge', 60, 0, 100, 5),
+    },
+    depth: {
+        size: percent('Start Size of the Screen', 112, 100, 140, 2),
+        back: percent('Size of the Desktop', 90, 60, 100, 2),
+    },
     lamp: {bend: percent('Bending', 45, 15, 90, 5, {note: 'Share of the time, the rest is for the way'})},
     // the icons of the Show Apps screen
     cascade: {
@@ -146,6 +156,7 @@ export const OPTIONS = {
  * screen is bigger than a window and wants less movement.
  */
 const AUTOMATIC_FOR = {
+    appsScreen: {zoom: {size: 90}, pop: {size: 88, bounce: 30}, slide: {distance: 30}, drop: {distance: 30}},
     apps: {zoom: {size: 88}, pop: {size: 82, bounce: 40}, slide: {distance: 14}, drop: {distance: 14}},
 };
 

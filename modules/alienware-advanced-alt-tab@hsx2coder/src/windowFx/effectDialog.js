@@ -26,6 +26,11 @@ const COLUMNS = 4;
 /** window heights: room for the options of most effects; the longest lists scroll */
 const HEIGHT = 1040;
 const SHORT = {maximize: 1050, move: 900, focus: 730};
+/** what the switch for the way out says, per component that has one */
+const CLOSE_NOTES = {
+    appsScreen: 'The same effect the other way round, also over the desktop. Off leaves closing to GNOME. It takes 600 ms at most',
+    apps: 'The same effect the other way round. Off lets GNOME slide it away. It is never longer than GNOME takes to close',
+};
 /**
  * The shell knows a new window a moment after GTK shows it, and after the
  * screen is unlocked it loads its extensions a moment after the windows.
@@ -127,8 +132,7 @@ function effectWidgets(settings, name, _) {
     amount.subtitle = '';
     details.add(amount);
     if (COMPONENTS[name].closeKey) {
-        details.add(switchRow(settings, COMPONENTS[name].closeKey, _('Also When It Closes'),
-            _('The same effect the other way round. Off lets GNOME slide it away. It is never longer than GNOME takes to close')));
+        details.add(switchRow(settings, COMPONENTS[name].closeKey, _('Also When It Closes'), _(CLOSE_NOTES[name])));
     }
     [grain, shape, direction].forEach(row => details.add(row));
     const light = new Adw.PreferencesGroup({
@@ -147,20 +151,22 @@ function effectWidgets(settings, name, _) {
 }
 
 /**
- * The effects to choose from. Where some move the icons of a grid one by one
- * and the rest the grid as a whole, the two kinds are under their own titles.
+ * The effects to choose from. Under their own titles where there are two kinds:
+ * those made for a component (its `own`) and those shared with windows, or
+ * those that move the icons of a grid one by one and those that move it whole.
  */
 function effectChoices(settings, name, _) {
-    const {effectKey, label, effects} = COMPONENTS[name];
+    const {effectKey, label, effects, own} = COMPONENTS[name];
     const grid = ids => choiceGrid(settings, effectKey,
         ids.map(id => ({id, label: _(EFFECTS[id][label])})), COLUMNS);
     const byIcon = effects.filter(id => EFFECTS[id].icons);
-    if (!byIcon.length)
+    const titles = own ? ['Made for This Screen', 'As for Windows']
+        : ['One Icon After Another', 'The Whole List at Once'];
+    const first = own ?? byIcon;
+    if (!first.length)
         return [grid(effects)];
-    return [
-        [_('One Icon After Another'), byIcon],
-        [_('The Whole List at Once'), effects.filter(id => !EFFECTS[id].icons)],
-    ].map(([title, ids]) => {
+    return [first, effects.filter(id => !first.includes(id))].map((ids, i) => {
+        const title = _(titles[i]);
         const group = new Adw.PreferencesGroup({title});
         group.add(grid(ids));
         return group;

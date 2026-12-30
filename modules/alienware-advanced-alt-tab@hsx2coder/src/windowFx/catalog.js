@@ -18,6 +18,12 @@
  * particles), direction and color (of the light). What belongs to one effect
  * alone is in options.js.
  *
+ * For the whole Show Apps screen (screenFx.js):
+ *   from: 'button' - it starts at the Show Apps button
+ *   solid          - does not fade, as it covers or leaves the screen whole
+ *   behind         - actor properties of the desktop behind it at the "there"
+ *                    end, from the options: that moves away as the screen comes
+ *
  * Effects with a `resize` label take a window from one size to another. The
  * old look is laid over the new one and leaves by `shader`, or fades. More for
  * these:
@@ -120,6 +126,28 @@ export const EFFECTS = {
     blinds: {enter: 'Open the blinds', leave: 'Close the blinds', time: 600, shader: 'blinds'},
     roll: {enter: 'Roll out', leave: 'Roll up', time: 600, shader: 'roll'},
     lamp: {enter: 'Magic lamp', leave: 'Magic lamp', time: 450, lamp: true},
+    // the whole Show Apps screen only
+    grow: {
+        enter: 'Grow from the button', leave: 'Shrink into the button', time: 380,
+        state: ({size}) => ({scale_x: size / 100, scale_y: size / 100}),
+        enterMode: 'EASE_OUT_CUBIC', leaveMode: 'EASE_IN_CUBIC', from: 'button',
+    },
+    circle: {
+        enter: 'Open from the button', leave: 'Close into the button', time: 500,
+        shader: 'circle', uses: ['color'], from: 'button',
+    },
+    push: {
+        enter: 'Push the desktop up', leave: 'Push the desktop back', time: 450,
+        state: () => ({way: [0, 1], distance: 100, full: true}),
+        behind: () => ({way: [0, -1], distance: 100, full: true}),
+        enterMode: 'EASE_IN_OUT_CUBIC', leaveMode: 'EASE_IN_OUT_CUBIC', solid: true,
+    },
+    depth: {
+        enter: 'Desktop sinks back', leave: 'Desktop comes forward', time: 380,
+        state: ({size}) => ({scale_x: size / 100, scale_y: size / 100}),
+        behind: ({back}) => ({scale_x: back / 100, scale_y: back / 100, opacity: 60}),
+        enterMode: 'EASE_OUT_CUBIC', leaveMode: 'EASE_IN_CUBIC',
+    },
     // Show Apps only: the icons of the grid come one after another
     cascade: {enter: 'Cascade', leave: 'Cascade', time: 560, icons: 'cascade'},
     rain: {enter: 'Rain', leave: 'Rain', time: 700, icons: 'rain'},
@@ -159,6 +187,9 @@ const APPS_EFFECTS = [
     'ripple', 'portal', 'scan', 'matrix', 'glitch', 'tube',
 ];
 
+/** made for the whole Show Apps screen, listed first there; the lamp goes to its button */
+const SCREEN_OWN = ['grow', 'circle', 'push', 'depth', 'lamp'];
+
 /**
  * What a user can switch on and off. `label` names the EFFECTS field with the
  * text for that direction. Without a `timeKey` the user decides how long.
@@ -192,6 +223,11 @@ export const COMPONENTS = {
         label: 'move', effects: ['wobbly', 'pendulum', 'tilt', 'lift', 'rubber', 'trail', 'sparks'],
     },
     // `closeKey`: whether the effect also plays, the other way, when it closes
+    appsScreen: {
+        key: 'fx-apps-screen', effectKey: 'fx-apps-screen-effect', timeKey: 'fx-apps-screen-time',
+        closeKey: 'fx-apps-screen-close', label: 'enter', effects: [...SCREEN_OWN, ...WINDOW_EFFECTS],
+        own: SCREEN_OWN,
+    },
     apps: {
         key: 'fx-apps', effectKey: 'fx-apps-effect', timeKey: 'fx-apps-time', closeKey: 'fx-apps-close',
         label: 'enter', effects: APPS_EFFECTS,
@@ -227,8 +263,9 @@ export function chosenEffect(settings, name) {
  * @param {object} state - what a `state` of EFFECTS gave
  * @param {number[]} size - width and height of the window, px
  */
-export function actorProps({way = [0, 0], distance = 0, ...props}, size) {
-    const most = TRAVEL * distance;
+export function actorProps({way = [0, 0], distance = 0, full = false, ...props}, size) {
+    // a screen that pushes another one out goes the whole way, however far that is
+    const most = full ? Infinity : TRAVEL * distance;
     const [x, y] = way.map((share, i) =>
         Math.max(-most, Math.min(most, share * distance / 100 * size[i])));
     return {...REST, ...props, translation_x: x, translation_y: y};

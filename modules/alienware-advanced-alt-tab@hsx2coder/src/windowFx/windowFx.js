@@ -8,6 +8,7 @@
 import {AppGridFx} from './appGrid.js';
 import {FocusGlow} from './focusGlow.js';
 import {EffectPreview} from './preview.js';
+import {AppScreenFx} from './screenFx.js';
 import {dropTextures} from './textures.js';
 import {WindowAnimations} from './windowAnimations.js';
 import {WindowMoves} from './windowMoves.js';
@@ -20,6 +21,7 @@ export class WindowFx {
         this._moves = null;
         this._glow = null;
         this._apps = null;
+        this._screen = null;
         this._preview = new EffectPreview(settings);
     }
 
@@ -29,6 +31,7 @@ export class WindowFx {
             'changed::fx-move', () => this._sync(),
             'changed::fx-focus', () => this._sync(),
             'changed::fx-apps', () => this._sync(),
+            'changed::fx-apps-screen', () => this._sync(),
             this);
         this._sync();
         // also while the effects are off: look first, then switch them on
@@ -43,17 +46,17 @@ export class WindowFx {
         global.disconnectObject(this);
         this._settings.disconnectObject(this);
         this._preview.stop();
-        this._apply(false, false, false, false);
+        this._apply(false, false, false);
         dropTextures();
     }
 
     _sync() {
         const on = this._settings.get_boolean('fx-enabled');
         this._apply(on, on && this._settings.get_boolean('fx-move'), on && this._settings.get_boolean('fx-focus'),
-            on && this._settings.get_boolean('fx-apps'));
+            {apps: on && this._settings.get_boolean('fx-apps'), screen: on && this._settings.get_boolean('fx-apps-screen')});
     }
 
-    _apply(animations, moves, glow, apps = false) {
+    _apply(animations, moves, glow, {apps = false, screen = false} = {}) {
         if (animations && !this._animations) {
             this._animations = new WindowAnimations(this._settings, {
                 before: (actor, {shader, newShader, lamp}) => {
@@ -79,6 +82,13 @@ export class WindowFx {
         } else if (!moves && this._moves) {
             this._moves.stop();
             this._moves = null;
+        }
+        if (screen && !this._screen) {
+            this._screen = new AppScreenFx(this._settings, {leaving: time => this._apps?.screenLeaves(time)});
+            this._screen.start();
+        } else if (!screen && this._screen) {
+            this._screen.stop();
+            this._screen = null;
         }
         if (apps && !this._apps) {
             this._apps = new AppGridFx(this._settings);

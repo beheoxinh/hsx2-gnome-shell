@@ -27,6 +27,7 @@ import St from 'gi://St';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import {ControlsState} from 'resource:///org/gnome/shell/ui/overviewControls.js';
 
+import {AppsButton, restPoint} from './appsButton.js';
 import {pickEffect} from './catalog.js';
 import {Play} from './gridFx.js';
 import {needsPlaces} from './iconMotion.js';
@@ -35,9 +36,6 @@ import {needsPlaces} from './iconMotion.js';
 const MIN_LEAVE = 120;
 /** what is read of GNOME: the box it has the layout, grid and more of */
 const NEEDED = ['_stateAdjustment', 'layout_manager', 'appDisplay'];
-/** a Show Apps button is looked for in this many actors at most, and this deep */
-const SEARCH_LIMIT = 600;
-const SEARCH_DEPTH = 9;
 
 export class AppGridFx {
     /** @param {Gio.Settings} settings - Windows FX settings */
@@ -57,7 +55,7 @@ export class AppGridFx {
         this._points = null;
         this._token = 0;
         this._dirty = false;
-        this._button = null;
+        this._button = new AppsButton();
         this._started = false;
         this._watched = null;
         this._settling = 0;
@@ -106,11 +104,10 @@ export class AppGridFx {
             this._appDisplay.disconnectObject(this);
             this._box.disconnectObject(this);
             this._abandon();
-            this._button?.disconnectObject(this);
             if (this._original)
                 this._restoreLayout();
         }
-        this._button = null;
+        this._button.forget(this._destroyed);
         this._original = null;
         this._controls = this._adj = this._layout = this._appDisplay = this._box = null;
     }
@@ -122,6 +119,21 @@ export class AppGridFx {
         this._hold = false;
         this._play?.forget();
         this._play = null;
+    }
+
+    /**
+     * The whole screen goes (screenFx.js), and GNOME moves its adjustment only
+     * at the end of that: the icons are told now.
+     *
+     * @param {number} time - ms of the effect of the screen
+     */
+    screenLeaves(time) {
+        if (!this._started || this._destroyed || this._gesture || !this._shown)
+            return;
+        this._guarded(() => {
+            this._shown = false;
+            this._begin(false, time);
+        });
     }
 
     /** whether a play of this is going on or the grid is held */
@@ -265,8 +277,11 @@ export class AppGridFx {
             this._controls?.queue_relayout();
     }
 
-    /** @param {boolean} entering - the grid is shown, else it goes away */
-    _begin(entering) {
+    /**
+     * @param {boolean} entering - the grid is shown, else it goes away
+     * @param {number} [most] - ms an effect on the way out may take, else as much as GNOME takes
+     */
+    _begin(entering, most = 0) {
         const previous = this._play;
         const token = ++this._token;
         let resume = null;
@@ -288,7 +303,7 @@ export class AppGridFx {
             }
             this._pick = pick;
         }
-        const timed = {...pick, time: entering ? pick.time : this._leaveTime(pick.time)};
+        const timed = {...pick, time: entering ? pick.time : this._leaveTime(pick.time, most)};
         this._hold = true;
         if (entering && !resume && needsPlaces(pick.effect.icons, pick.options)) {
             // the places of the icons are known after the first allocation: nothing is shown till then
@@ -313,11 +328,9 @@ export class AppGridFx {
     }
 
     /** on the way out the grid is gone when the overview is: at the end of what GNOME has begun */
-    _leaveTime(time) {
+    _leaveTime(time, most) {
         const transition = this._adj.get_transition('value');
-        if (!transition)
-            return time;
-        const left = transition.get_duration() - transition.get_elapsed_time();
+        const left = most || (transition ? transition.get_duration() - transition.get_elapsed_time() : time);
         return Math.max(MIN_LEAVE, Math.min(time, left));
     }
 
@@ -356,6 +369,8 @@ export class AppGridFx {
         play.reset();
         this._play = null;
         this._dirty = false;
+        // without a way of GNOME's own there is no end of it to wait for
+        this._settle();
     }
 
     /** the grid and its icons as the effect needs them, or null when it is not on show */
@@ -379,74 +394,23 @@ export class AppGridFx {
             // icons that are on their way are not where they are: the places are from the start
             target.points = resumed && this._points?.length === items.length
                 ? this._points : items.map(item => centreOf(item));
-            target.origin = this._buttonCentre();
+            target.origin = this._button.centre();
         }
         return target;
     }
 
-    /** the Show Apps button as a rectangle of the stage: a point at the bottom of the monitor when there is none */
-    _buttonRect() {
-        const button = this._findButton();
-        if (!button) {
-            const {x, y, width, height} = Main.layoutManager.primaryMonitor;
-            return {x: x + width / 2, y: y + height - 1, width: 1, height: 1};
-        }
-        const [x, y] = button.get_transformed_position();
-        const [width, height] = button.get_transformed_size();
-        return {x, y, width, height};
-    }
-
-    _buttonCentre() {
-        const {x, y, width, height} = this._buttonRect();
-        return [x + width / 2, y + height / 2];
-    }
-
     /** [the Show Apps button, the monitor], as rectangles in the coordinates the grid is placed in */
     _lampTarget() {
-        const parent = this._box.get_parent();
-        const inside = ({x, y, width, height}) => {
-            const [, px, py] = parent.transform_stage_point(x, y);
-            return {x: px, y: py, width, height};
-        };
-        return [inside(this._buttonRect()), inside(Main.layoutManager.primaryMonitor)];
-    }
-
-    /**
-     * The button that opens the grid: the one of the dash, or the one in a
-     * taskbar that replaces it. Found by its style, in the actors of the
-     * interface that are on show.
-     */
-    _findButton() {
-        if (this._button?.mapped)
-            return this._button;
-        this._button?.disconnectObject(this);
-        this._button = null;
-        const {layoutManager} = Main;
-        const skip = new Set([layoutManager.overviewGroup, global.window_group]);
-        const queue = [...layoutManager.uiGroup.get_children().map(actor => [actor, 1])];
-        let seen = 0;
-        while (queue.length && seen < SEARCH_LIMIT) {
-            const [actor, depth] = queue.shift();
-            seen++;
-            if (skip.has(actor) || !actor.visible)
-                continue;
-            if (actor instanceof St.Button && actor.has_style_class_name('show-apps') && actor.mapped) {
-                this._button = actor;
-                actor.connectObject('destroy', () => (this._button = null), this);
-                return actor;
-            }
-            if (depth < SEARCH_DEPTH)
-                queue.push(...actor.get_children().map(child => [child, depth + 1]));
-        }
-        // the button of the dash of the overview, when it is on show
-        const stock = Main.overview.dash?.showAppsButton;
-        return stock?.mapped ? stock : null;
+        // where the parent of the grid is in the overview at rest: the screen may be on its way
+        const [ox, oy] = restPoint(...this._box.get_parent().get_transformed_position());
+        const inside = ({x, y, width, height}) => ({x: x - ox, y: y - oy, width, height});
+        return [inside(this._button.rect()), inside(Main.layoutManager.primaryMonitor)];
     }
 }
 
-/** the middle of an actor, in the coordinates of the stage */
+/** the middle of an actor of the overview, in the coordinates of the stage with that at rest */
 function centreOf(actor) {
     const [x, y] = actor.get_transformed_position();
     const [width, height] = actor.get_transformed_size();
-    return [x + width / 2, y + height / 2];
+    return restPoint(x + width / 2, y + height / 2);
 }

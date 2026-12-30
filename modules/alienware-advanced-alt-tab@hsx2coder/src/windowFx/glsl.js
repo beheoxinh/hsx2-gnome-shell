@@ -219,13 +219,29 @@ color = y < fx_rect.y - 2.0 ? vec4(0.0) : fx_sample(vec2(p.x, y));
 color *= 1.0 - smoothstep(0.75, 1.0, fx_progress);
 `;
 
+// a circle about fx_origin: all of the window at 0, nothing at 1, with light on its edge
+const CIRCLE = `
+vec2 far = max(fx_origin - fx_rect.xy, fx_rect.xy + fx_rect.zw - fx_origin);
+float t = fx_progress * fx_progress * (3.0 - 2.0 * fx_progress);
+float radius = (1.0 - t) * (length(far) + fx_opt_edge);
+float d = length(p - fx_origin);
+color = fx_sample(p) * (1.0 - smoothstep(radius - fx_opt_edge, radius, d));
+float rim = smoothstep(radius - 3.0 * fx_opt_edge, radius - fx_opt_edge, d) * smoothstep(0.0, 0.1, fx_progress);
+color.rgb += fx_color * (rim * color.a * 0.01 * fx_opt_glow);
+`;
+
+const CIRCLE_DECLARATIONS = `
+uniform vec2 fx_origin;
+`;
+
 /** names of the options a shader reads */
 const optionsIn = body => [...new Set([...body.matchAll(/fx_opt_(\w+)/g)].map(([, name]) => name))];
 
 const program = (body, declarations = '', pad = 0) => {
     const options = optionsIn(body);
     const uniforms = options.map(name => `uniform float fx_opt_${name};\n`).join('');
-    return {declarations: COMMON + uniforms + declarations, code: BEGIN + body + EMIT, pad, options};
+    const fromPoint = body.includes('fx_origin');
+    return {declarations: COMMON + uniforms + declarations, code: BEGIN + body + EMIT, pad, options, fromPoint};
 };
 
 /** `pad` is the room around the window, px, or a function from the options to it */
@@ -234,6 +250,7 @@ export const PROGRAMS = {
     burn: program(BURN),
     mosaic: program(MOSAIC),
     melt: program(MELT),
+    circle: program(CIRCLE, CIRCLE_DECLARATIONS),
     blow: program(BLOW, BLOW_DECLARATIONS, ({distance}) => Math.max(120, Math.min(280, 0.8 * distance))),
     burst: program(burst(GRAIN), PARTICLES_DECLARATIONS, 120),
     shatter: program(burst(SHARD), PARTICLES_DECLARATIONS, 120),

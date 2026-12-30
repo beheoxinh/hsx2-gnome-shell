@@ -16,8 +16,9 @@ import {chosenEffect} from './catalog.js';
 import {GlowFrame, GlowTextures} from './glowFrame.js';
 import {LEAVE_CAP, Play} from './gridFx.js';
 import {startMove} from './moveEffects.js';
-import {enter, leave, resize} from './player.js';
+import {behind, enter, leave, resize} from './player.js';
 import {PREVIEW_PATH, PREVIEW_XML} from './previewApi.js';
+import {LEAVE_CAP as SCREEN_LEAVE_CAP} from './screenFx.js';
 
 /** the desktop is drawn at this scale, so px sizes look as they do for real */
 const SCALE = 0.5;
@@ -42,11 +43,15 @@ const APP_ROWS = 3;
 const APP_ICON = 76;
 const SEARCH = 'background-color: rgba(255, 255, 255, 0.16); border-radius: 22px;';
 const APP_LABEL = 'color: #ffffff; font-size: 17px;';
+const APPS_SCREEN = 'background-gradient-direction: vertical; background-gradient-start: #26263a; background-gradient-end: #14141f; border-radius: 24px;';
 
 function place(actor, {x, y, width, height}) {
     actor.set_position(x, y);
     actor.set_size(width, height);
 }
+
+/** the components that show the Show Apps screen: they have its button on the panel */
+const WITH_BUTTON = ['apps', 'appsScreen'];
 
 /** something that looks like a window, with edges and text to follow */
 function sampleWindow(rect) {
@@ -117,6 +122,9 @@ class Stage {
         const [w, h] = [width / SCALE, height / SCALE];
         this._monitor = {x: 0, y: 0, width: w, height: h};
         this._button = null;
+        // the desktop behind the Show Apps screen, and that screen
+        this._behind = null;
+        this._screen = null;
         this._maximized = {x: 0, y: 0, width: w, height: h - PANEL_HEIGHT};
         this._normal = {
             x: Math.round(w * 0.19), y: Math.round(h * 0.12),
@@ -126,9 +134,12 @@ class Stage {
             x: Math.round(w * 0.1), y: Math.round(h * 0.15),
             width: Math.round(w * 0.8), height: Math.round(h * 0.7 - PANEL_HEIGHT * 0.6),
         };
-        this._addPanel(w, h);
+        const panel = this._addPanel(w, h);
         this._windows = new Clutter.Actor();
         this._desktop.add_child(this._windows);
+        // the Show Apps screen is below the panel, as for real
+        if (component === 'appsScreen')
+            this._desktop.set_child_below_sibling(this._windows, panel);
 
         // plays only while it can be seen: not when the settings window is
         // minimized or on another workspace
@@ -148,8 +159,8 @@ class Stage {
     _addPanel(width, height) {
         const y = height - PANEL_HEIGHT;
         const panel = new St.Widget({x: 0, y, width, height: PANEL_HEIGHT, style: PANEL});
-        if (this._component === 'apps') {
-            // the button of the screen, at the end of the panel where it is in GNOME, and a search field above the grid
+        if (WITH_BUTTON.includes(this._component)) {
+            // the button of the screen, at the end of the panel where it is in GNOME
             const button = new St.Icon({
                 icon_name: 'view-app-grid-symbolic', icon_size: ICON_SIZE,
                 style: 'color: #ffffff;',
@@ -157,9 +168,8 @@ class Stage {
             button.set_position(24, (PANEL_HEIGHT - ICON_SIZE) / 2);
             panel.add_child(button);
             this._button = {x: 24, y: y + (PANEL_HEIGHT - ICON_SIZE) / 2, width: ICON_SIZE, height: ICON_SIZE};
-            const search = new St.Widget({style: SEARCH});
-            place(search, {x: width * 0.32, y: height * 0.045, width: width * 0.36, height: 44});
-            this._desktop.add_child(search);
+            if (this._component === 'apps')
+                this._desktop.add_child(this._searchField());
         }
         const step = ICON_SIZE + 20;
         const left = (width - step * ICONS.length + 20) / 2;
@@ -175,6 +185,15 @@ class Stage {
         // the lamp goes to the last one, so that its bend shows
         const {x, y: iconY} = icons.at(-1);
         this._icon = this._button ?? {x, y: y + iconY, width: ICON_SIZE, height: ICON_SIZE};
+        return panel;
+    }
+
+    /** the field above the grid of the Show Apps screen */
+    _searchField() {
+        const {width, height} = this._monitor;
+        const search = new St.Widget({style: SEARCH});
+        place(search, {x: width * 0.32, y: height * 0.045, width: width * 0.36, height: 44});
+        return search;
     }
 
     /** play from the start, over and over while the settings window has the focus */
@@ -233,12 +252,16 @@ class Stage {
         const windows = this._windows.get_children();
         windows.forEach(actor => actor.remove_all_transitions());
         windows.forEach(actor => actor.destroy());
-        this._window = null;
+        this._window = this._behind = this._screen = null;
     }
 
     /** a fresh one each time: nothing can be left over from the last effect */
     _newWindow() {
         this._removeWindows();
+        if (this._component === 'appsScreen') {
+            this._newScreen();
+            return;
+        }
         if (this._component === 'apps') {
             this._grid = sampleGrid(this._appGrid);
             this._window = this._grid.box;
@@ -246,6 +269,20 @@ class Stage {
             this._window = sampleWindow(this._normal);
         }
         this._windows.add_child(this._window);
+    }
+
+    /** the desktop with a window, and the Show Apps screen above it */
+    _newScreen() {
+        const {width, height} = this._monitor;
+        this._behind = new Clutter.Actor({width, height});
+        this._behind.add_child(new St.Widget({width, height, style: WALLPAPER}));
+        this._behind.add_child(sampleWindow(this._normal));
+        this._screen = new St.Widget({width, height, style: APPS_SCREEN});
+        this._screen.add_child(this._searchField());
+        this._screen.add_child(sampleGrid(this._appGrid).box);
+        this._screen.hide();
+        this._windows.add_child(this._behind);
+        this._windows.add_child(this._screen);
     }
 
     wait(ms) {
@@ -325,6 +362,43 @@ class Stage {
             this._play = play;
             if (!play.start())
                 onDone();
+        });
+    }
+
+    /** the whole Show Apps screen comes in from the desktop, stays, and goes */
+    async appsScreen() {
+        const screen = this._screen;
+        await this.wait(500);
+        await this._playScreen(false);
+        await this.wait(1100);
+        if (this._settings.get_boolean('fx-apps-screen-close')) {
+            await this._playScreen(true);
+            screen.hide();
+        } else {
+            screen.hide();
+        }
+        await this.wait(600);
+    }
+
+    _playScreen(leaving) {
+        return this._until(onDone => {
+            const pick = chosenEffect(this._settings, 'appsScreen');
+            if (!pick)
+                return;
+            const screen = this._screen;
+            const timed = leaving ? {...pick, time: Math.min(pick.time, SCREEN_LEAVE_CAP)} : pick;
+            const {x, y, width, height} = this._icon;
+            const centre = [x + width / 2, y + height / 2];
+            const fromButton = pick.effect.from === 'button';
+            screen.show();
+            behind(this._behind, timed, leaving);
+            (leaving ? leave : enter)(screen, timed, {
+                settings: this._settings,
+                pivot: fromButton ? [centre[0] / this._monitor.width, centre[1] / this._monitor.height] : undefined,
+                origin: fromButton ? centre : undefined,
+                lampTarget: () => [this._icon, this._monitor],
+                onDone,
+            });
         });
     }
 
@@ -432,6 +506,7 @@ const CYCLES = {
     move: stage => stage.drag(),
     focus: stage => stage.focus(),
     apps: stage => stage.apps(),
+    appsScreen: stage => stage.appsScreen(),
 };
 
 export class EffectPreview {

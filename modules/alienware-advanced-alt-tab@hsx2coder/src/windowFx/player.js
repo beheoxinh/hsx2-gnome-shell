@@ -23,6 +23,7 @@ import {PLAIN_BOUNCE} from './options.js';
 import {createShader} from './shaders.js';
 
 const EFFECT_NAME = 'hsx-fx';
+const MIDDLE = [0.5, 0.5];
 const LINEAR = Clutter.AnimationMode.LINEAR;
 const FADE = Clutter.AnimationMode.EASE_OUT_QUAD;
 /** the properties an effect with a `state` moves, and the name of the transition of a shader effect */
@@ -41,12 +42,16 @@ const MIN_RESUMED = 90;
  * @param {Function} env.lampTarget - () => [icon, monitor], rectangles in the
  *   coordinates of the actor's parent
  * @param {Function} env.onDone - see above
+ * @param {number[]} [env.pivot] - what a state effect scales and turns about, as
+ *   a share of the actor, the middle without it
+ * @param {number[]} [env.origin] - where a shader that starts in one place
+ *   starts, px inside the actor, the middle without it
  * @param {number} [env.seed] - the random seed of a shader effect, to play the
  *   same particles again when an effect goes on from the middle
  * @param {{gone: number}|null} [resume] - see leave()
  */
 export function enter(actor, {effect, time, options}, env, resume = null) {
-    actor.set_pivot_point(0.5, 0.5);
+    actor.set_pivot_point(...env.pivot ?? MIDDLE);
     if (!effect.state) {
         if (!resume)
             actor.set({...REST, opacity: 255});
@@ -54,7 +59,7 @@ export function enter(actor, {effect, time, options}, env, resume = null) {
         return;
     }
     if (!resume)
-        actor.set({...actorProps(effect.state(options), actor.get_size()), opacity: 0});
+        actor.set({...actorProps(effect.state(options), actor.get_size()), opacity: goneOpacity(effect)});
     ease(actor, REST, 255, left(time, resume?.gone), effect.enterMode, options, env.onDone);
 }
 
@@ -65,7 +70,7 @@ export function enter(actor, {effect, time, options}, env, resume = null) {
  *   now, 0 to 1: it goes on from there, over what is left of `time`
  */
 export function leave(actor, {effect, time, options}, env, resume = null) {
-    actor.set_pivot_point(0.5, 0.5);
+    actor.set_pivot_point(...env.pivot ?? MIDDLE);
     if (!resume)
         actor.set({...REST, opacity: 255});
     if (!effect.state) {
@@ -73,8 +78,31 @@ export function leave(actor, {effect, time, options}, env, resume = null) {
         return;
     }
     const state = effect.leaveState ?? effect.state;
-    ease(actor, actorProps(state(options), actor.get_size()), 0, left(time, resume ? 1 - resume.gone : 1),
+    ease(actor, actorProps(state(options), actor.get_size()), goneOpacity(effect), left(time, resume ? 1 - resume.gone : 1),
         effect.leaveMode, options, env.onDone);
+}
+
+/**
+ * What is behind an actor moves away as that comes, and back as it goes: the
+ * effects with a `behind`. Over the same time and curve as enter() and leave().
+ *
+ * @param {Clutter.Actor} actor - what is behind, at rest before an effect
+ * @param {{effect: object, time: number, options: object}} pick
+ * @param {boolean} leaving - the one in front goes away
+ * @param {{gone: number}|null} [resume] - as for leave(): from where it is
+ */
+export function behind(actor, {effect, time, options}, leaving, resume = null) {
+    if (!effect.behind)
+        return;
+    const away = actorProps(effect.behind(options), actor.get_size());
+    actor.set_pivot_point(...MIDDLE);
+    if (!resume)
+        actor.set(leaving ? away : {...REST, opacity: 255});
+    actor.ease({
+        ...leaving ? {...REST, opacity: 255} : {opacity: 255, ...away},
+        duration: left(time, resume ? 1 - resume.gone : 1),
+        mode: Clutter.AnimationMode[(leaving ? effect.leaveMode : effect.enterMode) ?? 'EASE_OUT_QUAD'],
+    });
 }
 
 /**
@@ -97,6 +125,9 @@ export function halt(actor) {
     for (const name of [PROGRESS, ...STATE_PROPS])
         actor.remove_transition(name);
 }
+
+/** a `solid` effect does not fade: one step, as the end of it is told by the opacity */
+const goneOpacity = effect => effect.solid ? 254 : 0;
 
 /** the time for the part of the way that is left, `share` of it, 1 when it starts anew */
 const left = (time, share = 1) => share === 1 ? time : Math.max(MIN_RESUMED, Math.round(time * share));
@@ -224,21 +255,22 @@ function progress(actor, effects, [from, to], duration, onDone) {
 }
 
 /** the Clutter effects of a catalog entry, the one with the progress last */
-function parts(actor, {lamp, shader}, options, {settings, lampTarget, seed}) {
+function parts(actor, {lamp, shader}, options, {settings, lampTarget, seed, origin}) {
     if (!lamp)
-        return shaderParts(actor, shader, options, settings, seed);
+        return shaderParts(actor, shader, options, settings, seed, origin);
     const [icon, monitor] = lampTarget();
     const win = {x: actor.x, y: actor.y, width: actor.width, height: actor.height};
     return [new MagicLampEffect(win, icon, lampSide(icon, monitor), options.bend)];
 }
 
-function shaderParts(actor, name, options, settings, seed = Math.floor(Math.random() * 1000)) {
+function shaderParts(actor, name, options, settings, seed = Math.floor(Math.random() * 1000), origin = undefined) {
     const {effect, room} = createShader(name, actor.width, actor.height, {
         grain: settings.get_int('fx-particle-size'),
         square: settings.get_string('fx-particle-shape') === 'square',
         color: lightColor(settings),
         direction: settings.get_string('fx-dust-direction'),
         seed,
+        origin,
     }, options);
     return room ? [room, effect] : [effect];
 }

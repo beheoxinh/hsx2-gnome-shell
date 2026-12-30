@@ -109,14 +109,15 @@ const textureSize = (width, height, pad) =>
  * @param {string} shader - `shader` of a catalog entry
  * @param {number} width - window actor width
  * @param {number} height - window actor height
- * @param {{grain: number, square: boolean, color: number[], direction: string, seed: number}} look
- *   - shared by several effects
+ * @param {{grain: number, square: boolean, color: number[], direction: string, seed: number,
+ *   origin?: number[]}} look - shared by several effects; `origin` is where the ones that
+ *   start in one place start, px inside the window
  * @param {object} options - of this effect, from options.js
  * @returns {{effect: Shell.GLSLEffect, room: Clutter.Effect|null}} add `room` first
  */
-export function createShader(shader, width, height, {grain, square, color, direction, seed}, options) {
+export function createShader(shader, width, height, {grain, square, color, direction, seed, origin}, options) {
     const name = programOf(shader);
-    const {pad: room, options: read} = PROGRAMS[name];
+    const {pad: room, options: read, fromPoint} = PROGRAMS[name];
     const pad = typeof room === 'function' ? room(options) : room;
     const effect = new CLASSES[name]();
     const offset = pad + TEXTURE_OFFSET;
@@ -129,6 +130,7 @@ export function createShader(shader, width, height, {grain, square, color, direc
         fx_square: [square ? 1 : 0],
         fx_color: color,
         fx_seed: [seed],
+        ...fromPoint && {fx_origin: (origin ?? [width / 2, height / 2]).map(v => v + offset)},
         ...Object.fromEntries(read.map(option => [`fx_opt_${option}`, [options[option]]])),
         ...uniforms,
     }, uniformsAt);

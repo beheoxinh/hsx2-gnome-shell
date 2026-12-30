@@ -551,6 +551,50 @@ export function run({assert, assertEqual}) {
             writeOption(settings, 'apps', 'zoom', 'size', null, pack);
             assertEqual(readOptions(settings, 'apps', 'zoom').size, 88);
         }],
+        ['Show Apps screen: its keys are there, on by default, with effects of its own first', () => {
+            const screen = COMPONENTS.appsScreen;
+            assertEqual(defaultOf(screen.key), true);
+            assertEqual(defaultOf(screen.closeKey), true);
+            assertEqual(defaultOf(screen.timeKey), 0, '0 is the time of the effect');
+            assertEqual(defaultOf(screen.effectKey), 'grow');
+            assertEqual(JSON.stringify(screen.effects.slice(0, screen.own.length)), JSON.stringify(screen.own));
+            for (const id of ['grow', 'circle', 'push', 'depth', 'lamp', 'fade', 'burn'])
+                assert(screen.effects.includes(id), `${id} is not offered`);
+            // what moves the desktop behind, or starts at the button, is for this screen only
+            for (const [name, c] of Object.entries(COMPONENTS)) {
+                if (name === 'appsScreen')
+                    continue;
+                for (const id of c.effects) {
+                    const {behind: desktop, from, solid} = EFFECTS[id];
+                    assert(!desktop && !from && !solid, `${name}/${id}: made for the Show Apps screen`);
+                }
+            }
+        }],
+        ['Show Apps screen: its own sizes, and the desktop behind ends where it can be seen to', () => {
+            const settings = fakeSettings({});
+            assertEqual(readOptions(settings, 'appsScreen', 'zoom').size, 90);
+            assertEqual(readOptions(settings, 'appsScreen', 'slide').distance, 30);
+            assertEqual(readOptions(settings, 'appsScreen', 'grow').size, 8);
+            const size = [1920, 1200];
+            for (const id of COMPONENTS.appsScreen.effects.filter(effect => EFFECTS[effect].behind)) {
+                for (const options of extremes(id)) {
+                    const props = actorProps(EFFECTS[id].behind(options), size);
+                    assert(Object.values(props).every(Number.isFinite), `${id}: ${JSON.stringify(props)}`);
+                }
+            }
+        }],
+        ['a push goes the whole way, however far the screen is', () => {
+            const {state, behind: desktop} = EFFECTS.push;
+            assertEqual(actorProps(state({}), [3840, 2160]).translation_y, 2160);
+            assertEqual(actorProps(desktop({}), [3840, 2160]).translation_y, -2160);
+            // without `full` a way is cut to what a window may travel
+            assertEqual(actorProps({way: [0, 1], distance: 20}, [3840, 2160]).translation_y, 160);
+        }],
+        ['only a shader that starts in one place is told where', () => {
+            for (const [name, {code, fromPoint}] of Object.entries(PROGRAMS))
+                assertEqual(fromPoint, /fx_origin/.test(code), name);
+            assert(PROGRAMS.circle.fromPoint && !PROGRAMS.portal.fromPoint);
+        }],
         ['icon ranks: 0 to 1, one per icon, and every order puts the right icons first', () => {
             const layout = {count: 22, cols: 6};
             const first = r => r.indexOf(Math.min(...r));
