@@ -109,10 +109,9 @@ function previewArea(window, component, _) {
 
 /** the effects, then the duration or strength and the options the chosen effect has */
 function effectWidgets(settings, name, _) {
-    const {effectKey, timeKey, label, effects} = COMPONENTS[name];
+    const {effectKey, timeKey} = COMPONENTS[name];
 
-    const choices = choiceGrid(settings, effectKey,
-        effects.map(id => ({id, label: _(EFFECTS[id][label])})), COLUMNS);
+    const choices = effectChoices(settings, name, _);
 
     const amount = timeKey
         ? numberRow(settings, timeKey, _('Duration'), '', [0, 3000, 50])
@@ -144,7 +143,28 @@ function effectWidgets(settings, name, _) {
         if (timeKey)
             amount.subtitle = _('In milliseconds, 0 is automatic (%d)').replace('%d', effect?.time ?? 0);
     });
-    return [choices, details, ownOptions(settings, name, _), light];
+    return [...choices, details, ownOptions(settings, name, _), light];
+}
+
+/**
+ * The effects to choose from. Where some move the icons of a grid one by one
+ * and the rest the grid as a whole, the two kinds are under their own titles.
+ */
+function effectChoices(settings, name, _) {
+    const {effectKey, label, effects} = COMPONENTS[name];
+    const grid = ids => choiceGrid(settings, effectKey,
+        ids.map(id => ({id, label: _(EFFECTS[id][label])})), COLUMNS);
+    const byIcon = effects.filter(id => EFFECTS[id].icons);
+    if (!byIcon.length)
+        return [grid(effects)];
+    return [
+        [_('One Icon After Another'), byIcon],
+        [_('The Whole List at Once'), effects.filter(id => !EFFECTS[id].icons)],
+    ].map(([title, ids]) => {
+        const group = new Adw.PreferencesGroup({title});
+        group.add(grid(ids));
+        return group;
+    });
 }
 
 /** what belongs to the chosen effect alone */

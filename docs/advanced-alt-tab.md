@@ -364,6 +364,7 @@ Màn hình danh sách app của GNOME (Show Apps). `src/windowFx/appGrid.js` đi
 
 - Không patch prototype. Chỉ một hàm trên **một object**, `layout_manager._getAppDisplayBoxForState`, được bọc: trong lúc hiệu ứng chạy nó trả vị trí của trạng thái APP_GRID, nên lưới đứng yên đúng chỗ rồi hiệu ứng chạy trên đó. Tắt thì trả lại đúng hàm cũ (nếu ai đó bọc tiếp thì để nguyên cái của họ, bản của mình chỉ cho qua).
 - Hiệu ứng nằm trên `appDisplay._box` (hộp lưới, GNOME không đụng tới) hoặc trên từng biểu tượng. Hiệu ứng của cả lưới dùng nguyên `player.js` (mọi hiệu ứng của mục 8.1 chạy được: transform, shader, lamp). Sáu hiệu ứng **biểu tượng** chỉ có ở đây: biểu tượng vào lần lượt, mỗi cái một dáng riêng.
+- Biểu tượng chuyển động bằng transition ngầm của Clutter (`save_easing_state()` rồi gán thuộc tính), không qua `ease()` của Shell: với 24 biểu tượng, phần khởi động là 1,3 ms so với 4,5 ms; đo cả lượt `start()` giảm từ 4,5–8,1 ms xuống 2,5–3,9 ms (trung vị). Các setter `set_easing_duration`/`set_easing_delay` của Shell đã nhân `slow_down_factor` sẵn nên code không nhân lại; một `Clutter.Timeline` chung báo lúc biểu tượng cuối tới nơi (timeline thì phải tự nhân).
 - Thời gian do hiệu ứng tự chạy, không đi theo `_stateAdjustment`, nên thời lượng là của người dùng. Lúc đóng bị cắt còn bằng phần transition của GNOME chưa chạy hết (tối thiểu 120 ms), vì overview biến mất khi nó xong.
 - Vuốt trên touchpad (`gestureInProgress`) thì để GNOME làm: lưới đi theo ngón tay.
 - Đóng giữa lúc đang mở, hoặc ngược lại: hiệu ứng **đi ngược lại từ chỗ đang đứng** (`halt()` rồi `resume`), cùng một hiệu ứng, không nhảy về đầu. Với biểu tượng: mỗi cái quay lại từ dáng hiện tại, thời gian bằng 0.45 thời lượng (tối thiểu 90 ms), mọi biểu tượng cùng lúc.
@@ -379,24 +380,35 @@ duration = (1 - stagger) * thời lượng
 
 nên biểu tượng cuối luôn xong đúng lúc hết thời lượng, bất kể tùy chọn.
 
+**Trang cài đặt.** Hộp thoại chọn hiệu ứng chia hai nhóm: *One Icon After Another* (6 hiệu ứng biểu tượng) và *The Whole List at Once* (28 hiệu ứng cả lưới). Tùy chọn có hơn 4 giá trị (`Order`, 7 giá trị) là danh sách thả xuống; tối đa 4 giá trị là dãy nút cạnh nhau (7 nút cạnh nhau bị cắt chữ, thấy được khi chụp hộp thoại).
+
 **Nút Show Apps.** `fountain`, thứ tự *From the Show Apps Button* và `lamp` cần biết nút nằm đâu. Nút được tìm theo style class `show-apps` trong các actor đang hiện của giao diện (tối đa 600 actor, sâu 9 tầng, bỏ `overviewGroup` và `window_group`), vì Dash to Panel có nút riêng trên taskbar; không thấy thì dùng nút của dash GNOME, rồi giữa đáy màn hình chính.
 
 **Chỗ của biểu tượng.** Hiệu ứng cần vị trí biểu tượng thì ẩn lưới tới khi layout xong (`ensureAllocation()`), đo vị trí rồi mới chạy. Một lần chạy dở thì lấy lại vị trí đã đo lúc đầu, vì biểu tượng đang bay không còn ở chỗ của nó.
 
-**Đo được** (shell headless, render phần mềm, 1920×1200 60 Hz, thời lượng 600 ms, trung bình 4 lượt, cửa sổ đo 1050 ms; chỉ so tương đối với stock, chưa đo trên GPU thật). CPU là CPU của luồng chính trong cả cửa sổ đo, `stock` là lượt chạy ngay trước đó với `fx-apps` tắt:
+**Đo được** (gnome-shell headless trên GPU Intel của máy, màn hình ảo 2560×1600 @240 Hz, scale 1 (máy thật là 1,3333), hiệu ứng đặt thời lượng 600 ms, GNOME gốc giữ 250 ms của nó, trung bình 4 lượt, cửa sổ đo lúc mở 900 ms). GPU là `drm-engine-render` của tiến trình shell, CPU là của luồng chính. "Khung trễ" là khoảng cách giữa hai khung > 6,25 ms (một khung rưỡi ở 240 Hz).
 
-| Hiệu ứng | Mở: frame, CPU stock | Mở: frame, CPU hiệu ứng | Đóng: CPU stock → hiệu ứng |
+| Hiệu ứng | Mở: frame / khung trễ | Mở: GPU, CPU (ms) | Đóng: GPU, CPU (ms) |
 |---|---|---|---|
-| cascade | 18, 172 ms | 42, 219 ms | 133 → 172 ms |
-| fountain | 17, 133 ms | 41, 212 ms | 123 → 141 ms |
-| cards | 18, 123 ms | 41, 166 ms | 93 → 94 ms |
-| wave | 18, 141 ms | 41, 153 ms | 104 → 120 ms |
-| dissolve | 16, 142 ms | 40, 126 ms | 119 → 89 ms |
-| burn | 17, 143 ms | 40, 153 ms | 125 → 113 ms |
+| GNOME gốc (đầu lượt, 250 ms) | 50 / 0,5 | 94, 288 | 107, 204 |
+| GNOME gốc (cuối lượt) | 43 / 1,8 | 84, 282 | 114, 254 |
+| cascade | 137 / 1 | 120, 284 | 128, 201 |
+| rain | 131 / 1,3 | 107, 255 | 126, 134 |
+| fountain | 134 / 1 | 216, 331 | 158, 202 |
+| cards | 134 / 1 | 110, 323 | 126, 206 |
+| wave | 133 / 1,8 | 113, 334 | 132, 205 |
+| twirl | 134 / 1,3 | 118, 348 | 123, 183 |
+| fade | 137 / 0,5 | 156, 336 | 119, 206 |
+| zoom | 136 / 0,8 | 158, 398 | 123, 224 |
+| dissolve | 135 / 1,8 | 229, 212 | 146, 171 |
+| burn | 134 / 1,8 | 247, 207 | 165, 162 |
+| lamp | 130 / 3,8 | 208, 368 | 120, 256 |
 
-- Số frame nhiều hơn khi mở vì hiệu ứng dài 600 ms, stock là 250 ms. CPU mỗi frame: 3.1–5.2 ms, stock 6.8–9.6 ms.
-- Đứng yên (lưới app hoặc desktop, đo 4 s): 5–6 frame ở cả ba chế độ Windows FX tắt, `fx-apps` tắt, `fx-apps` bật. Phần này không thêm frame khi nghỉ.
-- Rò rỉ (4 hiệu ứng × 4 lượt mở/đóng xen kẽ đảo chiều × 3 vòng, rồi tắt/bật Windows FX 20 lần): số actor giữ 2600, `Play` tạo 114 và thu hồi 114, RSS 378.5 → 379.2 MB.
+- Lúc mở 600 ms có tối đa 144 khung ở 240 Hz; hiệu ứng vẽ 130–137 khung. Trong lượt mở, dissolve, burn, lamp và fountain dùng GPU gấp khoảng 2,2–2,9 lần GNOME gốc; fade, zoom 1,7–1,9 lần; năm hiệu ứng biểu tượng còn lại 1,1–1,4 lần.
+- Khựng luồng chính (rain, fountain, wave, twirl, burn, lamp; 10 lượt mỗi hiệu ứng, timer 2 ms): lần chờ dài nhất 35–42 ms với hiệu ứng, 41–102 ms với GNOME gốc trong cùng lượt chạy. Khoảng cách khung lớn (tới 110 ms) thỉnh thoảng xuất hiện ở cả hai; chưa xác định nguyên nhân.
+- Đứng yên ở lưới app (đo 3 s): GPU 0,4–0,6 ms, 2–3 khung, cả khi `fx-apps` bật lẫn tắt.
+- Kịch bản chức năng: 34 hiệu ứng, 646 kiểm tra đạt, 0 lỗi JS.
+- Bộ nhớ (17 hiệu ứng cả lưới × 8 vòng, 1158 `Play` tạo ra và 1158 được thu hồi, số actor giữ 2600): RSS 389,7 → 395,2 MB, đứng yên từ vòng 3. Đối chứng GNOME gốc cùng thao tác: 384,4 → 395,0 MB.
 - Lượt đo đầu có rò rỉ thật: `Play` bị dừng giữa chừng (đảo chiều) không bao giờ được `reset()`, handler `destroy` của nó ở lại trên từng biểu tượng. Vì vậy `halt()` bàn giao pivot cho lượt sau và tự gỡ handler.
 
 **Giới hạn.**

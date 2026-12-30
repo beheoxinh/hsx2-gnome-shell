@@ -141,6 +141,9 @@ export function choiceGrid(settings, key, choices, columns) {
     return grid;
 }
 
+/** more choices than this do not fit side by side with their words: a drop-down then */
+const SIDE_BY_SIDE = 4;
+
 const UNITS = {
     'px': 'In pixels', '%': 'In percent', '°': 'In degrees', 'ms': 'In milliseconds',
 };
@@ -169,7 +172,12 @@ export function optionRow(settings, path, option, _) {
     automatic.connect('clicked', () => store(null));
 
     let row, show;
-    if (choices) {
+    if (choices?.length > SIDE_BY_SIDE) {
+        row = new Adw.ComboRow({title: _(title), model: Gtk.StringList.new(choices.map(c => _(c)))});
+        row.connect('notify::selected', () => choose(row.selected));
+        show = value => (row.selected = value);
+        row.add_suffix(automatic);
+    } else if (choices) {
         row = new Adw.ActionRow({title: _(title)});
         const {grid, show: showChoice} = toggles(
             choices.map((label, index) => ({id: index, label: _(label)})), choices.length, choose);
