@@ -18,13 +18,14 @@ import GLib from 'gi://GLib';
 
 export const MARKER = 'alienware-nautilus-context';
 // Bump when the snapshot changes, so installed copies show as outdated.
-export const SNAPSHOT_VERSION = 3;
+export const SNAPSHOT_VERSION = 4;
 
 export const INTEGRATION_KEY = 'nautilus-integration';
 
 /**
  * file: name inside ./nautilus/ and in the Nautilus extensions dir.
  * key: GSettings key shared with the desktop menu.
+ * style: changes the look only, so it has no menu entry and no key.
  * replaces: older user-made plugins doing the same job (backed up on install).
  */
 export const PLUGINS = [
@@ -34,6 +35,7 @@ export const PLUGINS = [
     {id: 'open-with', file: 'open_with.py', key: 'open-with-enabled', replaces: ['open_with_antigravity.py']},
     {id: 'git-ui', file: 'git_ui.py', key: 'context-git-ui', replaces: []},
     {id: 'git-emblems', file: 'git_status_emblems.py', key: 'context-git-emblems', replaces: []},
+    {id: 'menu-glass', file: 'menu_glass.py', style: true, replaces: []},
 ];
 
 export const State = Object.freeze({

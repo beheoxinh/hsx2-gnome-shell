@@ -38,7 +38,7 @@ export default [
         // Entry rules of the desktop menus live in fileItemMenu.js, or in
         // desktopIconsUtil.js when the icon and empty-space menus share them.
         const menu = text(`${MOD}/app/fileItemMenu.js`) + text(`${MOD}/app/desktopIconsUtil.js`);
-        for (const p of Sync.PLUGINS) {
+        for (const p of Sync.PLUGINS.filter(x => !x.style)) {
             if (!schema.includes(`name="${p.key}"`))
                 throw new Error(`schema lacks ${p.key}`);
             const py = text(`${MOD}/nautilus/${p.file}`);

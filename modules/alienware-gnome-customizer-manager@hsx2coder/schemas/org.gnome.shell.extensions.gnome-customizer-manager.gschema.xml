@@ -308,15 +308,15 @@
     <key name="glass-desktop-opacity" type="i">
       <default>60</default>
       <range min="20" max="100"/>
-      <summary>Desktop menu opacity</summary>
-      <description>Opacity in percent of the background of the right-click menus on the desktop and on its icons, while glass popups are on.</description>
+      <summary>Desktop and Files menu opacity</summary>
+      <description>Opacity in percent of the background of the right-click menus on the desktop and on its icons and of the menus of Files, while glass popups are on.</description>
     </key>
 
     <key name="glass-desktop-blur" type="i">
       <default>30</default>
       <range min="0" max="100"/>
-      <summary>Desktop menu blur</summary>
-      <description>Blur radius behind the right-click menus on the desktop and on its icons, in logical pixels.</description>
+      <summary>Desktop and Files menu blur</summary>
+      <description>Blur radius behind the right-click menus on the desktop and on its icons and the menus of Files, in logical pixels.</description>
     </key>
 
     <key name="square-corners-shell" type="b">

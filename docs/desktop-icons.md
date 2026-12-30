@@ -178,7 +178,14 @@ Ràng buộc của nautilus-python (đã gặp khi debug):
 
 - Thiếu `nautilus-python` (không tìm thấy `libnautilus-python.so`): tab hiện cảnh báo kèm lệnh cài theo distro.
 - Plugin bị mồ côi (extension bị gỡ, không đọc được schema): mọi mục tự ẩn.
-- Muốn thêm plugin: thêm file vào `nautilus/`, khai báo trong `PLUGINS` (`nautilusSync.js`), thêm key vào schema, tăng `SNAPSHOT_VERSION`.
+- Muốn thêm plugin: thêm file vào `nautilus/`, khai báo trong `PLUGINS` (`nautilusSync.js`), thêm key vào schema, tăng `SNAPSHOT_VERSION`. Plugin chỉ đổi giao diện thì đánh `style: true` (không có mục menu, không có key).
+
+Menu chuột phải trong suốt (khi bật Glass popups, dùng chung `glass-desktop-opacity` / `glass-desktop-blur` với desktop):
+
+- Desktop: process DING tự làm trong suốt (`app/menuGlass.js`). Nautilus: plugin `nautilus/menu_glass.py`. Lớp mờ do Shell chèn (`glass/desktopMenu.js`) vì chỉ compositor mờ được thứ nằm sau cửa sổ.
+- Shell nhận ra menu của Nautilus bằng viền bóng 23 px ở cả bốn cạnh (`MARGIN` trong plugin = `FILES_MARGIN` trong Shell). Không dùng được `margin`: GTK 4 tính nó vào khung popup.
+- Chỉ menu chuột phải. Menu trên thanh tiêu đề và popover đổi tên có mũi nhọn, GTK 4 chừa chỗ cho mũi trong khung popup nên lớp mờ sẽ lộ ra một dải.
+- Màu đọc từ node `color {…}` của `render_background`: node đó đi kèm cả `box-shadow` của theme, bóng cũng có màu.
 
 ### 3.4 Background Manager (`background/`)
 

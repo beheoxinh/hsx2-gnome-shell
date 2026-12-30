@@ -245,7 +245,7 @@ class Settings {
     #buildNautilusContext() {
         this.nautilusGroup = new Adw.PreferencesGroup({
             title: 'Nautilus',
-            description: 'Install the bundled nautilus-python plugins so Nautilus shows the same entries as the desktop menu.',
+            description: 'Install the bundled nautilus-python plugins so Nautilus shows the same entries as the desktop menu, with see-through menus when Glass popups are on.',
         });
 
         // Missing nautilus-python: warn, explain how to install it.
