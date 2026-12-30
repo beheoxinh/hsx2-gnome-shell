@@ -32,7 +32,12 @@ export const ALWAYS_ON_TOP = Object.freeze({
     schema: 'org.gnome.desktop.wm.keybindings', dir: null, path: null, key: 'always-on-top',
 });
 /** The task manager key opens the first of these that is installed. */
-export const TASK_MANAGER_APPS = Object.freeze(['io.missioncenter.MissionCenter.desktop', 'org.gnome.SystemMonitor.desktop']);
+export const TASK_MANAGER_APPS = Object.freeze([
+    'io.missioncenter.MissionCenter.desktop',
+    'net.nokyan.Resources.desktop',
+    'org.gnome.SystemMonitor.desktop',
+    'gnome-system-monitor.desktop',
+]);
 
 /**
  * The options, in the order every pass walks them. A key option (accelKey)

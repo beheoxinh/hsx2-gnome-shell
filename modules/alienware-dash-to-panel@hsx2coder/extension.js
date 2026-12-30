@@ -110,9 +110,13 @@ export default class DashToPanelExtension extends Extension {
     DESKTOPSETTINGS = new Gio.Settings({
       schema_id: 'org.gnome.desktop.interface',
     })
-    TERMINALSETTINGS = new Gio.Settings({
-      schema_id: 'org.gnome.desktop.default-applications.terminal',
-    })
+    const termSchema = Gio.SettingsSchemaSource.get_default()?.lookup(
+      'org.gnome.desktop.default-applications.terminal',
+      true,
+    )
+    TERMINALSETTINGS = termSchema
+      ? new Gio.Settings({ settings_schema: termSchema })
+      : null
     NOTIFICATIONSSETTINGS = new Gio.Settings({
       schema_id: 'org.gnome.desktop.notifications',
     })

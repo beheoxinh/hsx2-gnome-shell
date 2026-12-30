@@ -75,7 +75,7 @@
       <description>At most one less than the threshold. Pinned and legacy X11 icons always stay.</description>
     </key>
     <key name="tray-fan-pinned" type="as">
-      <default>['Message_status_icon_1']</default>
+      <default>@as []</default>
       <summary>Tray icons always kept in the bar</summary>
       <description>By indicator ID or Title. "*" is a wildcard.</description>
     </key>

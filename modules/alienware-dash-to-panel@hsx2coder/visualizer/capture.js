@@ -1,7 +1,7 @@
 /**
- * Reads what the speakers play: pw-record on the monitor of the default
- * output, its samples read asynchronously. No shell thread ever blocks, and
- * while the output sleeps nothing arrives at all.
+ * Reads what the speakers play: pw-record on PipeWire, or parec on PulseAudio /
+ * pipewire-pulse as a cross-distro fallback. Samples are read asynchronously;
+ * no shell thread ever blocks, and while the output sleeps nothing arrives.
  */
 
 import Gio from 'gi://Gio'
@@ -20,23 +20,46 @@ const STREAM = [
   'application.icon-name=audio-speakers-symbolic',
 ]
 
-// stdbuf: pw-record writes through stdio, which would hold back 4 KB (43 ms)
-const ARGV = [
-  'stdbuf',
-  '-o0',
-  'pw-record',
-  '--raw',
-  '--format=s16',
-  `--rate=${SAMPLE_RATE}`,
-  '--channels=1',
-  '--latency=20ms',
-  '-P',
-  `{ ${STREAM.join(' ')} }`,
-  '-',
-]
+// stdbuf disables stdio 4 KB buffering (~43 ms lag) when available
+const withStdbuf = (argv, hasProgram) =>
+  hasProgram('stdbuf') ? ['stdbuf', '-o0', ...argv] : argv
 
-export const missingPrograms = () =>
-  ['pw-record', 'stdbuf'].filter((name) => !GLib.find_program_in_path(name))
+/**
+ * Resolve the recorder argv for the current machine, or null if neither
+ * PipeWire (pw-record) nor PulseAudio (parec) capture tools are installed.
+ *
+ * @param {(name: string) => boolean} [hasProgram]
+ * @returns {string[]|null}
+ */
+export function resolveCaptureArgv(hasProgram = (name) => Boolean(GLib.find_program_in_path(name))) {
+  if (hasProgram('pw-record')) {
+    return withStdbuf([
+      'pw-record',
+      '--raw',
+      '--format=s16',
+      `--rate=${SAMPLE_RATE}`,
+      '--channels=1',
+      '--latency=20ms',
+      '-P',
+      `{ ${STREAM.join(' ')} }`,
+      '-',
+    ], hasProgram)
+  }
+  if (hasProgram('parec')) {
+    return withStdbuf([
+      'parec',
+      '--format=s16le',
+      `--rate=${SAMPLE_RATE}`,
+      '--channels=1',
+      '--latency-msec=20',
+      '--device=@DEFAULT_MONITOR@',
+    ], hasProgram)
+  }
+  return null
+}
+
+export const missingPrograms = (hasProgram = (name) => Boolean(GLib.find_program_in_path(name))) =>
+  resolveCaptureArgv(hasProgram) ? [] : ['pw-record (or parec)']
 
 export class AudioCapture {
   /**
@@ -56,13 +79,15 @@ export class AudioCapture {
 
   start() {
     if (this._process) return true
+    const argv = resolveCaptureArgv()
+    if (!argv) return false
     try {
       this._process = Gio.Subprocess.new(
-        ARGV,
+        argv,
         Gio.SubprocessFlags.STDOUT_PIPE | Gio.SubprocessFlags.STDERR_SILENCE,
       )
     } catch (e) {
-      logError(e, '[audio-visualizer] cannot start pw-record')
+      logError(e, `[audio-visualizer] cannot start ${argv[0]}`)
       return false
     }
     this._cancellable = new Gio.Cancellable()

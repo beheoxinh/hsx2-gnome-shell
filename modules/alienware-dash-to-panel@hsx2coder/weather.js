@@ -277,15 +277,21 @@ export const WeatherStatus = GObject.registerClass(
 
     _resolveCoords() {
       try {
-        _weatherSettings ??= new Gio.Settings({ schema_id: 'org.gnome.Weather' })
-        let v = _weatherSettings.get_value('locations').recursiveUnpack()
-        let pts = v && v[0] && v[0][1] && v[0][1][3]
-        if (pts && pts[0]) {
-          this._lat = pts[0][0] * 180 / Math.PI
-          this._lon = pts[0][1] * 180 / Math.PI
-          this._coordsFallback = false
-          this._fetchWeather()
-          return
+        if (!_weatherSettings) {
+          const schema = Gio.SettingsSchemaSource.get_default()?.lookup('org.gnome.Weather', true)
+          if (schema)
+            _weatherSettings = new Gio.Settings({ settings_schema: schema })
+        }
+        if (_weatherSettings) {
+          let v = _weatherSettings.get_value('locations').recursiveUnpack()
+          let pts = v && v[0] && v[0][1] && v[0][1][3]
+          if (pts && pts[0]) {
+            this._lat = pts[0][0] * 180 / Math.PI
+            this._lon = pts[0][1] * 180 / Math.PI
+            this._coordsFallback = false
+            this._fetchWeather()
+            return
+          }
         }
       } catch (e) {
         logError(e, `${TAG} gsettings location`)

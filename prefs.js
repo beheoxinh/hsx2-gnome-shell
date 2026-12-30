@@ -12,7 +12,13 @@ import AdvancedAltTabPrefs from './modules/alienware-advanced-alt-tab@hsx2coder/
 import GnomeCustomizerManagerPrefs from './modules/alienware-gnome-customizer-manager@hsx2coder/prefs.js';
 
 import {MODULES, buildSubMetadata} from './modules.js';
-import {missingLibraries} from './lib/optional.js';
+import {
+    detectDistroFamily,
+    findConflictingExtensions,
+    libraryIssues,
+    missingLibraries,
+} from './lib/optional.js';
+import {createDepIssueRow} from './lib/ui/depBanner.js';
 
 const PREFS_REGISTRY = {
     'alienware-topbar@hsx2coder': TopbarPrefs,
@@ -44,13 +50,22 @@ export default class AlienwareSuitePreferences extends ExtensionPreferences {
 
         // filled once the libraries have been tried; hidden when all load
         const missingGroup = new Adw.PreferencesGroup({
-            title: _('Not available on this system'),
+            title: _('Optional system dependencies'),
+            description: _('The suite runs without these, but the listed features stay limited until installed.'),
             visible: false,
         });
         page.add(missingGroup);
         missingLibraries()
             .then(missing => this._showMissing(missingGroup, missing))
             .catch(logError);
+
+        const conflictGroup = new Adw.PreferencesGroup({
+            title: _('Conflicting extensions enabled'),
+            description: _('Disable these standalone extensions to avoid duplicate panels, icons, or menus.'),
+            visible: false,
+        });
+        page.add(conflictGroup);
+        this._showConflicts(conflictGroup);
 
         const togglesGroup = new Adw.PreferencesGroup({
             title: _('Modules'),
@@ -152,18 +167,34 @@ export default class AlienwareSuitePreferences extends ExtensionPreferences {
      * @param {object[]} libraries entries of OPTIONAL_LIBRARIES that did not load
      */
     _showMissing(group, libraries) {
-        for (const {name, lost} of libraries) {
-            const row = new Adw.ActionRow({
-                title: `${name} is not installed`,
-                subtitle: `Off without it: ${lost}`,
-            });
-            row.add_prefix(new Gtk.Image({
-                icon_name: 'dialog-warning-symbolic',
-                css_classes: ['warning'],
-            }));
-            group.add(row);
+        const issues = libraryIssues(libraries, detectDistroFamily());
+        for (const issue of issues)
+            group.add(createDepIssueRow(issue));
+        group.visible = issues.length > 0;
+    }
+
+    _showConflicts(group) {
+        try {
+            const shellSchema = Gio.SettingsSchemaSource.get_default()?.lookup('org.gnome.shell', true);
+            if (!shellSchema)
+                return;
+            const shell = new Gio.Settings({settings_schema: shellSchema});
+            const conflicts = findConflictingExtensions(
+                shell.get_strv('enabled-extensions'),
+                shell.get_strv('disabled-extensions'),
+            );
+            for (const {name, uuid, conflictsWith} of conflicts) {
+                group.add(createDepIssueRow({
+                    severity: 'warning',
+                    title: `${name} (${uuid})`,
+                    message: `Conflicts with ${conflictsWith}. Disable it with:`,
+                    command: `gnome-extensions disable ${uuid}`,
+                }));
+            }
+            group.visible = conflicts.length > 0;
+        } catch (e) {
+            logError(e, '[alienware-suite] conflict check');
         }
-        group.visible = libraries.length > 0;
     }
 
     /**

@@ -17,10 +17,13 @@
 'use strict';
 var GnomeDesktop = null;
 const ShowErrorPopup = imports.showErrorPopup;
-try {
-    imports.gi.versions.GnomeDesktop = '3.0';
-    GnomeDesktop = imports.gi.GnomeDesktop;
-} catch(e) {}
+for (const ver of ['3.0', '4.0']) {
+    try {
+        imports.gi.versions.GnomeDesktop = ver;
+        GnomeDesktop = imports.gi.GnomeDesktop;
+        break;
+    } catch (e) {}
+}
 const GLib = imports.gi.GLib;
 const Gio = imports.gi.Gio;
 const Gettext = imports.gettext.domain('ding');

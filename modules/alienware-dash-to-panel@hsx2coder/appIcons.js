@@ -2779,12 +2779,23 @@ export const MyShowAppsIconMenu = class extends PopupMenu.PopupMenu {
       }
 
       JSON.parse(SETTINGS.get_string('context-menu-entries')).forEach((e) => {
-        if (e.cmd == 'TERMINALSETTINGS')
-          e.cmd = TERMINALSETTINGS.get_string('exec')
+        let cmd = e.cmd
+        if (cmd == 'TERMINALSETTINGS') {
+          const candidates = [
+            TERMINALSETTINGS?.get_string('exec'),
+            'xdg-terminal-exec', 'ptyxis', 'kgx', 'gnome-terminal',
+            'kitty', 'alacritty', 'wezterm', 'konsole', 'xfce4-terminal', 'xterm',
+          ]
+          cmd = candidates.find((c) => c && GLib.find_program_in_path(c)) || ''
+        } else if (cmd == 'gnome-system-monitor' && !GLib.find_program_in_path(cmd)) {
+          cmd = ['missioncenter', 'resources', 'gnome-system-monitor']
+            .find((c) => GLib.find_program_in_path(c)) || cmd
+        }
+        if (!cmd) return
 
         this._appendItem({
           title: e.title,
-          cmd: e.cmd.split(' '),
+          cmd: cmd.split(' '),
         })
       })
 

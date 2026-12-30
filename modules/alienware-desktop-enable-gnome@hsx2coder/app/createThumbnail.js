@@ -1,4 +1,4 @@
-#!/usr/bin/gjs
+#!/usr/bin/env gjs
 
 /* DING: Desktop Icons New Generation for GNOME Shell
  *
@@ -18,14 +18,22 @@
  * along with this program.  If not, see <http://www.gnu.org/licenses/>.
  */
 'use strict';
-imports.gi.versions.GnomeDesktop = '3.0';
-const GnomeDesktop = imports.gi.GnomeDesktop;
+let GnomeDesktop = null;
+for (const ver of ['3.0', '4.0']) {
+    try {
+        imports.gi.versions.GnomeDesktop = ver;
+        GnomeDesktop = imports.gi.GnomeDesktop;
+        break;
+    } catch {}
+}
 const Gio = imports.gi.Gio;
 
 /**
  *
  */
 function CreateThumbnail() {
+    if (!GnomeDesktop)
+        return 2;
     let thumbnailFactoryNormal = GnomeDesktop.DesktopThumbnailFactory.new(GnomeDesktop.DesktopThumbnailSize.NORMAL);
     let thumbnailFactoryLarge = GnomeDesktop.DesktopThumbnailFactory.new(GnomeDesktop.DesktopThumbnailSize.LARGE);
 

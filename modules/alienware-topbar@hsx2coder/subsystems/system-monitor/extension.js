@@ -40,7 +40,10 @@ import * as PopupMenu from "resource:///org/gnome/shell/ui/popupMenu.js";
 import * as Util from "resource:///org/gnome/shell/misc/util.js";
 
 import { sm_log } from './utils.js';
-import { parse_bytearray, check_sensors, prefetch_sensors, shouldSkipElementUpdate, growSlotSize, buildMountList } from './common.js';
+import {
+    parse_bytearray, check_sensors, prefetch_sensors, pickDefaultSensor, pickMenuSensors,
+    shouldSkipElementUpdate, growSlotSize, buildMountList,
+} from './common.js';
 import { migrateSettings } from './migration.js'
 import { PanelHost } from '../panel/host.js';
 import { DateMenuVisibility } from '../../../../lib/dateMenuVisibility.js';
@@ -48,9 +51,10 @@ import { isLockAnimating } from '../../../../lib/shieldFx.js';
 import { GpuReader } from './gpuReader.js';
 import { libraryError, optionalLibrary } from '../../../../lib/optional.js';
 
-// neither comes with GNOME: without them the monitor is not built
+// GTop is required for CPU/memory/net/disk counters; NM is optional because Net
+// falls back to /proc/net/dev + /sys/class/net when NetworkManager is absent.
 const [GTop, NM] = await Promise.all([optionalLibrary('GTop'), optionalLibrary('NM')]);
-export const unavailable = libraryError('GTop') ?? libraryError('NM');
+export const unavailable = libraryError('GTop');
 
 const NetworkManager = NM;
 const UPower = UPowerGlib;
@@ -477,6 +481,8 @@ const CpuFreqSampler = class SystemMonitor_CpuFreqSampler {
 let nmClient = null;
 let nmClientWaiters = null;
 function withNmClient(callback) {
+    if (!NM)
+        return;
     if (nmClient) {
         callback(nmClient);
         return;
@@ -3359,6 +3365,7 @@ const Thermal = class SystemMonitor_Thermal extends ElementBase {
         this.tip_format(this.temperature_symbol());
 
         this.menu_sensors = [];
+        this.menu_labels = ['', '', '', ''];
         this.menu_temps = ['--', '--', '--', '--'];
         // in-flight flags for the async sysfs reads, keyed by slot
         this._busy = {};
@@ -3379,8 +3386,9 @@ const Thermal = class SystemMonitor_Thermal extends ElementBase {
         }
         const Schema = this.extension._Schema;
 
-        let label = Schema.get_string(this.elt + '-sensor-label');
-        let sfile = this.sensors[label];
+        const configured = Schema.get_string(this.elt + '-sensor-label');
+        const label = configured || pickDefaultSensor(this.sensors, 'temp') || '';
+        let sfile = label ? this.sensors[label] : undefined;
         if (sfile === undefined && !this._rescanned) {
             // the cached scan may predate this chip's driver: rescan async
             this._rescanned = true;
@@ -3395,10 +3403,10 @@ const Thermal = class SystemMonitor_Thermal extends ElementBase {
             // choice for good, and a sensor that loads later would never be
             // picked back up. Show "--" and say so once per label.
             this.temperature = '-- ';
-            if (this._missingLabel !== label) {
-                this._missingLabel = label;
+            if (configured && this._missingLabel !== configured) {
+                this._missingLabel = configured;
                 const validLabels = Object.keys(this.sensors).join(', ');
-                sm_log(`Thermal sensor "${label}" not found; showing "--" ` +
+                sm_log(`Thermal sensor "${configured}" not found; showing "--" ` +
                     `(valid choices: ${validLabels}). Pick one in preferences.`, 'warn');
             }
             return;
@@ -3410,11 +3418,15 @@ const Thermal = class SystemMonitor_Thermal extends ElementBase {
             this.display_error = false;
         }
 
+        const autoMenu = pickMenuSensors(this.sensors, 'temp', 4);
+        const allMenuEmpty = [1, 2, 3, 4].every(i => !Schema.get_string(this.elt + '-menu-sensor-label-' + i));
         this.menu_sensors = [];
+        this.menu_labels = [];
         for (let i = 1; i <= 4; i++) {
             const key = this.elt + '-menu-sensor-label-' + i;
-            const ml = Schema.get_string(key);
+            const ml = Schema.get_string(key) || (allMenuEmpty ? (autoMenu[i - 1] ?? '') : '');
             const mf = ml ? this.sensors[ml] : undefined;
+            this.menu_labels.push(ml);
             this.menu_sensors.push(mf || null);
         }
 
@@ -3455,7 +3467,7 @@ const Thermal = class SystemMonitor_Thermal extends ElementBase {
         for (let i = 0; i < 4; i++) {
             const t = this.menu_temps[i];
             const val = typeof t === 'number' ? this.temperature_text(t) : '--';
-            const fullLabel = Schema.get_string(this.elt + '-menu-sensor-label-' + (i + 1));
+            const fullLabel = this.menu_labels?.[i] || Schema.get_string(this.elt + '-menu-sensor-label-' + (i + 1));
             const sn = this._short_name(fullLabel);
 
             if (this.menu_item_labels && this.menu_item_labels[i]) {
@@ -3554,6 +3566,7 @@ const Fan = class SystemMonitor_Fan extends ElementBase {
         this.tip_format(_('rpm'));
 
         this.menu_rpms = [0, 0];
+        this.menu_labels = ['', ''];
         this._busy = {};
 
         const Schema = extension._Schema;
@@ -3569,8 +3582,9 @@ const Fan = class SystemMonitor_Fan extends ElementBase {
         }
         const Schema = this.extension._Schema;
 
-        let label = Schema.get_string(this.elt + '-sensor-label');
-        let sfile = this.sensors[label];
+        const configured = Schema.get_string(this.elt + '-sensor-label');
+        const label = configured || pickDefaultSensor(this.sensors, 'fan') || '';
+        let sfile = label ? this.sensors[label] : undefined;
         if (sfile === undefined && !this._rescanned) {
             // the cached scan may predate this chip's driver: rescan async
             this._rescanned = true;
@@ -3583,10 +3597,10 @@ const Fan = class SystemMonitor_Fan extends ElementBase {
             // Same rule as Thermal: never rewrite the setting from the poll
             // path. Show "--" and report once per label.
             this.rpm = '--';
-            if (this._missingLabel !== label) {
-                this._missingLabel = label;
+            if (configured && this._missingLabel !== configured) {
+                this._missingLabel = configured;
                 const validLabels = Object.keys(this.sensors).join(', ');
-                sm_log(`Fan sensor "${label}" not found; showing "--" (valid choices: ${validLabels})`, 'warn');
+                sm_log(`Fan sensor "${configured}" not found; showing "--" (valid choices: ${validLabels})`, 'warn');
             }
             return;
         }
@@ -3605,9 +3619,13 @@ const Fan = class SystemMonitor_Fan extends ElementBase {
 
         if (this.extension?._menuIsOpen || !this._menuFansRead) {
             this._menuFansRead = true;
+            const autoMenu = pickMenuSensors(this.sensors, 'fan', 2);
+            const allMenuEmpty = [1, 2].every(i => !Schema.get_string(this.elt + '-menu-sensor-label-' + i));
+            this.menu_labels = [];
             for (let i = 1; i <= 2; i++) {
                 const key = this.elt + '-menu-sensor-label-' + i;
-                const ml = Schema.get_string(key);
+                const ml = Schema.get_string(key) || (allMenuEmpty ? (autoMenu[i - 1] ?? '') : '');
+                this.menu_labels.push(ml);
                 const mf = ml ? this.sensors[ml] : undefined;
                 if (mf) {
                     const idx = i - 1;
@@ -3632,7 +3650,7 @@ const Fan = class SystemMonitor_Fan extends ElementBase {
         for (let i = 0; i < 2; i++) {
             const rpm = this.menu_rpms[i];
             const val = rpm >= 0 ? rpm.toString() : '--';
-            const fullLabel = Schema.get_string(this.elt + '-menu-sensor-label-' + (i + 1));
+            const fullLabel = this.menu_labels?.[i] || Schema.get_string(this.elt + '-menu-sensor-label-' + (i + 1));
             const sn = fullLabel ? this._short_name(fullLabel) : '';
 
             if (this.menu_item_labels && this.menu_item_labels[i]) {
@@ -4083,14 +4101,22 @@ const Icon = class SystemMonitor_Icon {
 
 export default class SystemMonitorExtension extends Extension {
     openSystemMonitor() {
-        let _appSys = Shell.AppSystem.get_default();
-        let _gsmApp = _appSys.lookup_app('org.gnome.SystemMonitor.desktop') || _appSys.lookup_app('gnome-system-monitor.desktop');
-        // lookup_app returns null when GNOME System Monitor is not installed
+        const _appSys = Shell.AppSystem.get_default();
+        const fallbackIds = [
+            'io.missioncenter.MissionCenter.desktop',
+            'net.nokyan.Resources.desktop',
+            'org.gnome.SystemMonitor.desktop',
+            'gnome-system-monitor.desktop',
+        ];
         const activateDefault = () => {
-            if (_gsmApp)
-                _gsmApp.activate();
-            else
-                sm_log('No system monitor application found', 'error');
+            for (const id of fallbackIds) {
+                const app = _appSys.lookup_app(id);
+                if (app) {
+                    app.activate();
+                    return;
+                }
+            }
+            sm_log('No system monitor application found', 'error');
         };
         let customCmd = this._Schema.get_string('custom-monitor-command');
 
@@ -4102,12 +4128,13 @@ export default class SystemMonitorExtension extends Extension {
         sm_log("Executing custom system monitor command: " + customCmd);
         try {
             let [success, argv] = GLib.shell_parse_argv(customCmd);
-            if (!success) {
+            if (!success || !argv.length) {
                 sm_log('Failed to parse custom monitor command: ' + customCmd, 'error');
                 activateDefault();
                 return;
             }
 
+            const startedAt = GLib.get_monotonic_time();
             let proc = new Gio.Subprocess({
                 argv: argv,
                 flags: Gio.SubprocessFlags.NONE
@@ -4116,7 +4143,13 @@ export default class SystemMonitorExtension extends Extension {
             proc.wait_async(null, (proc, result) => {
                 try {
                     proc.wait_finish(result);
-                    sm_log('Custom system monitor command completed with exit code: ' + proc.get_exit_status());
+                    const status = proc.get_exit_status();
+                    const elapsedMs = (GLib.get_monotonic_time() - startedAt) / 1000;
+                    sm_log('Custom system monitor command completed with exit code: ' + status);
+                    // A command that exits non-zero right away (e.g. an uninstalled
+                    // Flatpak) falls back to whichever monitor app is installed.
+                    if (status !== 0 && elapsedMs < 3000)
+                        activateDefault();
                 } catch (e) {
                     sm_log('Error waiting for process completion: ' + e.message, 'error');
                 }

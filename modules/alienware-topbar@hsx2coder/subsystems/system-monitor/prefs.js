@@ -10,7 +10,7 @@ import Adw from "gi://Adw";
 
 import { ExtensionPreferences, gettext as _ } from "resource:///org/gnome/Shell/Extensions/js/extensions/prefs.js";
 
-import { check_sensors } from './common.js';
+import { check_sensors, pickDefaultSensor } from './common.js';
 import { attachCommandTools } from '../../../../lib/ui/appPicker.js';
 
 // Order of the widgets when no position has been saved yet. 'battery' is not
@@ -287,26 +287,33 @@ const SMWidgetRow = GObject.registerClass({
         const s = this._settings;
         this._addColorsItem(colors);
 
-        const labels = Object.keys(check_sensors(kind));
-        if (labels.length === 1)
-            s.set_string(sensorKey, labels[0]);
+        const sensors = check_sensors(kind);
+        const labels = Object.keys(sensors);
+        const autoLabel = pickDefaultSensor(sensors, kind);
+        const autoTitle = autoLabel ? `${_('Auto')} (${autoLabel})` : _('Auto');
+        const sensorOptions = labels.length ? [autoTitle, ...labels] : [emptyText];
+        const currentPrimary = s.get_string(sensorKey);
+        const primaryIdx = !currentPrimary
+            ? 0
+            : (labels.includes(currentPrimary) ? labels.indexOf(currentPrimary) + 1 : 0);
 
         const sensor = comboFromList(_('Sensor:'),
-            labels.length ? labels : [emptyText],
-            labels.indexOf(s.get_string(sensorKey)),
+            sensorOptions,
+            primaryIdx,
             index => {
-                if (labels[index] !== undefined)
-                    s.set_string(sensorKey, labels[index]);
+                if (!labels.length)
+                    return;
+                s.set_string(sensorKey, index === 0 ? '' : (labels[index - 1] ?? ''));
             });
         this.add_row(sensor);
 
-        const none = _('(none)');
+        const none = _('(auto / none)');
         for (let i = 1; i <= menuCount; i++) {
             const key = `${menuKeyPrefix}${i}`;
             const options = [none, ...labels];
             const current = s.get_string(key);
             const row = comboFromList(menuTitle.replace('%d', String(i)), options,
-                current ? options.indexOf(current) : 0,
+                current ? Math.max(0, options.indexOf(current)) : 0,
                 index => s.set_string(key, index > 0 ? options[index] : ''));
             this.add_row(row);
         }

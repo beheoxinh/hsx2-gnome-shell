@@ -51,15 +51,18 @@ emit_amdgpu()
 	# /proc/modules avoids forking lsmod on every probe.
 	grep -q '^amdgpu ' /proc/modules 2>/dev/null || return 1
 
-	# Set `card0` or `card1` here. For some reason `card1` might be used instead.
-	# This could have something to do with Ryzen integrated GPUs.
-	# There could be a drop down selector in the UI.
-	if [ -e /sys/class/drm/card0 ]; then
-		card=card0
-	else
-		card=card1
-	fi
-	dev=/sys/class/drm/$card/device
+	# Scan every DRM card: on hybrid/multi-GPU or simpledrm systems the AMD GPU
+	# may sit on card1 or card2 rather than card0.
+	dev=""
+	for candidate in /sys/class/drm/card[0-9]*/device; do
+		if [ -r "$candidate/mem_info_vram_total" ] && \
+		   [ -r "$candidate/mem_info_vram_used" ] && \
+		   [ -r "$candidate/gpu_busy_percent" ]; then
+			dev=$candidate
+			break
+		fi
+	done
+	[ -n "$dev" ] || return 1
 
 	total=$(cat "$dev/mem_info_vram_total" 2>/dev/null) || return 1
 	used=$(cat "$dev/mem_info_vram_used" 2>/dev/null) || return 1

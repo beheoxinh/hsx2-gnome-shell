@@ -341,4 +341,92 @@ function buildMountList(baseMounts = [], volumeMounts = [], tailMounts = []) {
     return result;
 }
 
-export { parse_bytearray, check_sensors, prefetch_sensors, shouldSkipElementUpdate, growSlotSize, buildMountList };
+/**
+ * Pick the best primary sensor label for a fresh/auto configuration on any
+ * Linux machine (Intel, AMD, ThinkPad, Dell/Alienware, Asus, ARM, VMs).
+ * Pure: takes a `{label: sysfsPath}` map from check_sensors().
+ *
+ * @param {Record<string, string>|null|undefined} sensors
+ * @param {'temp'|'fan'} kind
+ * @returns {string|null}
+ */
+function pickDefaultSensor(sensors, kind = 'temp') {
+    const labels = Object.keys(sensors ?? {});
+    if (labels.length === 0)
+        return null;
+    const patterns = kind === 'fan'
+        ? [
+            /\bcpu\b/i,
+            /\bprocessor\b/i,
+            /\b(thinkpad|dell_smm|alienware_wmi|asus|nct|it87|corsair)\b/i,
+            /\bfan\s*1\b/i,
+        ]
+        : [
+            /^coretemp\s*-\s*package\b/i,
+            /^k10temp\s*-\s*(tctl|tdie)\b/i,
+            /^zenpower\s*-\s*(tctl|tdie)\b/i,
+            /^(alienware_wmi|dell_smm|thinkpad|asus[_-]ec[_-]sensors)\s*-\s*cpu\b/i,
+            /^(cpu_thermal|x86_pkg_temp)\b/i,
+            /^coretemp\s*-\s*core\s*0\b/i,
+            /\b(package|tctl|tdie|cpu)\b/i,
+            /^acpitz\b/i,
+        ];
+    for (const rx of patterns) {
+        const match = labels.find(label => rx.test(label));
+        if (match)
+            return match;
+    }
+    return labels[0];
+}
+
+/**
+ * Pick up to `count` distinct default menu sensors covering the most useful
+ * domains on the machine (CPU, GPU, Memory, NVMe/Storage, then remaining).
+ *
+ * @param {Record<string, string>|null|undefined} sensors
+ * @param {'temp'|'fan'} kind
+ * @param {number} count
+ * @returns {string[]}
+ */
+function pickMenuSensors(sensors, kind = 'temp', count = 4) {
+    const labels = Object.keys(sensors ?? {});
+    if (labels.length === 0 || count <= 0)
+        return [];
+    const chosen = [];
+    const take = label => {
+        if (label && !chosen.includes(label) && chosen.length < count)
+            chosen.push(label);
+    };
+    take(pickDefaultSensor(sensors, kind));
+    const slotPatterns = kind === 'fan'
+        ? [
+            /\bgpu\b/i,
+            /\b(sys|system|chassis|case|aux)\b/i,
+        ]
+        : [
+            /^(amdgpu|nouveau|radeon|nvidia)\b|\bgpu\b/i,
+            /^(spd5118|jc42|ddr)\b|\b(memory|ram|dimm|sodimm)\b/i,
+            /^(nvme|drivetemp)\b|\b(composite|ssd|disk)\b/i,
+        ];
+    for (const rx of slotPatterns) {
+        const match = labels.find(label => !chosen.includes(label) && rx.test(label));
+        take(match);
+    }
+    for (const label of labels) {
+        if (chosen.length >= count)
+            break;
+        take(label);
+    }
+    return chosen;
+}
+
+export {
+    parse_bytearray,
+    check_sensors,
+    prefetch_sensors,
+    pickDefaultSensor,
+    pickMenuSensors,
+    shouldSkipElementUpdate,
+    growSlotSize,
+    buildMountList,
+};

@@ -281,27 +281,27 @@
       <summary>Choose the display style.</summary>
     </key>
     <key name="thermal-sensor-label" type="s">
-      <default>'alienware_wmi - CPU'</default>
+      <default>''</default>
       <summary>Sensor Label</summary>
-      <description>Label of the sensor file for cpu temp</description>
+      <description>Label of the sensor file for cpu temp (empty = auto-detect)</description>
     </key>
     <key name="thermal-menu-sensor-label-1" type="s">
-      <default>'alienware_wmi - CPU'</default>
+      <default>''</default>
       <summary>Menu Sensor 1 Label</summary>
       <description>Label of the sensor file for the first menu temperature</description>
     </key>
     <key name="thermal-menu-sensor-label-2" type="s">
-      <default>'alienware_wmi - GPU'</default>
+      <default>''</default>
       <summary>Menu Sensor 2 Label</summary>
       <description>Label of the sensor file for the second menu temperature</description>
     </key>
     <key name="thermal-menu-sensor-label-3" type="s">
-      <default>'dell_ddv - Memory'</default>
+      <default>''</default>
       <summary>Menu Sensor 3 Label</summary>
       <description>Label of the sensor file for the third menu temperature</description>
     </key>
     <key name="thermal-menu-sensor-label-4" type="s">
-      <default>'nvme - Composite'</default>
+      <default>''</default>
       <summary>Menu Sensor 4 Label</summary>
       <description>Label of the sensor file for the fourth menu temperature</description>
     </key>
@@ -340,17 +340,17 @@
       <summary>Choose the display style.</summary>
     </key>
     <key name="fan-sensor-label" type="s">
-      <default>'alienware_wmi - CPU Fan'</default>
+      <default>''</default>
       <summary>Sensor Label</summary>
-      <description>Label of the sensor file for fan</description>
+      <description>Label of the sensor file for fan (empty = auto-detect)</description>
     </key>
     <key name="fan-menu-sensor-label-1" type="s">
-      <default>'alienware_wmi - CPU Fan'</default>
+      <default>''</default>
       <summary>Menu Sensor Label 1</summary>
       <description>Label of the sensor file for the first menu fan</description>
     </key>
     <key name="fan-menu-sensor-label-2" type="s">
-      <default>'alienware_wmi - GPU Fan'</default>
+      <default>''</default>
       <summary>Menu Sensor Label 2</summary>
       <description>Label of the sensor file for the second menu fan</description>
     </key>
@@ -612,9 +612,9 @@
       <summary>Position in which to display the battery display</summary>
     </key>
     <key name="custom-monitor-command" type="s">
-      <default>'/usr/bin/flatpak run --branch=stable --arch=x86_64 --command=missioncenter io.missioncenter.MissionCenter'</default>
+      <default>''</default>
       <summary>Custom system monitor command</summary>
-      <description>When set, this command will be executed instead of launching GNOME System Monitor</description>
+      <description>When set, this command will be executed instead of launching Mission Center / Resources / GNOME System Monitor</description>
     </key>
 
     <key enum="org.gnome.shell.extensions.system-monitor-next-applet.box" name="system-monitor-box">

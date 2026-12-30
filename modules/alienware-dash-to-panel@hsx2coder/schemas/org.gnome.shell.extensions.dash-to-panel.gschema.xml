@@ -87,7 +87,7 @@
   </enum>
   <schema path="/org/gnome/shell/extensions/dash-to-panel/" id="org.gnome.shell.extensions.dash-to-panel">
     <key type="as" name="hidden-apps">
-      <default>['jetbrains-toolbox.desktop', 'smart-ai.desktop']</default>
+      <default>@as []</default>
       <summary>Hidden applications</summary>
       <description>List of application IDs to hide from the panel.</description>
     </key>

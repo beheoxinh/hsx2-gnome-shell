@@ -111,7 +111,7 @@ export class SquareCornersSubsystem {
         const dirs = [
             `${GLib.get_home_dir()}/.themes`,
             `${GLib.get_user_data_dir()}/themes`,
-            '/usr/share/themes',
+            ...GLib.get_system_data_dirs().map(d => `${d}/themes`),
         ];
         return dirs.map(d => this.#read(`${d}/${name}/${version}/gtk.css`)).find(css => css) ?? '';
     }

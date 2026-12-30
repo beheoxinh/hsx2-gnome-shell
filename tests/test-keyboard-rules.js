@@ -194,7 +194,12 @@ export default [
         eq(CLIPBOARD_TOGGLE, {schema: 'org.gnome.shell.extensions.clipboard-indicator',
             dir: 'alienware-topbar@hsx2coder', path: null, key: 'toggle-menu'}, 'clipboard place');
         eq(ALWAYS_ON_TOP, {schema: 'org.gnome.desktop.wm.keybindings', dir: null, path: null, key: 'always-on-top'}, 'wm place');
-        eq(TASK_MANAGER_APPS, ['io.missioncenter.MissionCenter.desktop', 'org.gnome.SystemMonitor.desktop'], 'apps');
+        eq(TASK_MANAGER_APPS, [
+            'io.missioncenter.MissionCenter.desktop',
+            'net.nokyan.Resources.desktop',
+            'org.gnome.SystemMonitor.desktop',
+            'gnome-system-monitor.desktop',
+        ], 'apps');
         eq(OPTIONS.map(o => o.title), ['Ctrl+Shift switches input source', 'Caps Lock switches input source',
             'Area screenshot key', 'Super opens the app grid', 'Clipboard history', 'Task manager',
             'Keep window on top'], 'titles');

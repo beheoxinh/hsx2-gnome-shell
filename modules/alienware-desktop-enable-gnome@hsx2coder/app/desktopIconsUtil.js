@@ -113,11 +113,15 @@ function terminalArgv(exec, workdir, command) {
  * @param {string[]|null} command argv to run in the terminal
  */
 function launchTerminal(workdir, command) {
-    const settings = new Gio.Settings({schema_id: Enums.TERMINAL_SCHEMA});
+    const termSchema = Gio.SettingsSchemaSource.get_default()?.lookup(Enums.TERMINAL_SCHEMA, true);
+    const configuredTerm = termSchema
+        ? new Gio.Settings({settings_schema: termSchema}).get_string(Enums.EXEC_KEY)
+        : '';
     const terminals = [
         Prefs.desktopSettings.get_string(Enums.TERMINAL_COMMAND_KEY),
-        'xdg-terminal-exec', settings.get_string(Enums.EXEC_KEY),
+        'xdg-terminal-exec', configuredTerm,
         'ptyxis', 'kgx', 'gnome-terminal',
+        'kitty', 'alacritty', 'wezterm', 'konsole', 'xfce4-terminal', 'xterm',
     ];
     for (const name of terminals) {
         const exec = name ? GLib.find_program_in_path(name) : null;

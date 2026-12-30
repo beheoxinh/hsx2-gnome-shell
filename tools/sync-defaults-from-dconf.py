@@ -55,8 +55,20 @@ SKIP_KEYS |= {
     ('org.gnome.shell.extensions.dash-to-panel', 'audio-visualizer-preview'),
     # Super+V is added here by the Keyboard Shortcut option while it is on
     ('org.gnome.shell.extensions.clipboard-indicator', 'toggle-menu'),
-    # files and programs in this home
+    # files, themes, apps and hardware sensors specific to this machine
     (GCM, 'lock-screen-background'),
+    ('org.gnome.shell.extensions.user-theme', 'name'),
+    ('org.gnome.shell.extensions.dash-to-panel', 'hidden-apps'),
+    ('org.gnome.shell.extensions.indicators-appindicator', 'tray-fan-pinned'),
+    ('org.gnome.shell.extensions.system-monitor-next-applet', 'thermal-sensor-label'),
+    ('org.gnome.shell.extensions.system-monitor-next-applet', 'thermal-menu-sensor-label-1'),
+    ('org.gnome.shell.extensions.system-monitor-next-applet', 'thermal-menu-sensor-label-2'),
+    ('org.gnome.shell.extensions.system-monitor-next-applet', 'thermal-menu-sensor-label-3'),
+    ('org.gnome.shell.extensions.system-monitor-next-applet', 'thermal-menu-sensor-label-4'),
+    ('org.gnome.shell.extensions.system-monitor-next-applet', 'fan-sensor-label'),
+    ('org.gnome.shell.extensions.system-monitor-next-applet', 'fan-menu-sensor-label-1'),
+    ('org.gnome.shell.extensions.system-monitor-next-applet', 'fan-menu-sensor-label-2'),
+    ('org.gnome.shell.extensions.system-monitor-next-applet', 'custom-monitor-command'),
     (DING, 'background-folder'),
     (DING, 'open-with-label'),
     (DING, 'open-with-command'),
