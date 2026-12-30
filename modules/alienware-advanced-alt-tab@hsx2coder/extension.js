@@ -31,6 +31,7 @@ import * as SwitcherList from './src/switcherList.js';
 import * as SwitcherItems from './src/switcherItems.js';
 import * as WindowMenu from './src/windowMenu.js';
 import {WindowFx} from './src/windowFx/windowFx.js';
+import {WindowSizing} from './src/windowSizing/windowSizing.js';
 
 import * as Config from 'resource:///org/gnome/shell/misc/config.js';
 import { Extension, gettext as _ } from 'resource:///org/gnome/shell/extensions/extension.js';
@@ -52,6 +53,7 @@ export default class AATWS extends Extension {
         this._pressureBarriers = null;
         this._dashHidden = false;
         this._windowFx = null;
+        this._windowSizing = null;
     }
 
     enable() {
@@ -102,6 +104,14 @@ export default class AATWS extends Extension {
             this._windowFx.start();
         } catch (e) {
             logError(e, '[windows-fx]');
+        }
+
+        // resizing from the center and its speed: nothing to do with the effects either
+        try {
+            this._windowSizing = new WindowSizing(this.getSettings('org.gnome.shell.extensions.window-sizing'));
+            this._windowSizing.start();
+        } catch (e) {
+            logError(e, '[window-sizing]');
         }
     }
 
@@ -165,6 +175,11 @@ export default class AATWS extends Extension {
         step(() => {
             this._windowFx?.stop();
             this._windowFx = null;
+        });
+
+        step(() => {
+            this._windowSizing?.stop();
+            this._windowSizing = null;
         });
     }
 

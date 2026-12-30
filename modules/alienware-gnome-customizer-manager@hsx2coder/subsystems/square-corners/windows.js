@@ -266,9 +266,14 @@ export class SquareWindows {
                 const x = frame.x - buffer.x + (inwardX > 0 ? 0 : frame.width - side);
                 const y = frame.y - buffer.y + (inwardY > 0 ? 0 : frame.height - side);
                 resize(patch, side);
-                patch.set_position(x, y);
+                // Only what changed is set: every setter marks the window's subtree as needing an
+                // allocation, and a resize syncs several times a frame, so the Shell would
+                // warn "needs an allocation" for each of the four patches on each step.
+                if (patch.x !== x || patch.y !== y)
+                    patch.set_position(x, y);
                 const clone = patch.first_child;
-                clone.source = source;
+                if (clone.source !== source)
+                    clone.source = source;
                 clone.origin.x = x - source.x;
                 clone.origin.y = y - source.y;
                 if (clone.side !== side) {
@@ -276,7 +281,8 @@ export class SquareWindows {
                     // the paint volume is cached until a new layout
                     clone.queue_relayout();
                 }
-                clone.set_position(source.x - x, source.y - y);
+                if (clone.x !== source.x - x || clone.y !== source.y - y)
+                    clone.set_position(source.x - x, source.y - y);
             });
         }
         this.#show(state);

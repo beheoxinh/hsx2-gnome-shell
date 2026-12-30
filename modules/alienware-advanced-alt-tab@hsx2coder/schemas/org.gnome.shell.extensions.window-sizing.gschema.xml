@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<schemalist>
+  <schema id="org.gnome.shell.extensions.window-sizing" path="/org/gnome/shell/extensions/window-sizing/">
+    <key name="resize-center" type="s">
+      <default>'off'</default>
+      <summary>When a window is resized from its center</summary>
+      <description>off leaves resizing to GNOME, always resizes every window from its center, key only while the key of resize-center-key is held.</description>
+    </key>
+    <key name="resize-center-key" type="s">
+      <default>'alt'</default>
+      <summary>Key that resizes from the center</summary>
+      <description>shift, ctrl, alt or super. Used when resize-center is key.</description>
+    </key>
+    <key name="resize-speed" type="i">
+      <range min="25" max="400"/>
+      <default>100</default>
+      <summary>Resize speed</summary>
+      <description>How far the pointer goes for the distance the user moves it while a window is resized, in percent. 100 is what GNOME does, 200 twice as far.</description>
+    </key>
+  </schema>
+</schemalist>

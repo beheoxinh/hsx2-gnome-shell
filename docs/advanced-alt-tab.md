@@ -155,6 +155,7 @@ User types while popup is open
 - Dconf path: `/org/gnome/shell/extensions/advanced-alt-tab-window-switcher/`
 - Schema ID: `org.gnome.shell.extensions.advanced-alt-tab-window-switcher`
 - Windows FX: `org.gnome.shell.extensions.windows-fx`, path `/org/gnome/shell/extensions/windows-fx/`
+- Window Sizing: `org.gnome.shell.extensions.window-sizing`, path `/org/gnome/shell/extensions/window-sizing/`
 
 ---
 
@@ -344,3 +345,38 @@ Chi phí đo được (shell headless, 2560×1600@240, scale 1.33, cửa sổ 90
 Đo góc tốn 2–4 ms trên luồng chính. Mỗi lần đổi focus có thêm khoảng 0.2 giây vẽ lại cho phần sáng dần.
 
 Giới hạn: cửa sổ bo góc quá khoảng 30 px, hoặc nhỏ hơn 64 px, dùng bán kính đã biết hoặc 12 px. Góc phải được coi là giống góc trái.
+
+---
+
+## 9. Window Sizing
+
+Code ở `src/windowSizing/`, trang cài đặt "Window Sizing" trong prefs của module. `extension.js` khởi động nó trong `try/catch` riêng, giống Windows FX. Mặc định **không đổi gì** so với GNOME (`resize-center` = `off`, `resize-speed` = 100).
+
+### 9.1 Cấu hình
+
+| Key | Giá trị (mặc định) | Việc |
+|---|---|---|
+| `resize-center` | `off` / `always` / `key` (`off`) | kéo một cạnh thì cạnh đối diện cũng dịch chuyển, cửa sổ giữ nguyên tâm |
+| `resize-center-key` | `shift` / `ctrl` / `alt` / `super` (`alt`) | phím giữ khi `resize-center` là `key` |
+| `resize-speed` | 25..400 % (100) | cửa sổ lớn lên bao nhiêu cho mỗi quãng con trỏ di chuyển; 100 là của GNOME |
+
+Nhóm "GNOME" trên cùng trang chỉ gom ba key của chính GNOME cho tiện: `org.gnome.mutter attach-modal-dialogs`, `org.gnome.desktop.wm.preferences resize-with-right-button` và `mouse-button-modifier`.
+
+| File | Việc |
+|---|---|
+| `resizeGeometry.js` | toán thuần: cửa sổ mới kích thước này thì đặt ở đâu để giữ tâm, không rời vùng làm việc; có unit test |
+| `windowSizing.js` | theo `grab-op-begin`/`grab-op-end` của display, chỉ trong lúc kéo cạnh/góc |
+| `pointerSpeed.js` | thay đổi độ nhạy: mỗi khung hình bù thêm (hệ số − 1) lần quãng con trỏ vừa đi, bằng con trỏ ảo |
+| `prefsPage.js` | trang cài đặt |
+
+### 9.2 Vì sao cửa sổ cài đặt của extension co giãn cả hai phía
+
+Không phải lỗi của extension: Mutter giữ **hộp thoại modal gắn với cửa sổ cha** (`attach-modal-dialogs`, mặc định bật) luôn ở giữa cửa sổ cha, nên kéo một cạnh thì cạnh kia dịch ngược lại. Đã kiểm lại bằng shell headless không có extension nào: hộp thoại GTK4 modal, kéo cạnh E +100 px cho `dx −50, dw +100`; cửa sổ thường chỉ đổi một phía. Window Sizing dùng lại đúng hành vi đó cho mọi cửa sổ khi người dùng muốn; tắt `attach-modal-dialogs` thì hộp thoại co giãn như cửa sổ thường.
+
+### 9.3 Cách làm và những chỗ phải tránh
+
+- **Giữ tâm = đặt lại vị trí sau khi Mutter đã đổi kích thước.** `window.move_frame` chạy ngay trong `size-changed`, trước khi khung hình tiếp theo được vẽ, và chỉ đổi vị trí nên không phải hỏi lại ứng dụng. Đo bằng `after-paint` (shell headless, kéo cạnh E +100 px): 0/24 khung hình lệch tâm khi bật, 21/24 khi tắt.
+- **Không dùng `Meta.ExternalConstraint`.** Giao diện này có trong Mutter 50, nhưng gjs trả `info.new_rect` là bản sao và không cho gán (`Writing field Meta.ExternalConstraintInfo.new_rect is not supported`), typelib cũng không có `set_rect`. Gọi được `vfunc_constrain` nhưng không ghi lại được hình chữ nhật.
+- **Chỉ chạy trong lúc kéo.** Cửa sổ đã phóng to, tile, toàn màn hình hoặc không cho đổi kích thước thì không đụng tới; resize bằng bàn phím không đổi độ nhạy (không có con trỏ).
+- **Độ nhạy không nghe được sự kiện chuột.** Trong lúc kéo, Mutter đưa sự kiện cho grab của nó, nên `captured-event`/`event`/`motion-event` của stage không nhận được gì (đo: chỉ `before-update`/`after-update` chạy). `pointerSpeed.js` đọc `global.get_pointer()` ở `before-update`, bù bằng `notify_relative_motion` của con trỏ ảo, chặn trong khung stage để dự đoán vị trí không sai. Đo: hệ số 200 % cho `dw +200`, 50 % cho `dw +50` khi con trỏ đi 100 px; 200 % + giữ tâm cho `dx −100, dw +200`.
+- **Vùng bắt cạnh dày/mỏng hơn không làm được.** Trên Wayland, cửa sổ GTK4/libadwaita tự vẽ viền và tự quyết vùng kéo; compositor chỉ nhận yêu cầu `resize` từ ứng dụng. Mutter có key `draggable-border-width`; tác dụng của nó với cửa sổ Wayland tự vẽ viền **chưa kiểm chứng**, nên trang không cung cấp.

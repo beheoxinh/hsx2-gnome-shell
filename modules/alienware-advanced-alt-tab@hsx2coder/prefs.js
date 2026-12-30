@@ -14,6 +14,7 @@ import Gtk from 'gi://Gtk';
 import * as Settings from './src/settings.js';
 import * as OptionsFactory from './src/optionsFactory.js';
 import {buildWindowFxPage} from './src/windowFx/prefsPage.js';
+import {buildWindowSizingPage} from './src/windowSizing/prefsPage.js';
 
 import { ExtensionPreferences } from 'resource:///org/gnome/Shell/Extensions/js/extensions/prefs.js';
 import {SplitPreferencesView} from '../../lib/ui/splitPrefsView.js';
@@ -116,6 +117,8 @@ export default class AATWS extends ExtensionPreferences {
             OptionsFactory.AdwPrefs.getFilledWindow(target, this._getPageList());
             target.add(buildWindowFxPage(
                 this.getSettings('org.gnome.shell.extensions.windows-fx'), _));
+            target.add(buildWindowSizingPage(
+                this.getSettings('org.gnome.shell.extensions.window-sizing'), _));
         };
         let built = false;
         try {

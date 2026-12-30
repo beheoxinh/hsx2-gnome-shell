@@ -239,6 +239,7 @@ Mỗi module giữ schema ID gốc (từ standalone extension gốc) để tươ
 | Desktop Icons | `org.gnome.shell.extensions.ding` | ding.gschema.xml | `/org/gnome/shell/extensions/ding/` | 22 |
 | AATWS | `org.gnome.shell.extensions.advanced-alt-tab-window-switcher` | advanced-alt-tab-window-switcher.gschema.xml | `/org/gnome/shell/extensions/advanced-alt-tab-window-switcher/` | 111 |
 | Windows FX (trong AATWS) | `org.gnome.shell.extensions.windows-fx` | windows-fx.gschema.xml | `/org/gnome/shell/extensions/windows-fx/` | 28 |
+| Window Sizing (trong AATWS) | `org.gnome.shell.extensions.window-sizing` | window-sizing.gschema.xml | `/org/gnome/shell/extensions/window-sizing/` | 3 |
 | Just Perfection | `org.gnome.shell.extensions.just-perfection` | just-perfection.gschema.xml | `/org/gnome/shell/extensions/just-perfection/` | 0 — all keys distributed |
 | Notification Config (subsystem in GCM) | `org.gnome.shell.extensions.notification-configurator` | notification-configurator.gschema.xml | `/org/gnome/shell/extensions/notification-configurator/` | 14 |
 | **Workspace Control** | đã gộp vào `alienware-gnome-customizer-manager` (schema `…extensions.gnome-customizer-manager`) | workspace-control.gschema.xml | `/org/gnome/shell/extensions/workspace-control/` | 14 |
