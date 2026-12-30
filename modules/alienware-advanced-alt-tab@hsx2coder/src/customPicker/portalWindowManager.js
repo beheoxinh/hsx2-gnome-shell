@@ -33,12 +33,25 @@ import {
 } from '../../../../lib/filePicker/windowPolicy.js';
 
 const RECENTER_WINDOW_MS = 350;
+const CALLER_HINT_REFRESH_MS = 60_000;
+
+function readBootId() {
+    try {
+        const [ok, bytes] = GLib.file_get_contents('/proc/sys/kernel/random/boot_id');
+        return ok ? new TextDecoder().decode(bytes).trim() : '';
+    } catch {
+        return '';
+    }
+}
 
 export class PortalWindowManager {
     constructor() {
         this._started = false;
         this._lastParent = null;
         this._prevFocus = null;
+        this._lastCallerKey = '';
+        this._lastCallerTs = 0;
+        this._bootId = readBootId();
         /** @type {Map<Meta.Window, {picker: Meta.Window, parent: Meta.Window|null, recenterUntil: number, recentered: boolean, userGrabbed: boolean}>} */
         this._managed = new Map();
         /** @type {Set<Meta.Window>} */
@@ -98,6 +111,7 @@ export class PortalWindowManager {
 
         this._lastParent = null;
         this._lastCallerKey = '';
+        this._lastCallerTs = 0;
         this._parentRefCount.clear();
         for (const win of [...this._watchedParents]) {
             this._watchedParents.delete(win);
@@ -171,9 +185,18 @@ export class PortalWindowManager {
             const name = app?.get_name?.() || win.get_wm_class?.() || '';
             if (!desktopId && !name)
                 return;
+            const now = Date.now();
             const key = `${desktopId}|${name}`;
+            if (key === this._lastCallerKey && now - this._lastCallerTs < CALLER_HINT_REFRESH_MS)
+                return;
             this._lastCallerKey = key;
-            const payload = JSON.stringify({desktopId, name, ts: Date.now()});
+            this._lastCallerTs = now;
+            const payload = JSON.stringify({
+                desktopId,
+                name,
+                ts: now,
+                bootId: this._bootId,
+            });
             GLib.file_set_contents(this._callerHintPath(), payload);
         } catch {
             // Runtime dir write failure is non-fatal.

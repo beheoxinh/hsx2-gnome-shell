@@ -1,3 +1,6 @@
+import Gio from 'gi://Gio';
+import GLib from 'gi://GLib';
+
 import {
     PORTAL_PICKER_ID,
     PORTAL_PICKER_DESKTOP,
@@ -10,6 +13,9 @@ import {
     resolveOrphanFocusAction,
     parseCallerState,
 } from '../lib/filePicker/windowPolicy.js';
+import {terminalArgv} from '../lib/filePicker/logic.js';
+import {CaptionFormatter} from '../lib/filePicker/metadata.js';
+import {lookupCachedThumbnail} from '../lib/filePicker/thumbnails.js';
 
 function makeWin(opts = {}) {
     return {
@@ -148,15 +154,37 @@ export function run({ assert, assertEqual }) {
         ['parseCallerState validates fresh caller hints and rejects stale or self entries', () => {
             const now = 1_700_000_000_000;
             const ok = parseCallerState(
-                JSON.stringify({ desktopId: 'antigravity.desktop', name: 'Antigravity', ts: now - 5000 }),
+                JSON.stringify({ desktopId: 'antigravity.desktop', name: 'Antigravity', ts: now - 5000, bootId: 'boot-a' }),
                 now,
+                undefined,
+                'boot-a',
             );
             assertEqual(ok?.desktopId, 'antigravity.desktop');
             assertEqual(ok?.name, 'Antigravity');
 
-            // Stale hint (> 10 min)
+            // Still valid during a long single-app session (e.g. 2 hours) on the same boot
+            const longSession = parseCallerState(
+                JSON.stringify({ desktopId: 'antigravity.desktop', name: 'Antigravity', ts: now - 2 * 3600_000, bootId: 'boot-a' }),
+                now,
+                undefined,
+                'boot-a',
+            );
+            assertEqual(longSession?.name, 'Antigravity');
+
+            // Rejected when bootId differs (leftover file from an earlier boot)
             assertEqual(
-                parseCallerState(JSON.stringify({ desktopId: 'antigravity.desktop', name: 'Antigravity', ts: now - 700_000 }), now),
+                parseCallerState(
+                    JSON.stringify({ desktopId: 'antigravity.desktop', name: 'Antigravity', ts: now - 5000, bootId: 'boot-old' }),
+                    now,
+                    undefined,
+                    'boot-new',
+                ),
+                null,
+            );
+
+            // Stale hint (> 24h)
+            assertEqual(
+                parseCallerState(JSON.stringify({ desktopId: 'antigravity.desktop', name: 'Antigravity', ts: now - 25 * 3600_000 }), now),
                 null,
             );
             // Portal self entry must never be shown
@@ -167,6 +195,42 @@ export function run({ assert, assertEqual }) {
             // Malformed / empty
             assertEqual(parseCallerState('not json', now), null);
             assertEqual(parseCallerState('', now), null);
+        }],
+
+        ['terminalArgv supports cross-distro terminal emulators', () => {
+            assertEqual(terminalArgv('/usr/bin/ghostty', '/tmp/a').join('|'), '/usr/bin/ghostty|--working-directory=/tmp/a');
+            assertEqual(terminalArgv('/usr/bin/foot', '/tmp/a').join('|'), '/usr/bin/foot|--working-directory=/tmp/a');
+            assertEqual(terminalArgv('/usr/bin/blackbox-terminal', '/tmp/a').join('|'), '/usr/bin/blackbox-terminal|-w|/tmp/a');
+            assertEqual(terminalArgv('/usr/bin/x-terminal-emulator', '/tmp/a').join('|'), '/usr/bin/x-terminal-emulator');
+        }],
+
+        ['CaptionFormatter handles minimal GFileInfo without optional attributes', () => {
+            const fmt = new CaptionFormatter({ timeLocale: 'en-US', numberLocale: 'en-US' });
+            const bare = new Gio.FileInfo();
+            bare.set_file_type(Gio.FileType.REGULAR);
+            assertEqual(fmt.get('type', bare), '');
+            assertEqual(fmt.get('detailed_type', bare), '');
+            assertEqual(fmt.get('mime_type', bare), '');
+            assertEqual(fmt.get('owner', bare), '');
+            assertEqual(fmt.get('group', bare), '');
+            assertEqual(fmt.get('permissions', bare), '');
+            assertEqual(fmt.get('size', bare), '');
+        }],
+
+        ['lookupCachedThumbnail finds XDG cached thumbnails without GnomeDesktop typelib', () => {
+            const cacheDir = GLib.dir_make_tmp('hsx2-thumb-test-XXXXXX');
+            const uri = 'file:///tmp/example-photo.png';
+            const hash = GLib.compute_checksum_for_string(GLib.ChecksumType.MD5, uri, -1);
+            const dir = GLib.build_filenamev([cacheDir, 'thumbnails', 'large']);
+            GLib.mkdir_with_parents(dir, 0o700);
+            const png = GLib.build_filenamev([dir, `${hash}.png`]);
+            GLib.file_set_contents(png, 'fake-png');
+            assertEqual(lookupCachedThumbnail(uri, cacheDir), png);
+            assertEqual(lookupCachedThumbnail('file:///tmp/missing.png', cacheDir), null);
+            GLib.unlink(png);
+            GLib.rmdir(dir);
+            GLib.rmdir(GLib.build_filenamev([cacheDir, 'thumbnails']));
+            GLib.rmdir(cacheDir);
         }],
     ];
 }

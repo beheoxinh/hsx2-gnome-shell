@@ -31,10 +31,11 @@ let uiPromise = null;
 function ensureUi() {
     uiPromise ??= (async () => {
         const t0 = GLib.get_monotonic_time();
-        const [{default: Adw}, {openPicker}] = await Promise.all([
+        const [{default: Adw}, {openPicker, preloadOptionalGi}] = await Promise.all([
             import('gi://Adw?version=1'),
             import('../../lib/filePicker/window.js'),
         ]);
+        await preloadOptionalGi();
         // Also initializes GTK; without that the first widget segfaults.
         Adw.init();
         const ms = Math.round((GLib.get_monotonic_time() - t0) / 1000);
@@ -49,7 +50,8 @@ function ensureUi() {
 if (System.programArgs.includes('--check')) {
     const {pickerSettings} = await import('../../lib/filePicker/settings.js');
     await import('gi://Adw?version=1');
-    await import('../../lib/filePicker/window.js');
+    const {preloadOptionalGi} = await import('../../lib/filePicker/window.js');
+    await preloadOptionalGi();
     pickerSettings();
     System.exit(0);
 }

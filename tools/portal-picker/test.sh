@@ -40,7 +40,8 @@ ENV=(env -i PATH="$T/bin:/usr/bin" HOME="$T/home" XDG_RUNTIME_DIR="$T/run"
 status=0
 "${ENV[@]}" xvfb-run -a -s '-screen 0 1280x800x24' \
     dbus-run-session --config-file="$T/bus.conf" -- bash -c '
-        /usr/libexec/xdg-desktop-portal -v > "$1/portal.log" 2>&1 &
+        PORTAL_BIN=$(for p in /usr/libexec/xdg-desktop-portal /usr/lib/xdg-desktop-portal /usr/lib/xdg-desktop-portal/xdg-desktop-portal; do [ -x "$p" ] && echo "$p" && break; done)
+        "$PORTAL_BIN" -v > "$1/portal.log" 2>&1 &
         portal=$!
         gdbus wait --session --timeout 10 org.freedesktop.portal.Desktop
         python3 -I "$2/test-client.py"
