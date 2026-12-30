@@ -1,10 +1,11 @@
 /**
  * Windows FX: effects for opening, closing, minimizing, restoring,
- * maximizing and moving windows, and a glow around the focused one. With the
- * main switch off (the default) only the settings handlers and the D-Bus
- * object for the preview exist.
+ * maximizing and moving windows, for the Show Apps screen, and a glow around
+ * the focused window. With the main switch off (the default) only the
+ * settings handlers and the D-Bus object for the preview exist.
  */
 
+import {AppGridFx} from './appGrid.js';
 import {FocusGlow} from './focusGlow.js';
 import {EffectPreview} from './preview.js';
 import {dropTextures} from './textures.js';
@@ -18,6 +19,7 @@ export class WindowFx {
         this._animations = null;
         this._moves = null;
         this._glow = null;
+        this._apps = null;
         this._preview = new EffectPreview(settings);
     }
 
@@ -26,6 +28,7 @@ export class WindowFx {
             'changed::fx-enabled', () => this._sync(),
             'changed::fx-move', () => this._sync(),
             'changed::fx-focus', () => this._sync(),
+            'changed::fx-apps', () => this._sync(),
             this);
         this._sync();
         // also while the effects are off: look first, then switch them on
@@ -40,16 +43,17 @@ export class WindowFx {
         global.disconnectObject(this);
         this._settings.disconnectObject(this);
         this._preview.stop();
-        this._apply(false, false, false);
+        this._apply(false, false, false, false);
         dropTextures();
     }
 
     _sync() {
         const on = this._settings.get_boolean('fx-enabled');
-        this._apply(on, on && this._settings.get_boolean('fx-move'), on && this._settings.get_boolean('fx-focus'));
+        this._apply(on, on && this._settings.get_boolean('fx-move'), on && this._settings.get_boolean('fx-focus'),
+            on && this._settings.get_boolean('fx-apps'));
     }
 
-    _apply(animations, moves, glow) {
+    _apply(animations, moves, glow, apps = false) {
         if (animations && !this._animations) {
             this._animations = new WindowAnimations(this._settings, {
                 before: (actor, {shader, newShader, lamp}) => {
@@ -75,6 +79,13 @@ export class WindowFx {
         } else if (!moves && this._moves) {
             this._moves.stop();
             this._moves = null;
+        }
+        if (apps && !this._apps) {
+            this._apps = new AppGridFx(this._settings);
+            this._apps.start();
+        } else if (!apps && this._apps) {
+            this._apps.stop();
+            this._apps = null;
         }
         if (glow && !this._glow) {
             this._glow = new FocusGlow(this._settings);

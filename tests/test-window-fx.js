@@ -11,7 +11,8 @@ const {createLamp, lampSide} = await load('lamp');
 const {WobbleModel} = await load('wobble');
 const {planeRows} = await load('plane');
 const {Drag, Sparks, Speed, Spring, pendulumAngle, tiltAngles} = await load('moveModels');
-const {OPTIONS, OPTIONS_KEY, automatic, automaticOptions, isSet, optionsOf, readOptions, writeOption} = await load('options');
+const {OPTIONS, OPTIONS_KEY, ORDERS, automatic, automaticOptions, isSet, optionsOf, readOptions, writeOption} = await load('options');
+const {needsPlaces, planIcons, random, ranks} = await load('iconMotion');
 const {PREVIEW_IFACE, PREVIEW_XML} = await load('previewApi');
 const {TexturePool} = await load('texturePool');
 const {cornerPicture, cornerRadius, cornerSide, edgeDepth, edgePicture, parseColor, reachOf, readLook} = await load('glow');
@@ -45,7 +46,7 @@ export function run({assert, assertEqual}) {
     return [
         ['every component has its keys, and a default effect it really offers', () => {
             for (const [name, c] of Object.entries(COMPONENTS)) {
-                for (const key of [c.key, c.effectKey, c.timeKey ?? 'fx-move-strength'])
+                for (const key of [c.key, c.effectKey, c.timeKey ?? 'fx-move-strength', c.closeKey].filter(Boolean))
                     assert(schema.has_key(key), `${name}: no key ${key}`);
                 assert(c.effects.includes(defaultOf(c.effectKey)), `${name}: default not offered`);
                 assertEqual(new Set(c.effects).size, c.effects.length, `${name}: duplicate`);
@@ -60,7 +61,7 @@ export function run({assert, assertEqual}) {
                         continue;
                     assert(e.time >= 50 && e.time <= 1500, `${id}: time ${e.time}`);
                     if (c.label !== 'resize')
-                        assertEqual([e.state, e.shader, e.lamp].filter(Boolean).length, 1, id);
+                        assertEqual([e.state, e.shader, e.lamp, e.icons].filter(Boolean).length, 1, id);
                     for (const shader of [e.shader, e.newShader].filter(Boolean))
                         assert(PROGRAMS[programOf(shader)], `${id}: no program for ${shader}`);
                 }
@@ -522,6 +523,124 @@ export function run({assert, assertEqual}) {
             pool.give(pool.take(9, 9));
             pool.clear();
             assertEqual(pool.take(9, 9).texture.id, 7, 'clear() keeps nothing');
+        }],
+        ['Show Apps: its keys are there, on by default, and the effects are the ones of the catalog', () => {
+            const apps = COMPONENTS.apps;
+            assert(apps, 'no component');
+            assertEqual(defaultOf(apps.key), true);
+            assertEqual(defaultOf(apps.closeKey), true);
+            assertEqual(defaultOf(apps.timeKey), 0, '0 is the time of the effect');
+            for (const id of ['cascade', 'rain', 'fountain', 'cards', 'wave', 'twirl'])
+                assert(apps.effects.includes(id) && EFFECTS[id].icons === id, `${id} is not an effect of icons`);
+            // an effect of icons is for this screen only
+            for (const [name, c] of Object.entries(COMPONENTS)) {
+                if (name === 'apps')
+                    continue;
+                for (const id of c.effects)
+                    assert(!EFFECTS[id].icons, `${name}/${id}: icons outside of Show Apps`);
+            }
+        }],
+        ['Show Apps: its own sizes for the effects that are on the whole screen', () => {
+            const settings = fakeSettings({});
+            assertEqual(readOptions(settings, 'apps', 'zoom').size, 88);
+            assertEqual(readOptions(settings, 'open', 'zoom').size, 70);
+            writeOption(settings, 'apps', 'zoom', 'size', 100, pack);
+            assertEqual(readOptions(settings, 'apps', 'zoom').size, 100);
+            assertEqual(readOptions(settings, 'open', 'zoom').size, 70, 'the other component is left alone');
+            assert(isSet(settings, 'apps', 'zoom', 'size'));
+            writeOption(settings, 'apps', 'zoom', 'size', null, pack);
+            assertEqual(readOptions(settings, 'apps', 'zoom').size, 88);
+        }],
+        ['icon ranks: 0 to 1, one per icon, and every order puts the right icons first', () => {
+            const layout = {count: 22, cols: 6};
+            const first = r => r.indexOf(Math.min(...r));
+            const last = r => r.indexOf(Math.max(...r));
+            for (let order = 0; order < ORDERS.length; order++) {
+                const r = ranks(order, layout, random(7));
+                assertEqual(r.length, 22, `order ${order}`);
+                assert(r.every(v => Number.isFinite(v) && v >= 0 && v <= 1), `order ${order} is out of 0..1`);
+                assertEqual(Math.min(...r), 0);
+                assertEqual(Math.max(...r), 1);
+            }
+            const reading = ranks(0, layout, random(1));
+            assert(reading.every((v, i) => i === 0 || v > reading[i - 1]), 'reading order grows');
+            // 4 rows of 6, the middle is between the columns 2 and 3 and the rows 1 and 2
+            assert([8, 9, 14, 15].includes(first(ranks(1, layout, random(1)))), 'from the middle');
+            assert([0, 5, 18].includes(last(ranks(1, layout, random(1)))), 'from the middle ends at a corner');
+            assert([8, 9, 14, 15].includes(last(ranks(2, layout, random(1)))), 'towards the middle');
+            assertEqual(first(ranks(3, layout, random(1))), 0, 'columns');
+            assertEqual(last(ranks(4, layout, random(1))), 17, 'diagonal ends at the far corner: column 5 of row 2');
+            // measured places: the icon nearest to the button goes first
+            const points = Array.from({length: 22}, (_, i) => [(i % 6) * 100, Math.floor(i / 6) * 100]);
+            assertEqual(first(ranks(6, {...layout, points, origin: [210, 450]}, random(1))), 20, 'from the button');
+            assertEqual(first(ranks(6, {...layout, points, origin: [-300, -100]}, random(1))), 0, 'button at the top left');
+        }],
+        ['icon ranks: random, and the same again with the same seed', () => {
+            const layout = {count: 22, cols: 6};
+            const a = ranks(5, layout, random(11));
+            assertEqual(JSON.stringify(a), JSON.stringify(ranks(5, layout, random(11))));
+            assert(JSON.stringify(a) !== JSON.stringify(ranks(5, layout, random(12))), 'another seed is another order');
+            assert(a.some((v, i) => i && v < a[i - 1]), 'not the reading order');
+            // one icon and no icon do not break
+            assertEqual(ranks(1, {count: 1, cols: 6}, random(1)).length, 1);
+            assertEqual(ranks(5, {count: 0, cols: 6}, random(1)).length, 0);
+        }],
+        ['icon plans: finite, inside the time, and the last icon ends with it', () => {
+            const ids = Object.keys(EFFECTS).filter(id => EFFECTS[id].icons);
+            assert(ids.length >= 6, 'effects of icons');
+            const points = Array.from({length: 22}, (_, i) => [(i % 6) * 100, Math.floor(i / 6) * 100]);
+            for (const id of ids) {
+                for (const options of extremes(id)) {
+                    for (const layout of [{count: 22, cols: 6}, {count: 22, cols: 6, points, origin: [250, 450]}, {count: 1, cols: 6}]) {
+                        for (const time of [100, 560, 3000]) {
+                            for (const leaving of [false, true]) {
+                                const plan = planIcons(id, options, layout, {time, leaving, resumed: false, rand: random(3)});
+                                const what = `${id} ${JSON.stringify(options)} t=${time} leaving=${leaving}`;
+                                assertEqual(plan.length, layout.count, what);
+                                for (const {delay, duration, from, mode} of plan) {
+                                    assert(Number.isFinite(delay) && delay >= 0, `${what}: delay ${delay}`);
+                                    assert(Number.isFinite(duration) && duration > 0, `${what}: duration ${duration}`);
+                                    assert(delay + duration <= time + 1, `${what}: ends at ${delay + duration}`);
+                                    assert(/^EASE_/.test(mode), `${what}: mode ${mode}`);
+                                    assert(Object.values(from).every(Number.isFinite), `${what}: from ${JSON.stringify(from)}`);
+                                }
+                                if (options.stagger === 0)
+                                    assert(plan.every(p => p.delay === 0), `${what}: stagger 0 starts all at once`);
+                            }
+                        }
+                    }
+                }
+            }
+        }],
+        ['icon plans: out is the way in backwards, and a cut-short effect turns round at once', () => {
+            const layout = {count: 22, cols: 6};
+            for (const id of Object.keys(EFFECTS).filter(e => EFFECTS[e].icons)) {
+                const options = {...automaticOptions(id), stagger: 50};
+                const run = (leaving, resumed = false) =>
+                    planIcons(id, options, layout, {time: 600, leaving, resumed, rand: random(5)});
+                const [inward, outward, resumed] = [run(false), run(true), run(true, true)];
+                // 600 * 50 percent: what one icon waits in, the same icon waits less out
+                inward.forEach((p, i) => assert(Math.abs(p.delay + outward[i].delay - 300) <= 1, `${id}/${i}: ${p.delay} + ${outward[i].delay}`));
+                assert(resumed.every(p => p.delay === 0 && p.duration >= 90), `${id}: resumed ${JSON.stringify(resumed[0])}`);
+                assert(resumed.every(p => p.duration <= 600), `${id}: resumed is no longer than the effect`);
+            }
+        }],
+        ['icon plans: only the effects that need the places of the icons ask for them', () => {
+            assert(needsPlaces('fountain', {}), 'fountain');
+            assert(!needsPlaces('cascade', {order: 0}));
+            assert(needsPlaces('cascade', {order: 6}), 'any effect from the button');
+            assert(needsPlaces('rain', {order: 6}));
+            assert(!needsPlaces('twirl', {order: 5}));
+        }],
+        ['icon plans: from the button, the icons that are far go in the direction of it', () => {
+            const points = Array.from({length: 18}, (_, i) => [(i % 6) * 100, Math.floor(i / 6) * 100]);
+            const origin = [250, 800];
+            const plan = planIcons('fountain', automaticOptions('fountain'), {count: 18, cols: 6, points, origin},
+                {time: 600, leaving: false, resumed: false, rand: random(1)});
+            plan.forEach(({from}, i) => {
+                assertEqual(from.translation_x, origin[0] - points[i][0], `icon ${i} x`);
+                assertEqual(from.translation_y, origin[1] - points[i][1], `icon ${i} y`);
+            });
         }],
     ];
 }

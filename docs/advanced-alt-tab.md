@@ -22,7 +22,7 @@ AATWS cung cấp một popup switcher hiện đại thay thế cho Alt+Tab, Alt+
 - Multi-monitor support
 - Switcher themes (0=auto, 1=modern, 2=classic)
 - `remember-input`: restore last input source per window
-- Windows FX: hiệu ứng cửa sổ, bật/tắt và chọn kiểu riêng cho từng thao tác (mục 8)
+- Windows FX: hiệu ứng cửa sổ và màn hình Show Apps, bật/tắt và chọn kiểu riêng cho từng thao tác (mục 8)
 
 ### 1.2 Module integration
 
@@ -175,6 +175,7 @@ Trang **Windows FX** có một hàng cho mỗi hành động: ô chọn hiệu �
 | Khôi phục | `fx-restore` | `fx-restore-effect` (lamp) | `fx-restore-time` |
 | Phóng to / trả về | `fx-maximize` | `fx-maximize-effect` (smooth) | `fx-maximize-time` |
 | Di chuyển | `fx-move` | `fx-move-effect` (wobbly) | — (`fx-move-strength` 1..10, mặc định 5) |
+| Show Apps | `fx-apps` | `fx-apps-effect` (cascade) | `fx-apps-time` (+ `fx-apps-close`, mục 8.7) |
 | Viền sáng cửa sổ đang focus | `fx-focus` | mục 8.6 | — |
 
 Thêm: `fx-dialogs` (áp cho cả hộp thoại, mặc định tắt), và các tùy chọn dùng chung, chỉ hiện ở hiệu ứng nào đọc tới: `fx-particle-size` (2..64 px), `fx-particle-shape` (circle/square), `fx-dust-direction` (left/right), màu ánh sáng `fx-focus-color` (chung với viền sáng, mục 8.6).
@@ -187,7 +188,8 @@ Thành phần nào tắt thì GNOME chạy hiệu ứng gốc của nó.
 | Phân rã / tích tụ (shader) | `dissolve` `burn` `dust` `smoke` `scatter` `vortex` `shatter` `mosaic` `hexagons` `melt` |
 | Ánh sáng (shader) | `portal` `scan` `matrix` `glitch` `tube` |
 | Hình khối (shader) | `flip` `swing` `tip` `blinds` `roll` `ripple` |
-| Lưới | `lamp` (chỉ thu nhỏ / khôi phục) |
+| Lưới | `lamp` (chỉ thu nhỏ / khôi phục; ở Show Apps bay về nút Show Apps) |
+| Biểu tượng (chỉ Show Apps, mục 8.7) | `cascade` `rain` `fountain` `cards` `wave` `twirl` |
 | Phóng to / trả về | `smooth` `spring` `crossfade` `stretch` `jelly` `flip` `shock` `shine` `dissolve` `mosaic` `hexagons` `burn` `glitch` |
 | Di chuyển | `wobbly` `pendulum` `tilt` `lift` `rubber` `trail` `sparks` |
 
@@ -211,6 +213,12 @@ Mỗi hiệu ứng chạy hai chiều: đóng là phân rã, mở là tích tụ
 | `ripple` `shock` `jelly` | cao, dài hoặc rộng của sóng; `jelly` thêm số lần rung (5) |
 | `portal` `scan` `matrix` `glitch` `tube` `shine` | cỡ và độ sáng của phần ánh sáng |
 | `lamp` | độ uốn (45 %) |
+| `cascade` | thứ tự (Diagonal), độ so le (55 %), cỡ lúc đầu (55 %), quãng nhô lên (28 px) |
+| `rain` | thứ tự (Random), độ so le (60 %), độ cao rơi (260 px), độ xoay (12°) |
+| `fountain` | thứ tự (From the Show Apps Button), độ so le (50 %), cỡ lúc đầu (15 %) |
+| `cards` | thứ tự (Diagonal), độ so le (50 %), trục lật (dọc) |
+| `wave` | độ so le (50 %), quãng trượt (140 px) |
+| `twirl` | thứ tự (From the Middle), độ so le (55 %), góc xoay (140°), cỡ lúc đầu (10 %) |
 | `smooth` `spring` `stretch` | kiểu tốc độ; độ nảy (50 %); chiều chạy trước (ngang), phần chồng nhau (35 %) |
 | `wobbly` | độ cứng, độ hãm (theo strength), uốn tối đa (35 %) |
 | `pendulum` `tilt` | góc tối đa (theo strength), độ nảy (76 / 55 %) |
@@ -345,6 +353,57 @@ Chi phí đo được (shell headless, 2560×1600@240, scale 1.33, cửa sổ 90
 Đo góc tốn 2–4 ms trên luồng chính. Mỗi lần đổi focus có thêm khoảng 0.2 giây vẽ lại cho phần sáng dần.
 
 Giới hạn: cửa sổ bo góc quá khoảng 30 px, hoặc nhỏ hơn 64 px, dùng bán kính đã biết hoặc 12 px. Góc phải được coi là giống góc trái.
+
+### 8.7 Show Apps
+
+Màn hình danh sách app của GNOME (Show Apps). `src/windowFx/appGrid.js` điều khiển, `gridFx.js` chạy hiệu ứng lên các actor, `iconMotion.js` là phần toán (thứ tự, độ trễ, dáng lúc đầu của từng biểu tượng; có unit test). Cấu hình ở trang Windows FX, nhóm **Show Apps**: `fx-apps` (bật/tắt), `fx-apps-effect`, `fx-apps-time` (0 = thời lượng của hiệu ứng), `fx-apps-close` (hiệu ứng cả lúc đóng).
+
+**GNOME làm gì.** `ControlsManagerLayout` tính chỗ của lưới app từ `_stateAdjustment`, nên lưới trượt từ dưới lên cùng lúc với cửa sổ và dash. Không có actor nào của lưới bị GNOME động tới, trừ vị trí do layout đặt.
+
+**Cách gắn vào.**
+
+- Không patch prototype. Chỉ một hàm trên **một object**, `layout_manager._getAppDisplayBoxForState`, được bọc: trong lúc hiệu ứng chạy nó trả vị trí của trạng thái APP_GRID, nên lưới đứng yên đúng chỗ rồi hiệu ứng chạy trên đó. Tắt thì trả lại đúng hàm cũ (nếu ai đó bọc tiếp thì để nguyên cái của họ, bản của mình chỉ cho qua).
+- Hiệu ứng nằm trên `appDisplay._box` (hộp lưới, GNOME không đụng tới) hoặc trên từng biểu tượng. Hiệu ứng của cả lưới dùng nguyên `player.js` (mọi hiệu ứng của mục 8.1 chạy được: transform, shader, lamp). Sáu hiệu ứng **biểu tượng** chỉ có ở đây: biểu tượng vào lần lượt, mỗi cái một dáng riêng.
+- Thời gian do hiệu ứng tự chạy, không đi theo `_stateAdjustment`, nên thời lượng là của người dùng. Lúc đóng bị cắt còn bằng phần transition của GNOME chưa chạy hết (tối thiểu 120 ms), vì overview biến mất khi nó xong.
+- Vuốt trên touchpad (`gestureInProgress`) thì để GNOME làm: lưới đi theo ngón tay.
+- Đóng giữa lúc đang mở, hoặc ngược lại: hiệu ứng **đi ngược lại từ chỗ đang đứng** (`halt()` rồi `resume`), cùng một hiệu ứng, không nhảy về đầu. Với biểu tượng: mỗi cái quay lại từ dáng hiện tại, thời gian bằng 0.45 thời lượng (tối thiểu 90 ms), mọi biểu tượng cùng lúc.
+- Tìm kiếm, đổi trang, chuyển giữa cửa sổ và lưới: lưới ẩn (`appDisplay.visible = false`) hoặc đổi trạng thái thì mọi thứ của hiệu ứng được dọn (`_abandon()`); khi GNOME chạy xong transition thì lưới về đúng chỗ GNOME đặt và layout được báo lại (`queue_relayout()`) trước khung kế. `adjustment` không có signal cho điểm kết thúc nên nghe `stopped` của transition `value`.
+- Tắt animation hệ thống (`enable-animations`) hoặc `fx-apps-close` thì phần đó để GNOME. Tắt `fx-apps` giữa chừng thì dọn ngay.
+
+**Thứ tự và độ so le.** Mỗi biểu tượng có hạng 0..1 theo `Order`: Reading Order, From the Middle, Towards the Middle, Columns, Diagonal, Random, From the Show Apps Button. `Stagger` là phần thời gian dùng để xuất phát lần lượt:
+
+```
+delay    = hạng * stagger * thời lượng       (đóng thì ngược lại, cái cuối đi trước)
+duration = (1 - stagger) * thời lượng
+```
+
+nên biểu tượng cuối luôn xong đúng lúc hết thời lượng, bất kể tùy chọn.
+
+**Nút Show Apps.** `fountain`, thứ tự *From the Show Apps Button* và `lamp` cần biết nút nằm đâu. Nút được tìm theo style class `show-apps` trong các actor đang hiện của giao diện (tối đa 600 actor, sâu 9 tầng, bỏ `overviewGroup` và `window_group`), vì Dash to Panel có nút riêng trên taskbar; không thấy thì dùng nút của dash GNOME, rồi giữa đáy màn hình chính.
+
+**Chỗ của biểu tượng.** Hiệu ứng cần vị trí biểu tượng thì ẩn lưới tới khi layout xong (`ensureAllocation()`), đo vị trí rồi mới chạy. Một lần chạy dở thì lấy lại vị trí đã đo lúc đầu, vì biểu tượng đang bay không còn ở chỗ của nó.
+
+**Đo được** (shell headless, render phần mềm, 1920×1200 60 Hz, thời lượng 600 ms, trung bình 4 lượt, cửa sổ đo 1050 ms; chỉ so tương đối với stock, chưa đo trên GPU thật). CPU là CPU của luồng chính trong cả cửa sổ đo, `stock` là lượt chạy ngay trước đó với `fx-apps` tắt:
+
+| Hiệu ứng | Mở: frame, CPU stock | Mở: frame, CPU hiệu ứng | Đóng: CPU stock → hiệu ứng |
+|---|---|---|---|
+| cascade | 18, 172 ms | 42, 219 ms | 133 → 172 ms |
+| fountain | 17, 133 ms | 41, 212 ms | 123 → 141 ms |
+| cards | 18, 123 ms | 41, 166 ms | 93 → 94 ms |
+| wave | 18, 141 ms | 41, 153 ms | 104 → 120 ms |
+| dissolve | 16, 142 ms | 40, 126 ms | 119 → 89 ms |
+| burn | 17, 143 ms | 40, 153 ms | 125 → 113 ms |
+
+- Số frame nhiều hơn khi mở vì hiệu ứng dài 600 ms, stock là 250 ms. CPU mỗi frame: 3.1–5.2 ms, stock 6.8–9.6 ms.
+- Đứng yên (lưới app hoặc desktop, đo 4 s): 5–6 frame ở cả ba chế độ Windows FX tắt, `fx-apps` tắt, `fx-apps` bật. Phần này không thêm frame khi nghỉ.
+- Rò rỉ (4 hiệu ứng × 4 lượt mở/đóng xen kẽ đảo chiều × 3 vòng, rồi tắt/bật Windows FX 20 lần): số actor giữ 2600, `Play` tạo 114 và thu hồi 114, RSS 378.5 → 379.2 MB.
+- Lượt đo đầu có rò rỉ thật: `Play` bị dừng giữa chừng (đảo chiều) không bao giờ được `reset()`, handler `destroy` của nó ở lại trên từng biểu tượng. Vì vậy `halt()` bàn giao pivot cho lượt sau và tự gỡ handler.
+
+**Giới hạn.**
+
+- Chỉ biểu tượng của **trang đang xem** chạy hiệu ứng; trang khác đứng nguyên và đã ở trạng thái bình thường khi bạn lật tới.
+- `fx-apps-close` tắt thì lưới trượt xuống như GNOME gốc.
+- Overview bị hủy lúc tắt shell: mọi tham chiếu bị bỏ mà không chạm vào actor (`_onDestroyed()`), nếu không GJS ghi cảnh báo `has been already disposed` lúc đóng.
 
 ---
 

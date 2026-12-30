@@ -21,6 +21,16 @@ const count = number('');
 const choice = (title, ...choices) => ({title, choices, auto: 0, min: 0, max: choices.length - 1});
 
 const bounce = auto => percent('Bounce', auto, 0, 95, 5);
+/**
+ * In which order the icons of the Show Apps screen go. The numbers are the
+ * positions in iconMotion.js: ranks().
+ */
+export const ORDERS = [
+    'Reading Order', 'From the Middle', 'Towards the Middle', 'Columns', 'Diagonal', 'Random',
+    'From the Show Apps Button',
+];
+const order = auto => ({...choice('Order', ...ORDERS), auto});
+const stagger = auto => percent('Stagger', auto, 0, 90, 5, {note: 'How much of the time the icons start one after another'});
 const clumps = auto => px('Patch Size', auto, 10, 300, 10);
 /** 100 at strength 1, 0 at strength 10 */
 const calmer = strength => Math.round((10 - strength) * 100 / 9);
@@ -81,6 +91,24 @@ export const OPTIONS = {
     },
     tube: {glow: px('Glow', 26, 6, 100, 2)},
     lamp: {bend: percent('Bending', 45, 15, 90, 5, {note: 'Share of the time, the rest is for the way'})},
+    // the icons of the Show Apps screen
+    cascade: {
+        order: order(4), stagger: stagger(55),
+        size: percent('Start Size', 55, 0, 150, 5), rise: px('Rise', 28, -200, 200, 4),
+    },
+    rain: {
+        order: order(5), stagger: stagger(60),
+        height: px('Height', 260, 40, 1000, 20), tumble: degrees('Tumble', 12, 0, 90, 2),
+    },
+    fountain: {order: order(6), stagger: stagger(50), size: percent('Start Size', 15, 0, 100, 5)},
+    cards: {
+        order: order(4), stagger: stagger(50), axis: choice('Turns Around', 'Vertical Axis', 'Horizontal Axis'),
+    },
+    wave: {stagger: stagger(50), distance: px('Distance', 140, 20, 600, 10)},
+    twirl: {
+        order: order(1), stagger: stagger(55),
+        turn: degrees('Turn', 140, -720, 720, 10), size: percent('Start Size', 10, 0, 150, 5),
+    },
     smooth: {curve: choice('Speed', 'Slows Down', 'Soft Start', 'Even')},
     spring: {bounce: percent('Bounce', 50, 0, 200, 10)},
     stretch: {
@@ -113,6 +141,14 @@ export const OPTIONS = {
     },
 };
 
+/**
+ * What a component has as automatic instead of the value of the effect: a
+ * screen is bigger than a window and wants less movement.
+ */
+const AUTOMATIC_FOR = {
+    apps: {zoom: {size: 88}, pop: {size: 82, bounce: 40}, slide: {distance: 14}, drop: {distance: 14}},
+};
+
 /** percent of 'Bounce' in pop and spring at which a curve is the usual one */
 export const PLAIN_BOUNCE = 50;
 
@@ -132,9 +168,10 @@ export const automatic = ({auto}, strength) => typeof auto === 'function' ? auto
 const pathOf = (component, id, name) => `${component}/${id}/${name}`;
 const stored = settings => settings.get_value(OPTIONS_KEY).deepUnpack();
 
-/** all options at their automatic value */
-export const automaticOptions = (id, strength = 5) =>
-    Object.fromEntries(optionsOf(id).map(([name, option]) => [name, automatic(option, strength)]));
+/** all options at their automatic value, in a component if it has its own */
+export const automaticOptions = (id, strength = 5, component) =>
+    Object.fromEntries(optionsOf(id).map(([name, option]) =>
+        [name, AUTOMATIC_FOR[component]?.[id]?.[name] ?? automatic(option, strength)]));
 
 /**
  * The options of one effect as they are now.
@@ -145,7 +182,7 @@ export const automaticOptions = (id, strength = 5) =>
  * @returns {Object<string, number>} option -> value, always within its range
  */
 export function readOptions(settings, component, id) {
-    const options = automaticOptions(id, settings.get_int('fx-move-strength'));
+    const options = automaticOptions(id, settings.get_int('fx-move-strength'), component);
     const own = stored(settings);
     for (const [name, {min, max}] of optionsOf(id)) {
         const value = own[pathOf(component, id, name)];

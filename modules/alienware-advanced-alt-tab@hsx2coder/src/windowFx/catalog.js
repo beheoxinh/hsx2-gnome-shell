@@ -10,6 +10,8 @@
  *             how far, percent
  *   shader  - class of effect in shaders.js, driven by progress
  *   lamp    - magic lamp mesh towards the panel icon
+ *   icons   - for the Show Apps screen only: id of a motion of iconMotion.js,
+ *             that every icon of the grid plays on its own
  * Entering plays gone -> window, leaving plays window -> gone. `time` is the
  * duration in ms when the user leaves it on automatic. `uses` names the shared
  * options that change the effect: grain (particle size), shape (of the
@@ -118,6 +120,13 @@ export const EFFECTS = {
     blinds: {enter: 'Open the blinds', leave: 'Close the blinds', time: 600, shader: 'blinds'},
     roll: {enter: 'Roll out', leave: 'Roll up', time: 600, shader: 'roll'},
     lamp: {enter: 'Magic lamp', leave: 'Magic lamp', time: 450, lamp: true},
+    // Show Apps only: the icons of the grid come one after another
+    cascade: {enter: 'Cascade', leave: 'Cascade', time: 560, icons: 'cascade'},
+    rain: {enter: 'Rain', leave: 'Rain', time: 700, icons: 'rain'},
+    fountain: {enter: 'Fountain', leave: 'Fountain', time: 600, icons: 'fountain'},
+    cards: {enter: 'Flip cards', leave: 'Flip cards', time: 600, icons: 'cards'},
+    wave: {enter: 'Waves', leave: 'Waves', time: 560, icons: 'wave'},
+    twirl: {enter: 'Twirl', leave: 'Twirl', time: 600, icons: 'twirl'},
     // maximize only: the window goes from one size to another
     smooth: {resize: 'Smooth', time: 300, resizeMode: ({curve}) => RESIZE_CURVES[curve]},
     spring: {resize: 'Spring', time: 350, resizeMode: 'EASE_OUT_BACK'},
@@ -138,6 +147,14 @@ export const EFFECTS = {
 
 const WINDOW_EFFECTS = [
     'fade', 'zoom', 'pop', 'slide', 'drop', 'fold', 'flip', 'swing', 'tip', 'blinds', 'roll',
+    'dissolve', 'burn', 'dust', 'smoke', 'scatter', 'vortex', 'shatter', 'mosaic', 'hexagons', 'melt',
+    'ripple', 'portal', 'scan', 'matrix', 'glitch', 'tube',
+];
+
+/** what the Show Apps screen offers: its own icon effects, then those of a window that suit a screen */
+const APPS_EFFECTS = [
+    'cascade', 'rain', 'fountain', 'cards', 'wave', 'twirl',
+    'lamp', 'fade', 'zoom', 'pop', 'slide', 'drop', 'fold', 'flip', 'swing', 'tip', 'blinds', 'roll',
     'dissolve', 'burn', 'dust', 'smoke', 'scatter', 'vortex', 'shatter', 'mosaic', 'hexagons', 'melt',
     'ripple', 'portal', 'scan', 'matrix', 'glitch', 'tube',
 ];
@@ -173,6 +190,11 @@ export const COMPONENTS = {
     move: {
         key: 'fx-move', effectKey: 'fx-move-effect',
         label: 'move', effects: ['wobbly', 'pendulum', 'tilt', 'lift', 'rubber', 'trail', 'sparks'],
+    },
+    // `closeKey`: whether the effect also plays, the other way, when it closes
+    apps: {
+        key: 'fx-apps', effectKey: 'fx-apps-effect', timeKey: 'fx-apps-time', closeKey: 'fx-apps-close',
+        label: 'enter', effects: APPS_EFFECTS,
     },
 };
 

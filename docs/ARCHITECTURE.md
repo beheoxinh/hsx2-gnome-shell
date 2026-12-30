@@ -17,6 +17,7 @@ Suite load 9 module, mỗi module một chức năng. Ownership cứng:
 | `workspaceSwitcherPopup`, `overview`, `windowMenu`, OSD | `alienware-gnome-customizer-manager` | import `API` trực tiếp |
 | `WindowIcon._init`, `SwitcherPopup.show` | `alienware-advanced-alt-tab` | import `AltTabApi` |
 | hiệu ứng mở/đóng/thu nhỏ/phóng to/kéo cửa sổ (`Main.wm._minimizing`, `_mapping`…) | `alienware-advanced-alt-tab` (`src/windowFx/`) | DING chỉ kết thúc `_mapping` của cửa sổ desktop của chính nó; Windows FX bỏ qua các cửa sổ đó |
+| hiệu ứng Show Apps (`ControlsManagerLayout._getAppDisplayBoxForState`, chỉ trên object của overview) | `alienware-advanced-alt-tab` (`src/windowFx/appGrid.js`) | ai cần bọc tiếp hàm này thì gọi hàm đang có; Windows FX tắt thì chỉ trả lại nếu chưa ai bọc đè |
 | dash visibility / dash icon size | `alienware-dash-to-panel` | import `DashApi` |
 
 Không còn `Extension.lookupByUUID` nào trong suite: trước đó có 5 chỗ, và mỗi
@@ -238,7 +239,7 @@ Mỗi module giữ schema ID gốc (từ standalone extension gốc) để tươ
 | **Indicators** | *wrapper* | indicators-appindicator(10), capsnum-touchpad(6) | paths giữ nguyên gốc | 16 |
 | Desktop Icons | `org.gnome.shell.extensions.ding` | ding.gschema.xml | `/org/gnome/shell/extensions/ding/` | 22 |
 | AATWS | `org.gnome.shell.extensions.advanced-alt-tab-window-switcher` | advanced-alt-tab-window-switcher.gschema.xml | `/org/gnome/shell/extensions/advanced-alt-tab-window-switcher/` | 111 |
-| Windows FX (trong AATWS) | `org.gnome.shell.extensions.windows-fx` | windows-fx.gschema.xml | `/org/gnome/shell/extensions/windows-fx/` | 28 |
+| Windows FX (trong AATWS) | `org.gnome.shell.extensions.windows-fx` | windows-fx.gschema.xml | `/org/gnome/shell/extensions/windows-fx/` | 33 |
 | Window Sizing (trong AATWS) | `org.gnome.shell.extensions.window-sizing` | window-sizing.gschema.xml | `/org/gnome/shell/extensions/window-sizing/` | 3 |
 | Just Perfection | `org.gnome.shell.extensions.just-perfection` | just-perfection.gschema.xml | `/org/gnome/shell/extensions/just-perfection/` | 0 — all keys distributed |
 | Notification Config (subsystem in GCM) | `org.gnome.shell.extensions.notification-configurator` | notification-configurator.gschema.xml | `/org/gnome/shell/extensions/notification-configurator/` | 14 |

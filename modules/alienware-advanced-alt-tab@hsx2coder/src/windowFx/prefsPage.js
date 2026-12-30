@@ -25,8 +25,9 @@ const ACTIONS = [
     ['minimize', 'Minimizing', 'window-minimize-symbolic'],
     ['restore', 'Restoring', 'window-restore-symbolic'],
     ['maximize', 'Maximizing', 'window-maximize-symbolic'],
-    ['move', 'Moving', 'view-app-grid-symbolic'],
+    ['move', 'Moving', 'input-mouse-symbolic'],
 ];
+const APPS = ['apps', 'Show Apps', 'view-app-grid-symbolic'];
 const FOCUS = ['focus', 'Focused Window', 'focus-windows-symbolic'];
 
 /** components without a choice of effects: their switch, and what the row tells about them */
@@ -102,7 +103,7 @@ export function buildWindowFxPage(settings, _) {
 
     group('', null, [
         switchRow(settings, 'fx-enabled', _('Windows FX'),
-            _('Effects for opening, closing, minimizing, maximizing and moving windows, and a glow around the focused one')),
+            _('Effects for opening, closing, minimizing, maximizing and moving windows, for the Show Apps screen, and a glow around the focused window')),
     ]);
     group(_('Effects'), _('Customize shows the effect playing, with its duration and other options. Switch an action off to keep the GNOME animation.'),
         ACTIONS.map(action => actionRow(settings, action, _)));
@@ -111,6 +112,9 @@ export function buildWindowFxPage(settings, _) {
         _('Use the opening and closing effects for dialogs too'));
     settings.bind('fx-enabled', dialogs, 'sensitive', GET);
     group('', null, [dialogs]);
+
+    group(_('Show Apps'), _('The list of all apps. The icons can come one after another, or the whole list can play an effect. Closing it is never longer than GNOME takes to close.'),
+        [actionRow(settings, APPS, _)]);
 
     group(_('Focus'), _('A glow shows which window has the focus. Maximized and fullscreen windows have none.'),
         [actionRow(settings, FOCUS, _)]);

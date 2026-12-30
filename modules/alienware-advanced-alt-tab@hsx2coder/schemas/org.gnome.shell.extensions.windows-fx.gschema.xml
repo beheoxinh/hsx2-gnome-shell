@@ -102,6 +102,27 @@
       <summary>Strength of the move effect</summary>
       <description>1 is barely there, 10 is wild.</description>
     </key>
+    <key name="fx-apps" type="b">
+      <default>true</default>
+      <summary>Effect for the Show Apps screen</summary>
+      <description>Plays when the list of apps opens, and, with fx-apps-close, when it closes. Off leaves it to GNOME.</description>
+    </key>
+    <key name="fx-apps-effect" type="s">
+      <default>'cascade'</default>
+      <summary>Which effect the Show Apps screen uses</summary>
+      <description>An id from src/windowFx/catalog.js. An unknown id leaves the screen to GNOME.</description>
+    </key>
+    <key name="fx-apps-time" type="i">
+      <default>0</default>
+      <range min="0" max="3000"/>
+      <summary>Duration of the Show Apps effect, ms</summary>
+      <description>0 uses the duration that suits the effect. When the screen closes it is cut to what is left of GNOME's own animation.</description>
+    </key>
+    <key name="fx-apps-close" type="b">
+      <default>true</default>
+      <summary>Also play the Show Apps effect when it closes</summary>
+      <description>The same effect the other way round. Off lets GNOME slide the screen away.</description>
+    </key>
     <key name="fx-focus" type="b">
       <default>true</default>
       <summary>Glow around the focused window</summary>

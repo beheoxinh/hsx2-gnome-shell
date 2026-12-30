@@ -16,7 +16,7 @@ import Gtk from 'gi://Gtk';
 import {COMPONENTS, EFFECTS, chosenEffect} from './catalog.js';
 import {OPTIONS_KEY, optionsOf} from './options.js';
 import {PREVIEW_BUS_NAME, PREVIEW_IFACE, PREVIEW_PATH} from './previewApi.js';
-import {choiceGrid, colorRows, follow, numberRow, optionRow} from './prefsRows.js';
+import {choiceGrid, colorRows, follow, numberRow, optionRow, switchRow} from './prefsRows.js';
 
 const PREVIEW_WIDTH = 592;
 const PREVIEW_HEIGHT = 333;
@@ -125,7 +125,13 @@ function effectWidgets(settings, name, _) {
         [{id: 'left', label: _('Left')}, {id: 'right', label: _('Right')}]);
 
     const details = new Adw.PreferencesGroup();
-    [amount, grain, shape, direction].forEach(row => details.add(row));
+    amount.subtitle = '';
+    details.add(amount);
+    if (COMPONENTS[name].closeKey) {
+        details.add(switchRow(settings, COMPONENTS[name].closeKey, _('Also When It Closes'),
+            _('The same effect the other way round. Off lets GNOME slide it away. It is never longer than GNOME takes to close')));
+    }
+    [grain, shape, direction].forEach(row => details.add(row));
     const light = new Adw.PreferencesGroup({
         title: _('Light'), description: _('Shared by all effects made of light and the glow of the focused window'),
     });

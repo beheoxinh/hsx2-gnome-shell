@@ -6,6 +6,9 @@
  * `onDone` runs once when the effect has ended or was interrupted. The actor
  * is then without effects but still in its end state; what happens to it
  * (hide, destroy, reset) is up to the caller, before the next frame.
+ *
+ * An effect can also go on from where another one was left, for the Show Apps
+ * screen that is closed again while it opens: see `resume` of enter() and leave().
  */
 
 import Clutter from 'gi://Clutter';
@@ -22,6 +25,11 @@ import {createShader} from './shaders.js';
 const EFFECT_NAME = 'hsx-fx';
 const LINEAR = Clutter.AnimationMode.LINEAR;
 const FADE = Clutter.AnimationMode.EASE_OUT_QUAD;
+/** the properties an effect with a `state` moves, and the name of the transition of a shader effect */
+const STATE_PROPS = ['opacity', 'scale-x', 'scale-y', 'translation-x', 'translation-y', 'rotation-angle-z'];
+const PROGRESS = `@effects.${EFFECT_NAME}.progress`;
+/** shortest time of an effect that goes on from the middle, ms */
+const MIN_RESUMED = 90;
 
 /**
  * From nothing to the plain actor.
@@ -33,29 +41,65 @@ const FADE = Clutter.AnimationMode.EASE_OUT_QUAD;
  * @param {Function} env.lampTarget - () => [icon, monitor], rectangles in the
  *   coordinates of the actor's parent
  * @param {Function} env.onDone - see above
+ * @param {number} [env.seed] - the random seed of a shader effect, to play the
+ *   same particles again when an effect goes on from the middle
+ * @param {{gone: number}|null} [resume] - see leave()
  */
-export function enter(actor, {effect, time, options}, env) {
+export function enter(actor, {effect, time, options}, env, resume = null) {
     actor.set_pivot_point(0.5, 0.5);
     if (!effect.state) {
-        actor.set({...REST, opacity: 255});
-        progress(actor, parts(actor, effect, options, env), [1, 0], time, env.onDone);
+        if (!resume)
+            actor.set({...REST, opacity: 255});
+        progress(actor, parts(actor, effect, options, env), [resume?.gone ?? 1, 0], left(time, resume?.gone), env.onDone);
         return;
     }
-    actor.set({...actorProps(effect.state(options), actor.get_size()), opacity: 0});
-    ease(actor, REST, 255, time, effect.enterMode, options, env.onDone);
+    if (!resume)
+        actor.set({...actorProps(effect.state(options), actor.get_size()), opacity: 0});
+    ease(actor, REST, 255, left(time, resume?.gone), effect.enterMode, options, env.onDone);
 }
 
-/** From the plain actor to nothing. Parameters as for enter(). */
-export function leave(actor, {effect, time, options}, env) {
+/**
+ * From the plain actor to nothing. Parameters as for enter().
+ *
+ * @param {{gone: number}|null} [resume] - how far from the plain actor it is
+ *   now, 0 to 1: it goes on from there, over what is left of `time`
+ */
+export function leave(actor, {effect, time, options}, env, resume = null) {
     actor.set_pivot_point(0.5, 0.5);
-    actor.set({...REST, opacity: 255});
+    if (!resume)
+        actor.set({...REST, opacity: 255});
     if (!effect.state) {
-        progress(actor, parts(actor, effect, options, env), [0, 1], time, env.onDone);
+        progress(actor, parts(actor, effect, options, env), [resume?.gone ?? 0, 1], left(time, 1 - (resume?.gone ?? 0)), env.onDone);
         return;
     }
     const state = effect.leaveState ?? effect.state;
-    ease(actor, actorProps(state(options), actor.get_size()), 0, time, effect.leaveMode, options, env.onDone);
+    ease(actor, actorProps(state(options), actor.get_size()), 0, left(time, resume ? 1 - resume.gone : 1),
+        effect.leaveMode, options, env.onDone);
 }
+
+/**
+ * How far from the plain actor an effect of enter() or leave() is, 0 to 1,
+ * while it runs. 0 when none does.
+ */
+export function gone(actor) {
+    const effect = actor.get_effect(EFFECT_NAME);
+    if (effect)
+        return effect.progress;
+    return actor.get_transition('opacity') ? 1 - actor.opacity / 255 : 0;
+}
+
+/**
+ * Stop an effect of enter() or leave() where it is: no more frames of it. The
+ * actor keeps the look it has; its `onDone` is called before this returns,
+ * so a caller that does not want it sets its own flag first.
+ */
+export function halt(actor) {
+    for (const name of [PROGRESS, ...STATE_PROPS])
+        actor.remove_transition(name);
+}
+
+/** the time for the part of the way that is left, `share` of it, 1 when it starts anew */
+const left = (time, share = 1) => share === 1 ? time : Math.max(MIN_RESUMED, Math.round(time * share));
 
 /**
  * From one size to another. The actor has its new size already and is scaled
@@ -180,21 +224,21 @@ function progress(actor, effects, [from, to], duration, onDone) {
 }
 
 /** the Clutter effects of a catalog entry, the one with the progress last */
-function parts(actor, {lamp, shader}, options, {settings, lampTarget}) {
+function parts(actor, {lamp, shader}, options, {settings, lampTarget, seed}) {
     if (!lamp)
-        return shaderParts(actor, shader, options, settings);
+        return shaderParts(actor, shader, options, settings, seed);
     const [icon, monitor] = lampTarget();
     const win = {x: actor.x, y: actor.y, width: actor.width, height: actor.height};
     return [new MagicLampEffect(win, icon, lampSide(icon, monitor), options.bend)];
 }
 
-function shaderParts(actor, name, options, settings) {
+function shaderParts(actor, name, options, settings, seed = Math.floor(Math.random() * 1000)) {
     const {effect, room} = createShader(name, actor.width, actor.height, {
         grain: settings.get_int('fx-particle-size'),
         square: settings.get_string('fx-particle-shape') === 'square',
         color: lightColor(settings),
         direction: settings.get_string('fx-dust-direction'),
-        seed: Math.floor(Math.random() * 1000),
+        seed,
     }, options);
     return room ? [room, effect] : [effect];
 }

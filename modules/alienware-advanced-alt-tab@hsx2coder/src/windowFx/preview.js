@@ -14,6 +14,7 @@ import St from 'gi://St';
 
 import {chosenEffect} from './catalog.js';
 import {GlowFrame, GlowTextures} from './glowFrame.js';
+import {LEAVE_CAP, Play} from './gridFx.js';
 import {startMove} from './moveEffects.js';
 import {enter, leave, resize} from './player.js';
 import {PREVIEW_PATH, PREVIEW_XML} from './previewApi.js';
@@ -31,6 +32,16 @@ const WINDOW = 'background-color: #fafafa; border-radius: 14px; border: 1px soli
 const HERO = 'background-gradient-direction: horizontal; background-gradient-start: #3584e4; background-gradient-end: #9141ac; color: #ffffff; font-size: 30px; font-weight: bold;';
 const TEXT = 'color: #3d3846; font-size: 20px; padding: 18px 28px;';
 const LOREM = 'The quick brown fox jumps over the lazy dog.\n'.repeat(5).trim();
+// the Show Apps screen
+const APP_COLORS = [
+    '#3584e4', '#33d17a', '#f6d32d', '#ff7800', '#e01b24', '#9141ac', '#865e3c', '#62a0ea', '#57e389',
+    '#f8e45c', '#ffa348', '#ed333b', '#c061cb', '#b5835a', '#99c1f1', '#8ff0a4', '#f9f06b', '#ffbe6f',
+];
+const APP_COLUMNS = 6;
+const APP_ROWS = 3;
+const APP_ICON = 76;
+const SEARCH = 'background-color: rgba(255, 255, 255, 0.16); border-radius: 22px;';
+const APP_LABEL = 'color: #ffffff; font-size: 17px;';
 
 function place(actor, {x, y, width, height}) {
     actor.set_position(x, y);
@@ -55,6 +66,29 @@ function sampleWindow(rect) {
     return window;
 }
 
+/**
+ * The Show Apps screen: a grid of icons in a box that has the size of the grid.
+ * @returns {{box: St.Widget, items: St.Widget[], cols: number}}
+ */
+function sampleGrid({x, y, width, height}) {
+    const box = new St.Widget({x, y, width, height});
+    const [cellW, cellH] = [width / APP_COLUMNS, height / APP_ROWS];
+    const items = APP_COLORS.slice(0, APP_COLUMNS * APP_ROWS).map((color, i) => {
+        const item = new St.BoxLayout({vertical: true, width: Math.round(cellW), height: Math.round(cellH)});
+        item.set_position(Math.round((i % APP_COLUMNS) * cellW), Math.round(Math.floor(i / APP_COLUMNS) * cellH));
+        const icon = new St.Widget({
+            width: APP_ICON, height: APP_ICON, x_align: Clutter.ActorAlign.CENTER, y_expand: false,
+            style: `background-color: ${color}; border-radius: 20px;`,
+        });
+        item.add_child(new St.Widget({height: Math.round((cellH - APP_ICON - 26) / 2)}));
+        item.add_child(icon);
+        item.add_child(new St.Label({text: `App ${i + 1}`, style: APP_LABEL, x_align: Clutter.ActorAlign.CENTER}));
+        box.add_child(item);
+        return item;
+    });
+    return {box, items, cols: APP_COLUMNS};
+}
+
 class Stage {
     /**
      * @param {Gio.Settings} settings - Windows FX settings
@@ -72,6 +106,9 @@ class Stage {
         this._move = null;
         // grows with every halt: what waits for an older number never goes on
         this._run = 0;
+        // the Show Apps screen that is shown, and the play on it
+        this._grid = null;
+        this._play = null;
 
         this.root = new St.Widget({x, y, width, height, style: WALLPAPER, clip_to_allocation: true});
         this._desktop = new Clutter.Actor({scale_x: SCALE, scale_y: SCALE});
@@ -79,10 +116,15 @@ class Stage {
 
         const [w, h] = [width / SCALE, height / SCALE];
         this._monitor = {x: 0, y: 0, width: w, height: h};
+        this._button = null;
         this._maximized = {x: 0, y: 0, width: w, height: h - PANEL_HEIGHT};
         this._normal = {
             x: Math.round(w * 0.19), y: Math.round(h * 0.12),
             width: Math.round(w * 0.62), height: Math.round(h * 0.66),
+        };
+        this._appGrid = {
+            x: Math.round(w * 0.1), y: Math.round(h * 0.15),
+            width: Math.round(w * 0.8), height: Math.round(h * 0.7 - PANEL_HEIGHT * 0.6),
         };
         this._addPanel(w, h);
         this._windows = new Clutter.Actor();
@@ -106,6 +148,19 @@ class Stage {
     _addPanel(width, height) {
         const y = height - PANEL_HEIGHT;
         const panel = new St.Widget({x: 0, y, width, height: PANEL_HEIGHT, style: PANEL});
+        if (this._component === 'apps') {
+            // the button of the screen, at the end of the panel where it is in GNOME, and a search field above the grid
+            const button = new St.Icon({
+                icon_name: 'view-app-grid-symbolic', icon_size: ICON_SIZE,
+                style: 'color: #ffffff;',
+            });
+            button.set_position(24, (PANEL_HEIGHT - ICON_SIZE) / 2);
+            panel.add_child(button);
+            this._button = {x: 24, y: y + (PANEL_HEIGHT - ICON_SIZE) / 2, width: ICON_SIZE, height: ICON_SIZE};
+            const search = new St.Widget({style: SEARCH});
+            place(search, {x: width * 0.32, y: height * 0.045, width: width * 0.36, height: 44});
+            this._desktop.add_child(search);
+        }
         const step = ICON_SIZE + 20;
         const left = (width - step * ICONS.length + 20) / 2;
         const icons = ICONS.map((color, i) => ({
@@ -119,7 +174,7 @@ class Stage {
         this._desktop.add_child(panel);
         // the lamp goes to the last one, so that its bend shows
         const {x, y: iconY} = icons.at(-1);
-        this._icon = {x, y: y + iconY, width: ICON_SIZE, height: ICON_SIZE};
+        this._icon = this._button ?? {x, y: y + iconY, width: ICON_SIZE, height: ICON_SIZE};
     }
 
     /** play from the start, over and over while the settings window has the focus */
@@ -171,6 +226,9 @@ class Stage {
     _removeWindows() {
         this._move?.remove();
         this._move = null;
+        this._play?.reset();
+        this._play = null;
+        this._grid = null;
         // the end of an effect may touch both windows it runs on
         const windows = this._windows.get_children();
         windows.forEach(actor => actor.remove_all_transitions());
@@ -181,7 +239,12 @@ class Stage {
     /** a fresh one each time: nothing can be left over from the last effect */
     _newWindow() {
         this._removeWindows();
-        this._window = sampleWindow(this._normal);
+        if (this._component === 'apps') {
+            this._grid = sampleGrid(this._appGrid);
+            this._window = this._grid.box;
+        } else {
+            this._window = sampleWindow(this._normal);
+        }
         this._windows.add_child(this._window);
     }
 
@@ -220,6 +283,48 @@ class Stage {
                 lampTarget: () => [this._icon, this._monitor],
                 onDone,
             });
+        });
+    }
+
+    /** the Show Apps screen opens, stays, and goes away as GNOME has it do */
+    async apps() {
+        const {box} = this._grid;
+        box.hide();
+        await this.wait(300);
+        await this._playGrid(false);
+        await this.wait(1100);
+        if (this._settings.get_boolean('fx-apps-close')) {
+            await this._playGrid(true);
+            box.hide();
+        } else {
+            box.hide();
+        }
+        await this.wait(600);
+    }
+
+    _playGrid(leaving) {
+        return this._until(onDone => {
+            const pick = chosenEffect(this._settings, 'apps');
+            if (!pick)
+                return;
+            const {box, items, cols} = this._grid;
+            const [bx, by] = [box.x, box.y];
+            const timed = {...pick, time: leaving ? Math.min(pick.time, LEAVE_CAP) : pick.time};
+            box.show();
+            this._play?.reset();
+            const play = new Play({
+                box, items, cols,
+                points: items.map(item => [bx + item.x + item.width / 2, by + item.y + item.height / 2]),
+                origin: [this._icon.x + this._icon.width / 2, this._icon.y + this._icon.height / 2],
+                lampTarget: () => [this._icon, this._monitor],
+            }, timed, {settings: this._settings, leaving, onDone: () => {
+                if (!leaving)
+                    play.reset();
+                onDone();
+            }});
+            this._play = play;
+            if (!play.start())
+                onDone();
         });
     }
 
@@ -326,6 +431,7 @@ const CYCLES = {
     maximize: stage => stage.maximize(),
     move: stage => stage.drag(),
     focus: stage => stage.focus(),
+    apps: stage => stage.apps(),
 };
 
 export class EffectPreview {
