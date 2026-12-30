@@ -18,6 +18,12 @@ import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 
 // a whole screen needs more than a menu: at the default 30, GNOME's lock screen (90)
 const BLUR_FACTOR = 3;
+// A wallpaper drawn exactly as it is came out of the blur empty on one monitor,
+// in most openings and not all: the overview was plain there. Scaled by this
+// much it never did. Probably because Mutter then paints all of it, not only what
+// lies on the view being painted, while the blur takes its picture once and
+// keeps it (measured on Mutter 50, the reason not read in its source).
+const NOT_AS_IT_IS = 1.001;
 
 export class OverviewBackdrop {
     #layer = null; // bottom child of the overview group
@@ -69,6 +75,8 @@ export class OverviewBackdrop {
             holder._hsx2Still = true;
             const blur = new Shell.BlurEffect({mode: Shell.BlurMode.ACTOR, brightness: 1});
             holder.add_effect(blur);
+            // every actor the manager makes, one per change of wallpaper
+            holder.connect('child-added', (_holder, actor) => actor.set_scale(NOT_AS_IT_IS, NOT_AS_IT_IS));
             this.#managers.push(new Background.BackgroundManager(
                 {container: holder, monitorIndex, controlPosition: false}));
             const shade = new St.Widget({x, y, width, height});
