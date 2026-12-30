@@ -84,7 +84,11 @@ export class WindowFx {
             this._moves = null;
         }
         if (screen && !this._screen) {
-            this._screen = new AppScreenFx(this._settings, {leaving: time => this._apps?.screenLeaves(time)});
+            this._screen = new AppScreenFx(this._settings, {
+                coming: on => this._apps?.screenComes(on),
+                came: () => this._apps?.screenCame(),
+                leaving: most => this._apps?.screenLeaves(most) ?? 0,
+            });
             this._screen.start();
         } else if (!screen && this._screen) {
             this._screen.stop();

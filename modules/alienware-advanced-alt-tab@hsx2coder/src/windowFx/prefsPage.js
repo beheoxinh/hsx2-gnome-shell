@@ -27,7 +27,7 @@ const ACTIONS = [
     ['maximize', 'Maximizing', 'window-maximize-symbolic'],
     ['move', 'Moving', 'input-mouse-symbolic'],
 ];
-/** the two parts of Show Apps, which play together */
+/** the two parts of Show Apps, which play one after the other */
 const SHOW_APPS = [
     ['appsScreen', 'Opening the Screen', 'view-fullscreen-symbolic'],
     ['apps', 'Icons and Grid', 'view-app-grid-symbolic'],
@@ -117,7 +117,7 @@ export function buildWindowFxPage(settings, _) {
     settings.bind('fx-enabled', dialogs, 'sensitive', GET);
     group('', null, [dialogs]);
 
-    group(_('Show Apps'), _('The list of all apps. The screen as a whole can come in from the desktop with an effect, and its icons can move on their own at the same time.'),
+    group(_('Show Apps'), _('The list of all apps. The screen as a whole can come in from the desktop with an effect, and its icons can then move on their own. Closing can have effects of its own.'),
         SHOW_APPS.map(action => actionRow(settings, action, _)));
 
     group(_('Focus'), _('A glow shows which window has the focus. Maximized and fullscreen windows have none.'),

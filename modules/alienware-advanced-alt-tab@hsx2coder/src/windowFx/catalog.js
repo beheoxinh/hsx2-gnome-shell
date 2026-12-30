@@ -194,6 +194,9 @@ const SCREEN_OWN = ['grow', 'circle', 'push', 'depth', 'lamp'];
  * What a user can switch on and off. `label` names the EFFECTS field with the
  * text for that direction. Without a `timeKey` the user decides how long.
  */
+/** the effect of the way out that is the one of the way in */
+export const SAME = 'same';
+
 export const COMPONENTS = {
     open: {
         key: 'fx-open', effectKey: 'fx-open-effect', timeKey: 'fx-open-time',
@@ -222,14 +225,17 @@ export const COMPONENTS = {
         key: 'fx-move', effectKey: 'fx-move-effect',
         label: 'move', effects: ['wobbly', 'pendulum', 'tilt', 'lift', 'rubber', 'trail', 'sparks'],
     },
-    // `closeKey`: whether the effect also plays, the other way, when it closes
+    // `closeKey`: whether an effect plays when it closes; `closeEffectKey`: which,
+    // SAME for the one of the way in the other way round
     appsScreen: {
         key: 'fx-apps-screen', effectKey: 'fx-apps-screen-effect', timeKey: 'fx-apps-screen-time',
-        closeKey: 'fx-apps-screen-close', label: 'enter', effects: [...SCREEN_OWN, ...WINDOW_EFFECTS],
+        closeKey: 'fx-apps-screen-close', closeEffectKey: 'fx-apps-screen-close-effect',
+        closeTimeKey: 'fx-apps-screen-close-time', label: 'enter', effects: [...SCREEN_OWN, ...WINDOW_EFFECTS],
         own: SCREEN_OWN,
     },
     apps: {
         key: 'fx-apps', effectKey: 'fx-apps-effect', timeKey: 'fx-apps-time', closeKey: 'fx-apps-close',
+        closeEffectKey: 'fx-apps-close-effect', closeTimeKey: 'fx-apps-close-time',
         label: 'enter', effects: APPS_EFFECTS,
     },
 };
@@ -244,6 +250,31 @@ export const COMPONENTS = {
  */
 export function pickEffect(settings, name) {
     return settings.get_boolean(COMPONENTS[name].key) ? chosenEffect(settings, name) : null;
+}
+
+/**
+ * As pickEffect(), for the way out of a component with a `closeKey`.
+ *
+ * With no time of its own it takes the time of the way in where it is the same
+ * effect, and else the time of the effect it is.
+ */
+export function pickClose(settings, name) {
+    const component = COMPONENTS[name];
+    return settings.get_boolean(component.key) && settings.get_boolean(component.closeKey)
+        ? chosenClose(settings, name) : null;
+}
+
+/** As pickClose(), but also for one that is switched off. */
+export function chosenClose(settings, name) {
+    const component = COMPONENTS[name];
+    const own = settings.get_string(component.closeEffectKey);
+    const id = own === SAME ? settings.get_string(component.effectKey) : own;
+    if (!component.effects.includes(id))
+        return null;
+    const effect = EFFECTS[id];
+    const time = settings.get_int(component.closeTimeKey) ||
+        own === SAME && settings.get_int(component.timeKey) || effect.time;
+    return {id, effect, time, options: readOptions(settings, name, id)};
 }
 
 /** As pickEffect(), but also for a component that is switched off. */

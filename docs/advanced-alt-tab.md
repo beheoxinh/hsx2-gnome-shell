@@ -175,7 +175,8 @@ Trang **Windows FX** có một hàng cho mỗi hành động: ô chọn hiệu �
 | Khôi phục | `fx-restore` | `fx-restore-effect` (lamp) | `fx-restore-time` |
 | Phóng to / trả về | `fx-maximize` | `fx-maximize-effect` (smooth) | `fx-maximize-time` |
 | Di chuyển | `fx-move` | `fx-move-effect` (wobbly) | — (`fx-move-strength` 1..10, mặc định 5) |
-| Show Apps | `fx-apps` | `fx-apps-effect` (cascade) | `fx-apps-time` (+ `fx-apps-close`, mục 8.7) |
+| Show Apps: cả màn hình | `fx-apps-screen` | `fx-apps-screen-effect` (grow) | `fx-apps-screen-time` (đóng: mục 8.8) |
+| Show Apps: biểu tượng | `fx-apps` | `fx-apps-effect` (cascade) | `fx-apps-time` (đóng: mục 8.8) |
 | Viền sáng cửa sổ đang focus | `fx-focus` | mục 8.6 | — |
 
 Thêm: `fx-dialogs` (áp cho cả hộp thoại, mặc định tắt), và các tùy chọn dùng chung, chỉ hiện ở hiệu ứng nào đọc tới: `fx-particle-size` (2..64 px), `fx-particle-shape` (circle/square), `fx-dust-direction` (left/right), màu ánh sáng `fx-focus-color` (chung với viền sáng, mục 8.6).
@@ -356,7 +357,7 @@ Giới hạn: cửa sổ bo góc quá khoảng 30 px, hoặc nhỏ hơn 64 px, d
 
 ### 8.7 Show Apps
 
-Màn hình danh sách app của GNOME (Show Apps). `src/windowFx/appGrid.js` điều khiển, `gridFx.js` chạy hiệu ứng lên các actor, `iconMotion.js` là phần toán (thứ tự, độ trễ, dáng lúc đầu của từng biểu tượng; có unit test). Cấu hình ở trang Windows FX, nhóm **Show Apps**: `fx-apps` (bật/tắt), `fx-apps-effect`, `fx-apps-time` (0 = thời lượng của hiệu ứng), `fx-apps-close` (hiệu ứng cả lúc đóng).
+Màn hình danh sách app của GNOME (Show Apps). `src/windowFx/appGrid.js` điều khiển, `gridFx.js` chạy hiệu ứng lên các actor, `iconMotion.js` là phần toán (thứ tự, độ trễ, dáng lúc đầu của từng biểu tượng; có unit test). Cấu hình ở trang Windows FX, nhóm **Show Apps**: `fx-apps` (bật/tắt), `fx-apps-effect`, `fx-apps-time` (0 = thời lượng của hiệu ứng), `fx-apps-close` (hiệu ứng cả lúc đóng), `fx-apps-close-effect`, `fx-apps-close-time` (mục 8.8).
 
 **GNOME làm gì.** `ControlsManagerLayout` tính chỗ của lưới app từ `_stateAdjustment`, nên lưới trượt từ dưới lên cùng lúc với cửa sổ và dash. Không có actor nào của lưới bị GNOME động tới, trừ vị trí do layout đặt.
 
@@ -418,6 +419,25 @@ nên biểu tượng cuối luôn xong đúng lúc hết thời lượng, bất 
 - Overview bị hủy lúc tắt shell: mọi tham chiếu bị bỏ mà không chạm vào actor (`_onDestroyed()`), nếu không GJS ghi cảnh báo `has been already disposed` lúc đóng.
 
 ---
+
+### 8.8 Chuyển cảnh cả màn hình Show Apps, và lúc đóng
+
+`src/windowFx/screenFx.js`: hiệu ứng trên cả `overviewGroup` khi đi **từ desktop thẳng vào lưới app** và khi rời lưới. Phía dưới là một `Clutter.Clone` của `window_group`. Màn overview cửa sổ, vuốt touchpad và ô tìm kiếm vẫn là của GNOME.
+
+**Cách gắn vào.** Bọc ba hàm trên đúng một object `ControlsManager`: `animateToOverview`, `animateFromOverview`, `gestureBegin`. Hàm gốc vẫn là thứ đặt trạng thái; GNOME được báo "xong" khi hiệu ứng kết thúc.
+
+**Thứ tự.** Hai hiệu ứng không chạy cùng lúc:
+
+- Mở: màn hình vào xong rồi biểu tượng mới hiện.
+- Đóng: biểu tượng đi trước (tối đa 300 ms) rồi màn hình mới đi (tối đa 600 ms). Người dùng tự đặt thời lượng đóng thì theo số đó (tối đa 1500 ms mỗi phần).
+
+**Hiệu ứng đóng riêng.** `*-close-effect` là `same` (mặc định: hiệu ứng mở chạy ngược) hoặc id một hiệu ứng khác; `*-close-time` 0 = tự động. `*-close` tắt thì lúc đóng là của GNOME.
+
+**Vuốt giữa lúc hiệu ứng đang chạy.** Bản đầu làm hỏng overview: hiệu ứng đóng không để lại transition nào cho `gestureBegin` cắt, nên vuốt lên lúc đang đóng cho ra `visible=false`, `shown=true`, modal vẫn giữ, log `Invalid overview shown transition from HIDING to SHOWN`, không mở lại được. GNOME gốc cùng thao tác: 12/12 đúng. Giờ `gestureBegin` kết thúc hiệu ứng trước rồi mới tới hàm gốc.
+
+**Watchdog.** Mỗi lượt có một timer (thời lượng + 1 s): không thấy hiệu ứng kết thúc thì kết thúc hộ và báo GNOME, ghi một dòng cảnh báo `[windows-fx]`.
+
+**Đo được** (headless, GPU Intel của máy, 1920×1200 logical scale 1,333 @240 Hz): 147–164 frame trong 700 ms đầu; GPU của cả một lượt (cửa sổ đo 2 s) 345–676 ms, GNOME gốc 161–185 ms với animation 250 ms; đứng yên ≤ 3 frame / 3 s. 70 lượt mở/đóng: 70/70 ảnh desktop được thu hồi, RSS 444 → 446 MB.
 
 ## 9. Window Sizing
 

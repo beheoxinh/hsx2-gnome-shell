@@ -13,10 +13,10 @@ import GLib from 'gi://GLib';
 import Graphene from 'gi://Graphene';
 import Gtk from 'gi://Gtk';
 
-import {COMPONENTS, EFFECTS, chosenEffect} from './catalog.js';
+import {COMPONENTS, EFFECTS, SAME, chosenClose, chosenEffect} from './catalog.js';
 import {OPTIONS_KEY, optionsOf} from './options.js';
 import {PREVIEW_BUS_NAME, PREVIEW_IFACE, PREVIEW_PATH} from './previewApi.js';
-import {choiceGrid, colorRows, follow, numberRow, optionRow, switchRow} from './prefsRows.js';
+import {choiceDropDown, choiceGrid, colorRows, follow, numberRow, optionRow, switchRow} from './prefsRows.js';
 
 const PREVIEW_WIDTH = 592;
 const PREVIEW_HEIGHT = 333;
@@ -26,10 +26,10 @@ const COLUMNS = 4;
 /** window heights: room for the options of most effects; the longest lists scroll */
 const HEIGHT = 1040;
 const SHORT = {maximize: 1050, move: 900, focus: 730};
-/** what the switch for the way out says, per component that has one */
+/** what the group for the way out says, per component that has one */
 const CLOSE_NOTES = {
-    appsScreen: 'The same effect the other way round, also over the desktop. Off leaves closing to GNOME. It takes 600 ms at most',
-    apps: 'The same effect the other way round. Off lets GNOME slide it away. It is never longer than GNOME takes to close',
+    appsScreen: 'The icons leave first, then the screen. “Same as opening” plays the effect above the other way round, in 600 ms at most unless a duration is set',
+    apps: 'Where the screen has a closing effect, the icons leave before it, in 300 ms at most unless a duration is set. Without one they are never longer than GNOME takes to close',
 };
 /**
  * The shell knows a new window a moment after GTK shows it, and after the
@@ -131,23 +131,55 @@ function effectWidgets(settings, name, _) {
     const details = new Adw.PreferencesGroup();
     amount.subtitle = '';
     details.add(amount);
-    if (COMPONENTS[name].closeKey) {
-        details.add(switchRow(settings, COMPONENTS[name].closeKey, _('Also When It Closes'), _(CLOSE_NOTES[name])));
-    }
     [grain, shape, direction].forEach(row => details.add(row));
     const light = new Adw.PreferencesGroup({
         title: _('Light'), description: _('Shared by all effects made of light and the glow of the focused window'),
     });
     colorRows(settings, 'fx-focus-color', _).forEach(row => light.add(row));
     const options = {grain, shape, direction, color: light};
-    follow(settings, [effectKey], details, () => {
+    const {closeEffectKey} = COMPONENTS[name];
+    follow(settings, closeEffectKey ? [effectKey, closeEffectKey] : [effectKey], details, () => {
         const effect = chosenEffect(settings, name)?.effect;
+        const closing = closeEffectKey ? chosenClose(settings, name)?.effect : null;
         for (const [option, widget] of Object.entries(options))
-            widget.visible = effect?.uses?.includes(option) ?? false;
+            widget.visible = [effect, closing].some(e => e?.uses?.includes(option));
         if (timeKey)
             amount.subtitle = _('In milliseconds, 0 is automatic (%d)').replace('%d', effect?.time ?? 0);
     });
-    return [...choices, details, ownOptions(settings, name, _), light];
+    const closing = closeEffectKey ? closeWidgets(settings, name, _) : [];
+    return [...choices, details, ownOptions(settings, name, _), ...closing, light];
+}
+
+/** the way out: whether it has an effect, which one, how long it takes and what belongs to it */
+function closeWidgets(settings, name, _) {
+    const {effects, closeKey, closeEffectKey, closeTimeKey, effectKey} = COMPONENTS[name];
+    const group = new Adw.PreferencesGroup({title: _('When It Closes'), description: _(CLOSE_NOTES[name])});
+    group.add(switchRow(settings, closeKey, _('Effect When It Closes'), _('Off leaves closing to GNOME')));
+
+    const row = new Adw.ActionRow({title: _('Closing Effect')});
+    const choice = choiceDropDown(settings, closeEffectKey, [{id: SAME, label: _('Same as opening')},
+        ...effects.map(id => ({id, label: _(EFFECTS[id].leave ?? EFFECTS[id].enter)}))]);
+    choice.update_property([Gtk.AccessibleProperty.LABEL], [_('Closing Effect')]);
+    row.add_suffix(choice);
+    group.add(row);
+
+    const time = numberRow(settings, closeTimeKey, _('Closing Duration'), '', [0, 1500, 50]);
+    group.add(time);
+    follow(settings, [closeKey, closeEffectKey, closeTimeKey, effectKey], group, () => {
+        row.sensitive = time.sensitive = settings.get_boolean(closeKey);
+        time.subtitle = _('In milliseconds, 0 is automatic (%d)').replace('%d', chosenClose(settings, name)?.effect.time ?? 0);
+    });
+
+    // of the same effect only what the way in does not show
+    const own = ownOptions(settings, name, _, {
+        pick: () => settings.get_boolean(closeKey) ? chosenClose(settings, name) : null,
+        keys: [effectKey, closeEffectKey, closeKey],
+        rows: pick => optionsOf(pick.id, 'leave').filter(([, {only}]) =>
+            only === 'leave' || pick.id !== settings.get_string(effectKey)),
+        title: pick => _(pick.effect.leave ?? pick.effect.enter),
+        note: _('For closing only'),
+    });
+    return [group, own];
 }
 
 /**
@@ -174,17 +206,24 @@ function effectChoices(settings, name, _) {
 }
 
 /** what belongs to the chosen effect alone */
-function ownOptions(settings, name, _) {
+function ownOptions(settings, name, _, of = null) {
     const {effectKey, label} = COMPONENTS[name];
-    const group = new Adw.PreferencesGroup({description: _('For this action only')});
+    const what = of ?? {
+        pick: () => chosenEffect(settings, name),
+        keys: [effectKey],
+        rows: pick => optionsOf(pick.id, label),
+        title: pick => _(pick.effect[label]),
+        note: _('For this action only'),
+    };
+    const group = new Adw.PreferencesGroup({description: what.note});
     let rows = [];
-    follow(settings, [effectKey], group, () => {
+    follow(settings, what.keys, group, () => {
         rows.forEach(({row}) => group.remove(row));
-        const pick = chosenEffect(settings, name);
-        rows = pick ? optionsOf(pick.id, label).map(([option, about]) =>
+        const pick = what.pick();
+        rows = pick ? what.rows(pick).map(([option, about]) =>
             optionRow(settings, [name, pick.id, option], about, _)) : [];
         rows.forEach(({row}) => group.add(row));
-        group.title = pick ? _(pick.effect[label]) : '';
+        group.title = pick ? what.title(pick) : '';
         group.visible = rows.length > 0;
     });
     // what is automatic may follow the strength

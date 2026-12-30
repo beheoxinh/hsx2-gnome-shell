@@ -123,6 +123,15 @@
       <summary>Also play the effect of the Show Apps screen when it goes</summary>
       <description>The same effect the other way round. Off lets GNOME leave as it does.</description>
     </key>
+    <key name="fx-apps-screen-close-effect" type="s">
+      <default>'same'</default>
+      <summary>Effect when it closes: an effect id, or same for the one of opening, the other way round</summary>
+    </key>
+    <key name="fx-apps-screen-close-time" type="i">
+      <range min="0" max="1500"/>
+      <default>0</default>
+      <summary>Time of the effect when it closes, ms; 0 is automatic</summary>
+    </key>
     <key name="fx-apps" type="b">
       <default>true</default>
       <summary>Effect for the icons and the grid of the Show Apps screen</summary>
@@ -143,6 +152,15 @@
       <default>true</default>
       <summary>Also play the Show Apps effect when it closes</summary>
       <description>The same effect the other way round. Off lets GNOME slide the screen away.</description>
+    </key>
+    <key name="fx-apps-close-effect" type="s">
+      <default>'same'</default>
+      <summary>Effect when it closes: an effect id, or same for the one of opening, the other way round</summary>
+    </key>
+    <key name="fx-apps-close-time" type="i">
+      <range min="0" max="1500"/>
+      <default>0</default>
+      <summary>Time of the effect when it closes, ms; 0 is automatic</summary>
     </key>
     <key name="fx-focus" type="b">
       <default>true</default>

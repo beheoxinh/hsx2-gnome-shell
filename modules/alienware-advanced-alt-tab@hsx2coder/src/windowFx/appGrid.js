@@ -17,6 +17,8 @@
  *     fingers.
  *   - When the screen is closed again while it opens, or the other way
  *     round, the effect goes back from where it is.
+ *   - Where the whole screen comes by an effect of its own (screenFx.js), the
+ *     icons wait for it to be there, and they go before it does.
  *
  * Nothing runs while the overview is not changing its state.
  */
@@ -28,7 +30,7 @@ import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import {ControlsState} from 'resource:///org/gnome/shell/ui/overviewControls.js';
 
 import {AppsButton, restPoint} from './appsButton.js';
-import {pickEffect} from './catalog.js';
+import {pickClose, pickEffect} from './catalog.js';
 import {Play} from './gridFx.js';
 import {needsPlaces} from './iconMotion.js';
 
@@ -53,6 +55,9 @@ export class AppGridFx {
         this._play = null;
         this._pick = null;
         this._points = null;
+        // the screen is on its way by itself, and the play that waits for it
+        this._waits = false;
+        this._pending = null;
         this._token = 0;
         this._dirty = false;
         this._button = new AppsButton();
@@ -122,23 +127,46 @@ export class AppGridFx {
     }
 
     /**
-     * The whole screen goes (screenFx.js), and GNOME moves its adjustment only
-     * at the end of that: the icons are told now.
-     *
-     * @param {number} time - ms of the effect of the screen
+     * @param {boolean} coming - the whole screen is about to come by itself
+     *   (screenFx.js): the icons come when it has
      */
-    screenLeaves(time) {
-        if (!this._started || this._destroyed || this._gesture || !this._shown)
+    screenComes(coming) {
+        this._waits = coming;
+    }
+
+    /** the screen is there, or was cut short: the icons come now */
+    screenCame() {
+        this._waits = false;
+        const pick = this._pending;
+        if (!pick || !this._started || this._destroyed)
             return;
+        this._pending = null;
+        this._guarded(() => this._run(pick, false, null));
+    }
+
+    /**
+     * The whole screen is about to go (screenFx.js), and GNOME moves its
+     * adjustment only at the end of that: the icons are told now, and go first.
+     *
+     * @param {number} most - ms they may take
+     * @returns {number} ms they take
+     */
+    screenLeaves(most) {
+        this._waits = false;
+        if (!this._started || this._destroyed || this._gesture || !this._shown)
+            return 0;
+        let time = 0;
         this._guarded(() => {
             this._shown = false;
-            this._begin(false, time);
+            // a time the user has set for it is theirs
+            time = this._begin(false, this._settings.get_int('fx-apps-close-time') || most);
         });
+        return time;
     }
 
     /** whether a play of this is going on or the grid is held */
     get busy() {
-        return this._hold || Boolean(this._play);
+        return this._hold || Boolean(this._play) || Boolean(this._pending);
     }
 
     /** the grid is kept at its place while an effect runs, and else as GNOME has it */
@@ -267,6 +295,7 @@ export class AppGridFx {
         const play = this._play;
         this._play = null;
         this._points = null;
+        this._pending = null;
         play?.reset();
         if (this._dirty && this._box && !this._destroyed) {
             this._box.opacity = 255;
@@ -280,8 +309,17 @@ export class AppGridFx {
     /**
      * @param {boolean} entering - the grid is shown, else it goes away
      * @param {number} [most] - ms an effect on the way out may take, else as much as GNOME takes
+     * @returns {number} ms of the play that has been started
      */
     _begin(entering, most = 0) {
+        if (this._pending) {
+            this._pending = null;
+            // the icons never came: they stay unseen and go with the screen
+            if (!entering) {
+                this._hold = true;
+                return 0;
+            }
+        }
         const previous = this._play;
         const token = ++this._token;
         let resume = null;
@@ -299,12 +337,18 @@ export class AppGridFx {
             if (!pick) {
                 // GNOME's own, and the grid is plain again when an effect had hidden it
                 this._abandon();
-                return;
+                return 0;
             }
             this._pick = pick;
         }
         const timed = {...pick, time: entering ? pick.time : this._leaveTime(pick.time, most)};
         this._hold = true;
+        if (entering && this._waits && !resume) {
+            this._pending = timed;
+            this._box.opacity = 0;
+            this._dirty = true;
+            return 0;
+        }
         if (entering && !resume && needsPlaces(pick.effect.icons, pick.options)) {
             // the places of the icons are known after the first allocation: nothing is shown till then
             this._box.opacity = 0;
@@ -313,18 +357,17 @@ export class AppGridFx {
                 if (token === this._token)
                     this._guarded(() => this._run(timed, !entering, null));
             }).catch(e => logError(e, '[windows-fx] Show Apps'));
-            return;
+            return timed.time;
         }
         this._run(timed, !entering, resume);
+        return this._play?.running ? timed.time : 0;
     }
 
     /** the effect to play, or null to leave it to GNOME */
     _choose(leaving) {
         if (!St.Settings.get().enable_animations)
             return null;
-        if (leaving && !this._settings.get_boolean('fx-apps-close'))
-            return null;
-        return pickEffect(this._settings, 'apps');
+        return (leaving ? pickClose : pickEffect)(this._settings, 'apps');
     }
 
     /** on the way out the grid is gone when the overview is: at the end of what GNOME has begun */

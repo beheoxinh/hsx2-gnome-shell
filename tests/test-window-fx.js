@@ -5,7 +5,7 @@ import GLib from 'gi://GLib';
 
 const DIR = 'modules/alienware-advanced-alt-tab@hsx2coder';
 const load = name => import(`file://${GLib.get_current_dir()}/${DIR}/src/windowFx/${name}.js`);
-const {COMPONENTS, EFFECTS, REST, actorProps, chosenEffect, pickEffect} = await load('catalog');
+const {COMPONENTS, EFFECTS, REST, SAME, actorProps, chosenEffect, pickClose, pickEffect} = await load('catalog');
 const {LAYERS, PROGRAMS, createParticles, extraUniforms, programOf} = await load('glsl');
 const {createLamp, lampSide} = await load('lamp');
 const {WobbleModel} = await load('wobble');
@@ -675,6 +675,21 @@ export function run({assert, assertEqual}) {
             assert(needsPlaces('cascade', {order: 6}), 'any effect from the button');
             assert(needsPlaces('rain', {order: 6}));
             assert(!needsPlaces('twirl', {order: 5}));
+        }],
+        ['closing Show Apps: the effect of the way in unless one of its own is chosen', () => {
+            for (const name of ['appsScreen', 'apps']) {
+                const {effectKey, timeKey, closeKey, closeEffectKey, closeTimeKey} = COMPONENTS[name];
+                assertEqual(defaultOf(closeEffectKey), SAME, `${name}: default`);
+                const same = pickClose(fakeSettings({[effectKey]: 'lamp', [timeKey]: 700}), name);
+                assertEqual(`${same.id} ${same.time}`, 'lamp 700', `${name}: same effect, same time`);
+                const own = pickClose(fakeSettings({[timeKey]: 700, [closeEffectKey]: 'dissolve'}), name);
+                assertEqual(`${own.id} ${own.time}`, `dissolve ${EFFECTS.dissolve.time}`, `${name}: its own time`);
+                const timed = pickClose(fakeSettings({[closeEffectKey]: 'dissolve', [closeTimeKey]: 900}), name);
+                assertEqual(timed.time, 900, `${name}: time set`);
+                assertEqual(pickClose(fakeSettings({[closeKey]: false}), name), null, `${name}: no way out`);
+                assertEqual(pickClose(fakeSettings({[COMPONENTS[name].key]: false}), name), null, `${name}: off`);
+                assertEqual(pickClose(fakeSettings({[closeEffectKey]: 'gone'}), name), null, `${name}: unknown`);
+            }
         }],
         ['icon plans: from the button, the icons that are far go in the direction of it', () => {
             const points = Array.from({length: 18}, (_, i) => [(i % 6) * 100, Math.floor(i / 6) * 100]);

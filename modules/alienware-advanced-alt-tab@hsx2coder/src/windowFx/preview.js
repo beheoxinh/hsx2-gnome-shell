@@ -12,7 +12,7 @@ import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
 import St from 'gi://St';
 
-import {chosenEffect} from './catalog.js';
+import {REST, chosenClose, chosenEffect} from './catalog.js';
 import {GlowFrame, GlowTextures} from './glowFrame.js';
 import {LEAVE_CAP, Play} from './gridFx.js';
 import {startMove} from './moveEffects.js';
@@ -341,12 +341,15 @@ class Stage {
 
     _playGrid(leaving) {
         return this._until(onDone => {
-            const pick = chosenEffect(this._settings, 'apps');
-            if (!pick)
+            const pick = (leaving ? chosenClose : chosenEffect)(this._settings, 'apps');
+            if (!pick) {
+                onDone();
                 return;
+            }
             const {box, items, cols} = this._grid;
             const [bx, by] = [box.x, box.y];
-            const timed = {...pick, time: leaving ? Math.min(pick.time, LEAVE_CAP) : pick.time};
+            const capped = leaving && !this._settings.get_int('fx-apps-close-time');
+            const timed = capped ? {...pick, time: Math.min(pick.time, LEAVE_CAP)} : pick;
             box.show();
             this._play?.reset();
             const play = new Play({
@@ -382,15 +385,21 @@ class Stage {
 
     _playScreen(leaving) {
         return this._until(onDone => {
-            const pick = chosenEffect(this._settings, 'appsScreen');
-            if (!pick)
+            const pick = (leaving ? chosenClose : chosenEffect)(this._settings, 'appsScreen');
+            if (!pick) {
+                onDone();
                 return;
+            }
             const screen = this._screen;
-            const timed = leaving ? {...pick, time: Math.min(pick.time, SCREEN_LEAVE_CAP)} : pick;
+            const capped = leaving && !this._settings.get_int('fx-apps-screen-close-time');
+            const timed = capped ? {...pick, time: Math.min(pick.time, SCREEN_LEAVE_CAP)} : pick;
             const {x, y, width, height} = this._icon;
             const centre = [x + width / 2, y + height / 2];
             const fromButton = pick.effect.from === 'button';
             screen.show();
+            // the way out may be another effect: what is behind starts from where it belongs
+            if (leaving)
+                this._behind.set({...REST, opacity: 255});
             behind(this._behind, timed, leaving);
             (leaving ? leave : enter)(screen, timed, {
                 settings: this._settings,
