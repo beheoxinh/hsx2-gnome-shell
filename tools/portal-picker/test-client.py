@@ -85,12 +85,11 @@ def uri(name):
 
 folder = {'current_folder': path_bytes(FILES)}
 
-# Click the only row. The path entry is not driven here: GTK's asynchronous
-# completion garbles synthetic typing.
+# Click the only item (default view is grid with thumbnails).
 open_request('OpenFile', 'open_clicked_file', dict(folder))
 if windows('open_clicked_file'):
     subprocess.run(['import', '-window', 'root', f'{SHOTS}/open.png'], check=True)
-    xdo('mousemove', '242', '95', 'click', '1')
+    xdo('mousemove', '260', '115', 'click', '1')
     xdo('key', 'alt+o')
     expect('open_clicked_file', 0, [uri('a.txt')])
 
@@ -237,9 +236,11 @@ pump(1.0)
 xdo('key', 'alt+p')
 expect('mouse_back', 0, [GLib.filename_to_uri(RICH, None)])
 
-# Row order in RICH: folders (made here, sub), then b.txt, c.md, pic.png.
-ROW = {'b.txt': 162, 'pic.png': 222}
+# Row order in RICH (list view): folders (made here, sub), then b.txt, c.md, pic.png.
+ROW = {'b.txt': 170, 'pic.png': 222}
 open_request('OpenFile', 'views', dict(rich))
+xdo('key', 'ctrl+1')
+pump(0.6)
 xdo('mousemove', '300', str(ROW['pic.png']), 'click', '1')
 shot('preview-image')
 xdo('mousemove', '300', str(ROW['b.txt']), 'click', '1')
@@ -266,7 +267,7 @@ typed('renamed')
 xdo('key', 'Return')
 pump(1.0)
 check('rename', os.path.exists(f'{RICH}/renamed.txt') and not os.path.exists(f'{RICH}/b.txt'))
-xdo('mousemove', '300', '192', 'click', '1')
+xdo('mousemove', '300', '206', 'click', '1')
 xdo('key', 'Delete')
 pump(1.5)
 shot('trashed')
@@ -311,14 +312,14 @@ expect('pref_view', 1)
 pump(1.0)
 check('view_change_is_remembered', "\nview='list'" in stored(), stored())
 
-prefer(remember_view='false', columns="['modified']")
+prefer(remember_view='false', view="'list'", columns="['modified']")
 open_request('OpenFile', 'pref_forget', dict(rich))
 shot('pref-columns')
 xdo('key', 'ctrl+2')
 xdo('key', 'Escape')
 expect('pref_forget', 1)
 pump(1.0)
-check('view_change_is_not_remembered', "\nview=" not in stored(), stored())
+check('view_change_is_not_remembered', "\nview='list'" in stored(), stored())
 
 # The bookmarks of Files are listed; a dialog may add one, never remove one.
 BOOKMARKS = f"{os.environ['XDG_CONFIG_HOME']}/gtk-3.0/bookmarks"
@@ -412,6 +413,36 @@ drag_uri_to_picker(rich_uri('sub/deep-note.txt'))
 shot('drop-file')
 xdo('key', 'alt+o')
 expect('drop_file', 0, [rich_uri('sub/deep-note.txt')])
+
+# Folder mode keeps files visible (dimmed) for reference without accepting them as folders.
+open_request('OpenFile', 'folder_shows_files', {'current_folder': path_bytes(f'{RICH}/sub'),
+                                                'directory': GLib.Variant('b', True),
+                                                'accept_label': GLib.Variant('s', '_Pick')})
+xdo('mousemove', '260', '145', 'click', '1')  # click dimmed deep-note.txt to preview it
+shot('folder-with-files')
+xdo('key', 'alt+p')
+expect('folder_shows_files', 0, [rich_uri('sub')])
+
+# Ctrl+Shift+C copies a file path and Ctrl+V jumps straight to it from another folder.
+open_request('OpenFile', 'paste_path', {'current_folder': path_bytes(f'{RICH}/sub')})
+xdo('mousemove', '260', '115', 'click', '1')
+xdo('key', 'ctrl+shift+c')
+pump(0.4)
+xdo('key', 'alt+Up')
+pump(0.6)
+xdo('key', 'ctrl+v')
+pump(0.8)
+xdo('key', 'alt+o')
+expect('paste_path', 0, [rich_uri('sub/deep-note.txt')])
+
+# Grid thumbnail zoom (Ctrl++ / Ctrl+-) updates and persists grid-icon-size.
+prefer(view="'grid'", grid_icon_size='96')
+open_request('OpenFile', 'grid_zoom', dict(rich))
+xdo('key', 'ctrl+plus')
+xdo('key', 'Escape')
+expect('grid_zoom', 1)
+pump(1.0)
+check('grid_zoom_persisted', '\ngrid-icon-size=112' in stored(), stored())
 
 print('FAILED:' if failures else 'ALL PASS', ' '.join(failures))
 sys.exit(1 if failures else 0)

@@ -1,8 +1,9 @@
 // Logic of the portal file picker (lib/filePicker/logic.js).
 import {
-    History, compareNames, complete, dropTarget, matchesQuery, nameError, parseBookmarks,
-    parseDroppedPaths, parseState, rememberFolder, resolvePath, serializeBookmarks,
-    splitTyped, startFolder, stemLength, terminalArgv, uniqueName,
+    History, compareNames, complete, describeFilter, dropTarget, isAllFilesFilter, matchesQuery,
+    nameError, parseBookmarks, parseDroppedPaths, parseState, rememberFolder, resolvePath,
+    serializeBookmarks, splitTyped, startFolder, stemLength, terminalArgv, uniqueName,
+    uniqueSidebarFolders,
 } from '../lib/filePicker/logic.js';
 
 export async function run({assert, assertEqual}) {
@@ -113,6 +114,33 @@ export async function run({assert, assertEqual}) {
             same(terminalArgv('/usr/bin/konsole', '/tmp/x'), ['/usr/bin/konsole', '--workdir', '/tmp/x']);
             same(terminalArgv('/usr/bin/wezterm', '/tmp/x'), ['/usr/bin/wezterm', 'start', '--cwd', '/tmp/x']);
             same(terminalArgv('/usr/bin/xterm', '/tmp/x'), ['/usr/bin/xterm']);
+        }],
+        ['describeFilter shows expected extensions and detects All Files', () => {
+            assert(isAllFilesFilter([]));
+            assert(isAllFilesFilter([[0, '*']]));
+            assert(isAllFilesFilter([[1, '*/*']]));
+            assert(!isAllFilesFilter([[0, '*.png']]));
+            same(describeFilter('Images', [[0, '*.png'], [1, 'image/jpeg'], [1, 'image/webp']]), {
+                label: 'Images (*.png, *.jpg, *.webp)',
+                shortPatterns: '*.png, *.jpg, *.webp',
+                fullPatterns: '*.png, *.jpg, *.webp',
+                allFiles: false,
+            });
+            assertEqual(describeFilter('Videos (*.mp4)', [[0, '*.mp4']]).label, 'Videos (*.mp4)');
+            assertEqual(describeFilter('', [[1, 'video/*'], [1, 'image/gif']]).label, 'video/*, *.gif');
+            assertEqual(describeFilter('Many', [
+                [0, '*.a'], [0, '*.b'], [0, '*.c'], [0, '*.d'], [0, '*.e'], [0, '*.f'],
+            ]).label, 'Many (*.a, *.b, *.c, *.d, +2)');
+            assert(describeFilter('All', [[0, '*']]).allFiles);
+        }],
+        ['uniqueSidebarFolders removes duplicates against bookmarks, Home and mounts', () => {
+            const dirs = new Set(['/home/u', '/home/u/Downloads', '/home/u/Work', '/mnt/data', '/home/u/Extra']);
+            same(uniqueSidebarFolders(
+                ['/home/u/Downloads', '/home/u/Work', '/mnt/data', '/home/u/Work', '/home/u/Gone', '/home/u/Extra'],
+                ['/home/u', '/home/u/Downloads', '/mnt/data'],
+                p => dirs.has(p),
+                4
+            ), ['/home/u/Work', '/home/u/Extra']);
         }],
     ];
 }

@@ -27,7 +27,7 @@
       <summary>Height of the picker window</summary>
     </key>
     <key name="view" type="s">
-      <default>'list'</default>
+      <default>'grid'</default>
       <summary>View of the files</summary>
       <description>list or grid.</description>
     </key>
@@ -50,8 +50,8 @@
       <description>Any of size, type and modified.</description>
     </key>
     <key name="grid-icon-size" type="i">
-      <range min="48" max="128"/>
-      <default>64</default>
+      <range min="48" max="160"/>
+      <default>96</default>
       <summary>Size of the icons in the grid view</summary>
     </key>
     <key name="show-hidden" type="b">
@@ -75,7 +75,7 @@
       <summary>Show Recent in the sidebar</summary>
     </key>
     <key name="show-recent-folders" type="b">
-      <default>true</default>
+      <default>false</default>
       <summary>Show recently used folders in the sidebar</summary>
     </key>
   </schema>

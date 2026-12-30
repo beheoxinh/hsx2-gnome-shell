@@ -26,13 +26,15 @@ const SHORTCUTS = [
     ['Ctrl+L, / or ~', 'Type a path, Tab completes'],
     ['Alt+Left, Alt+Right', 'Back, forward (also the mouse side buttons)'],
     ['Alt+Up, Backspace', 'Parent folder'],
-    ['Ctrl+1, Ctrl+2', 'List, grid'],
+    ['Ctrl+1, Ctrl+2', 'List, grid (thumbnails)'],
+    ['Ctrl++, Ctrl+-', 'Resize grid thumbnails'],
     ['Ctrl+H', 'Hidden files'],
     ['Ctrl+P', 'Preview pane'],
     ['Ctrl+D', 'Bookmark this folder (remove bookmarks in Files)'],
     ['Ctrl+Shift+N', 'New folder'],
     ['F2, Delete', 'Rename, move to the trash'],
     ['Ctrl+Shift+C', 'Copy the path'],
+    ['Ctrl+V', 'Go to a copied path'],
     ['Ctrl+Shift+T', 'Open a terminal here'],
     ['Ctrl+A', 'Select all'],
     ['Ctrl+Return', 'Accept'],
@@ -325,7 +327,7 @@ export function buildCustomPickerPage(settings, _) {
         switchRow(settings, 'sort-descending', _('Reverse Order'), _('Newest or largest first')),
         switchRow(settings, 'folders-first', _('Folders Before Files'), null),
         columnsRow(settings, _),
-        numberRow(settings, 'grid-icon-size', _('Grid Icon Size'), _('In pixels'), [48, 128, 8]),
+        numberRow(settings, 'grid-icon-size', _('Grid Icon Size'), _('In pixels'), [48, 160, 8]),
         switchRow(settings, 'show-hidden', _('Show Hidden Files'), null),
         switchRow(settings, 'show-preview', _('Preview Pane'), null),
         switchRow(settings, 'thumbnails', _('Thumbnails'),
@@ -334,9 +336,10 @@ export function buildCustomPickerPage(settings, _) {
             _('Start with "Include subfolders" on')),
     ]);
 
-    group(_('Sidebar'), _('Bookmarks and drives are the same as in Files.'), [
+    group(_('Sidebar'), _('Matches Files: Home, your bookmarks and drives without duplicates.'), [
         switchRow(settings, 'show-recent', _('Recent Files'), _('Only when opening files')),
-        switchRow(settings, 'show-recent-folders', _('Recently Used Folders'), null),
+        switchRow(settings, 'show-recent-folders', _('Recently Used Folders'),
+            _('Extra folders not already in your bookmarks')),
     ]);
 
     group(_('History'), null, [historyRow(_, install.showLast)]);
