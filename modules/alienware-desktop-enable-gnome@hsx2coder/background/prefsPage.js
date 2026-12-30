@@ -22,6 +22,7 @@ import {
     clampIntervalSeconds,
     computeUiState,
     describeLive,
+    describeLockRow,
     expandFolderPath,
     formatDuration,
     parseMonitorFolders,
@@ -33,6 +34,22 @@ const DING_BUS_NAME = 'com.rastersoft.dingextension';
 const DING_CONTROL_PATH = '/com/rastersoft/dingextension/control';
 
 const esc = s => GLib.markup_escape_text(String(s ?? ''), -1);
+
+// The Lock Screen page's settings: its own file replaces the wallpaper there
+function lockScreenSettings() {
+    try {
+        const schemas = Gio.File.new_for_uri(import.meta.url).get_parent().get_parent().get_parent()
+            .resolve_relative_path('alienware-gnome-customizer-manager@hsx2coder/schemas');
+        const source = Gio.SettingsSchemaSource.new_from_directory(schemas.get_path(),
+            Gio.SettingsSchemaSource.get_default(), false);
+        return new Gio.Settings({
+            settings_schema: source.lookup('org.gnome.shell.extensions.gnome-customizer-manager', true),
+        });
+    } catch (e) {
+        logError(e, '[background prefs] no lock screen settings');
+        return null;
+    }
+}
 
 function makeCombo(title, subtitle, options) {
     const model = new Gtk.StringList();
@@ -65,6 +82,7 @@ export class BackgroundPage {
 
         this._buildGroups();
         this._bindControls();
+        this._bindLockRow();
         this._syncSensitivityAndVisibility();
         this._refreshStatusRow();
 
@@ -108,6 +126,9 @@ export class BackgroundPage {
             } catch {}
         }
         this._handlerIds = [];
+        for (const id of this._lockIds)
+            this._lock.disconnect(id);
+        this._lockIds = [];
         for (const subId of this._dbusSubIds) {
             try {
                 Gio.DBus.session.signal_unsubscribe(subId);
@@ -403,6 +424,24 @@ export class BackgroundPage {
             this._scheduleFallbackScan();
         });
         this._watch(BG_KEYS.INTERVAL_SECONDS, () => this._refreshStatusRow());
+    }
+
+    // The same rule as the lock screen: its style on, and the file there
+    _bindLockRow() {
+        this._lock = lockScreenSettings();
+        this._lockIds = [];
+        const sync = () => {
+            const value = this._lock?.get_boolean('lock-screen-style')
+                ? this._lock.get_string('lock-screen-background').trim() : '';
+            const path = value.includes('://') ? Gio.File.new_for_uri(value).get_path() : value;
+            this._liveLockRow.subtitle = esc(describeLockRow(
+                path && GLib.file_test(path, GLib.FileTest.EXISTS) ? path : ''));
+        };
+        for (const key of ['lock-screen-style', 'lock-screen-background']) {
+            if (this._lock)
+                this._lockIds.push(this._lock.connect(`changed::${key}`, sync));
+        }
+        sync();
     }
 
     _bindStringCombo(row, key, options) {

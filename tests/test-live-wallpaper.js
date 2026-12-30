@@ -17,6 +17,7 @@ import {
     SOURCE_OPTIONS,
     computeUiState,
     describeLive,
+    describeLockRow,
 } from '../modules/alienware-desktop-enable-gnome@hsx2coder/background/constants.js';
 import {scanFolderAsync} from '../modules/alienware-desktop-enable-gnome@hsx2coder/background/scanner.js';
 
@@ -129,6 +130,11 @@ export default [
         eq(describeLive({error: '', items: []}, true), 'No video or animation on screen.', 'none');
         eq(describeLive({error: '', items: [{name: 'a.mp4', state: 'covered'}]}, true),
             'a.mp4: paused behind a window', 'paused');
+    }],
+    ['lock row: names the lock screen\'s own file', () => {
+        eq(describeLockRow(''), 'Off: the lock screen shows one still frame.', 'follows the desktop');
+        eq(describeLockRow('/home/u/Pictures/a.jpg').startsWith('The lock screen has its own file, a.jpg,'), true,
+            'own file');
     }],
     ['scanner: videos only when asked', async () => {
         const dir = GLib.dir_make_tmp('aw-live-XXXXXX');

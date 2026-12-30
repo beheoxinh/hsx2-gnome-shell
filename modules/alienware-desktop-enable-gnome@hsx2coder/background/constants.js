@@ -114,6 +114,14 @@ export function describeLive(live, liveEnabled) {
         .join('\n');
 }
 
+/** Subtitle of "Animate the Lock Screen"; lockFile: the lock screen's own file, or '' */
+export function describeLockRow(lockFile) {
+    if (!lockFile)
+        return 'Off: the lock screen shows one still frame.';
+    return `The lock screen has its own file, ${GLib.path_get_basename(lockFile)}, set in Lock Screen → Background. ` +
+        'Clear it there to show this wallpaper.';
+}
+
 const SUPPORTED_EXTENSIONS = new Set([
     '.jpg', '.jpeg', '.png', '.webp', '.avif', '.jxl',
     '.bmp', '.tif', '.tiff', '.svg', '.gif',
