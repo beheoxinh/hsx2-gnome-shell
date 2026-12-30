@@ -288,7 +288,7 @@
     <key name="glass-menus" type="b">
       <default>false</default>
       <summary>Glass popups</summary>
-      <description>Translucent GNOME Shell menus, OSD, notification banners, dialogs, switchers, window previews and app folders, with the content behind them blurred, and a blurred wallpaper behind the overview. Keeps the shell theme's colour; blur corners stay square.</description>
+      <description>Translucent GNOME Shell menus, OSD, notification banners, dialogs, switchers, window previews and app folders, with the content behind them blurred, and a blurred wallpaper behind the overview. Also the right-click menus on the desktop and, with the Nautilus plugins installed, in Files. Keeps the shell theme's colour; blur corners stay square.</description>
     </key>
 
     <key name="glass-opacity" type="i">
@@ -309,14 +309,14 @@
       <default>60</default>
       <range min="20" max="100"/>
       <summary>Desktop and Files menu opacity</summary>
-      <description>Opacity in percent of the background of the right-click menus on the desktop and on its icons and of the menus of Files, while glass popups are on.</description>
+      <description>Opacity in percent of the background of the right-click menus on the desktop, on its icons and in Files, while glass popups are on. Files needs the Nautilus plugins installed (ding key nautilus-integration).</description>
     </key>
 
     <key name="glass-desktop-blur" type="i">
       <default>30</default>
       <range min="0" max="100"/>
       <summary>Desktop and Files menu blur</summary>
-      <description>Blur radius behind the right-click menus on the desktop and on its icons and the menus of Files, in logical pixels.</description>
+      <description>Blur radius behind the right-click menus on the desktop, on its icons and in Files, in logical pixels.</description>
     </key>
 
     <key name="square-corners-shell" type="b">

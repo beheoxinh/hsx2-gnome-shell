@@ -72,6 +72,34 @@ export default [
                 throw new Error(`${f} lacks the Hsx2Git fallback`);
         }
     }],
+    ['menu glass: every key it reads is checked first and exists, one margin on both sides', () => {
+        const py = text(`${MOD}/nautilus/menu_glass.py`);
+        const GCM = 'modules/alienware-gnome-customizer-manager@hsx2coder';
+        // a key missing from the schema aborts Files: all reads go through these lists
+        for (const [name, object, schemaFile] of [
+            ['SUITE_KEYS', '_suite', 'schemas/org.gnome.shell.extensions.alienware-suite.gschema.xml'],
+            ['GCM_KEYS', '_gcm', `${GCM}/schemas/org.gnome.shell.extensions.gnome-customizer-manager.gschema.xml`],
+        ]) {
+            const list = py.match(new RegExp(`^${name} = \\((.*)\\)$`, 'm'))?.[1];
+            const keys = [...list?.matchAll(/'([\w-]+)'/g) ?? []].map(m => m[1]);
+            const schema = text(schemaFile);
+            for (const key of keys) {
+                if (!schema.includes(`name="${key}"`))
+                    throw new Error(`schema lacks ${key}`);
+            }
+            const reads = [...py.matchAll(new RegExp(`${object}\\.get_\\w+\\('([\\w-]+)'\\)`, 'g'))];
+            if (!reads.length)
+                throw new Error(`no read through ${object}`);
+            for (const [, key] of reads) {
+                if (!keys.includes(key))
+                    throw new Error(`${key} is read but not in ${name}`);
+            }
+        }
+        const margin = py.match(/^MARGIN = (\d+)/m)?.[1];
+        const shell = text(`${GCM}/subsystems/glass/desktopMenu.js`).match(/^const FILES_MARGIN = (\d+);/m)?.[1];
+        if (!margin || margin !== shell)
+            throw new Error(`MARGIN ${margin} != FILES_MARGIN ${shell}`);
+    }],
     ['rendered plugins are marked, self-contained and valid Python', () => {
         for (const p of Sync.PLUGINS) {
             const src = Sync.renderPlugin(moduleDir, p);

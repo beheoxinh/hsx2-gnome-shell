@@ -213,12 +213,12 @@ export const PAGES = [
             },
             {
                 title: 'Glass popups',
-                description: 'Translucent, blurred menus, pop-ups, notifications and system dialogs, in the shell theme\'s own colour',
+                description: 'Translucent, blurred menus, pop-ups, notifications and system dialogs, in the theme\'s own colour',
                 rows: [
                     ['glass-menus', 'Glass effect', null, 'b'],
                     ['glass-opacity', 'Opacity', 'Percent; lower shows more of what is behind', 'spin:20:100', 'glass-menus'],
                     ['glass-blur', 'Blur', 'Radius in pixels (0 = none); three times that behind the overview', 'spin:0:100', 'glass-menus'],
-                    ['glass-desktop-opacity', 'Menu opacity (desktop and Files)', 'Right-click menus on the desktop and its icons, and the menus of Files', 'spin:20:100', 'glass-menus'],
+                    ['glass-desktop-opacity', 'Menu opacity (desktop and Files)', 'Right-click menus on the desktop, its icons and in Files. Files needs “Install into Nautilus” (Desktop, Context Menu → Nautilus Context)', 'spin:20:100', 'glass-menus'],
                     ['glass-desktop-blur', 'Menu blur (desktop and Files)', 'Radius in pixels (0 = none)', 'spin:0:100', 'glass-menus'],
                 ],
             },

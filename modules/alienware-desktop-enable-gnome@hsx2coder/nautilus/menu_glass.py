@@ -23,14 +23,22 @@ MENU = '*:not(menubutton):not(dropdown) > popover.menu'
 # <suite>/modules/<desktop module>/schemas
 _ROOT = os.path.dirname(os.path.dirname(os.path.dirname(_SCHEMA_DIR)))
 _GCM = 'alienware-gnome-customizer-manager@hsx2coder'
+SUITE_KEYS = ('enable-gnome-customizer-manager',)
+GCM_KEYS = ('glass-menus', 'glass-desktop-opacity')
 
 
-def _settings(directory, schema_id):
+def _settings(directory, schema_id, keys):
+    """Settings of a schema that has all of `keys`, or None.
+
+    Reading a missing key aborts the process, and this file may be newer than
+    the extension next to it."""
     try:
         source = Gio.SettingsSchemaSource.new_from_directory(
             directory, Gio.SettingsSchemaSource.get_default(), False)
         schema = source.lookup(schema_id, False)
-        return Gio.Settings.new_full(schema, None, None) if schema else None
+        if schema is None or not all(schema.has_key(key) for key in keys):
+            return None
+        return Gio.Settings.new_full(schema, None, None)
     except GLib.Error:
         return None
 
@@ -48,8 +56,8 @@ class MenuGlass:
             display, self._provider, Gtk.STYLE_PROVIDER_PRIORITY_USER + 1)
 
         for source, keys in (
-                (suite, ('enable-gnome-customizer-manager',)),
-                (gcm, ('glass-menus', 'glass-desktop-opacity')),
+                (suite, SUITE_KEYS),
+                (gcm, GCM_KEYS),
                 (self._shell, ('enabled-extensions', 'disabled-extensions',
                                'disable-user-extensions'))):
             for key in keys:
@@ -128,9 +136,11 @@ def _background(widget):
 def _start():
     display = Gdk.Display.get_default()
     suite = _settings(os.path.join(_ROOT, 'schemas'),
-                      'org.gnome.shell.extensions.alienware-suite')
+                      'org.gnome.shell.extensions.alienware-suite',
+                      SUITE_KEYS)
     gcm = _settings(os.path.join(_ROOT, 'modules', _GCM, 'schemas'),
-                    'org.gnome.shell.extensions.gnome-customizer-manager')
+                    'org.gnome.shell.extensions.gnome-customizer-manager',
+                    GCM_KEYS)
     if display is None or suite is None or gcm is None:
         return None
     return MenuGlass(display, suite, gcm)

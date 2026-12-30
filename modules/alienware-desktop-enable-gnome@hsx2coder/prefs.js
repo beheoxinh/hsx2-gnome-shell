@@ -245,7 +245,7 @@ class Settings {
     #buildNautilusContext() {
         this.nautilusGroup = new Adw.PreferencesGroup({
             title: 'Nautilus',
-            description: 'Install the bundled nautilus-python plugins so Nautilus shows the same entries as the desktop menu, with see-through menus when Glass popups are on.',
+            description: 'Install the bundled nautilus-python plugins so Nautilus shows the same entries as the desktop menu. While Glass popups are on (Gnome Customizer Manager), the right-click menus of Files are see-through too.',
         });
 
         // Missing nautilus-python: warn, explain how to install it.
