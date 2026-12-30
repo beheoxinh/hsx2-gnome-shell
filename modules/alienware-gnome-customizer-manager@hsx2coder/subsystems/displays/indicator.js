@@ -27,17 +27,19 @@ class AlienwareDisplayToggle extends QuickMenuToggle {
     }
 
     setState({modes, current, available}) {
-        this.subtitle = !available ? 'Single Display' : current?.title ?? 'Custom Layout';
+        this.subtitle = current?.title ?? (available ? 'Custom Layout' : 'Single Display');
         this.icon_name = current?.icon ?? 'video-display-symbolic';
-        this.checked = available && current !== null;
+        this.checked = current !== null;
         this.menu.setHeader(this.icon_name, 'Displays', available
             ? 'Mirror or extend your desktop'
             : 'Connect another display to switch modes');
         this._modes.removeAll();
         for (const mode of modes) {
             const item = new PopupMenu.PopupMenuItem(mode.title);
-            item.setOrnament(mode.id === current?.id
-                ? PopupMenu.Ornament.CHECK : PopupMenu.Ornament.NONE);
+            const selected = mode.id === current?.id;
+            item.setOrnament(selected ? PopupMenu.Ornament.CHECK : PopupMenu.Ornament.NONE);
+            if (selected)
+                item.add_style_class_name('hsx2-display-mode-current');
             item.setSensitive(available);
             item.connect('activate', () => this._select?.(mode.id));
             this._modes.addMenuItem(item);

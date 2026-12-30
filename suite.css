@@ -1,5 +1,9 @@
 /* Aggregated stylesheet for alienware-hsx2coder-gnome@hsx2coder.github.com */
 
+.hsx2-display-mode-current .popup-menu-ornament {
+    color: #33d17a;
+}
+
 /* ===== alienware-capsnum-indicator@felipeaupizetta ===== */
 .capsnum-indicator {
     padding: 0 4px;

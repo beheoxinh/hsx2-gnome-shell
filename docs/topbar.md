@@ -107,8 +107,19 @@ GNOME. Mutter tự chọn cấu hình tương thích với phần cứng. Tile k
 độ khi bật/tắt công tắc hiển thị, khóa/mở khóa hoặc disable extension. Khi GNOME
 không cho chuyển (ví dụ chỉ có một màn hình), các chế độ bị vô hiệu hóa nhưng
 **Display Settings…** vẫn truy cập được. Trạng thái theo `monitors-changed`,
-không polling; cấu hình tùy chỉnh được ghi **Custom Layout**, không đoán thành
-Mirror hay Extend.
+không polling. Khi `get_switch_config()` trả `UNKNOWN` (kể cả sau khi chọn
+Extend hoặc khôi phục cấu hình từ GNOME Settings), tile đọc topology thực tế:
+
+- Nhiều logical monitor, mỗi logical có một màn hình: **Extend**, kể cả sắp
+  xếp dọc hoặc không thẳng hàng.
+- Một logical monitor chứa nhiều màn hình vật lý: **Mirror**.
+- Máy có panel tích hợp nhưng chỉ panel đang hoạt động: **Built-in Only**;
+  chỉ các màn hình ngoài hoạt động: **External Only**.
+
+Nhãn tile hiển thị chế độ nhận diện được, menu có dấu tick xanh ở đúng một
+chế độ hiện tại. **Custom Layout** chỉ dành cho topology không khớp bốn chế
+độ (ví dụ vừa mirror vừa extend), hoặc không đọc được topology; không dựa
+vào lần bấm cuối để báo một chế độ chưa được áp dụng.
 
 Runtime và key `quick-settings-displays` nằm trong module GCM tại
 `subsystems/displays/{controller,indicator,prefs}.js`. Khi disable, controller

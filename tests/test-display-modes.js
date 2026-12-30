@@ -74,6 +74,12 @@ function fixture(enabled = true) {
     return {controller, manager, settings, views, errors, toggle, get closes() { return closes; }};
 }
 
+function setLayout(manager, ...groups) {
+    manager.get_logical_monitors = () => groups.map(builtins => ({
+        get_monitors: () => builtins.map(builtin => ({is_builtin: () => builtin})),
+    }));
+}
+
 export function run({assert, assertEqual}) {
     return [
         ['unit: laptop exposes the four native Mutter switch modes', () => {
@@ -90,12 +96,113 @@ export function run({assert, assertEqual}) {
             const state = displayState(manager, TYPES);
             assertEqual(state.modes.map(m => m.id).join(','), 'mirror,extend');
         }],
-        ['unit: custom layouts do not claim to be mirrored or extended', () => {
+        ['unit: UNKNOWN without usable topology does not invent a current mode', () => {
             const {manager} = fixture();
             manager.current = TYPES.UNKNOWN;
             const state = displayState(manager, TYPES);
             assertEqual(state.current, null);
             assertEqual(state.available, true);
+        }],
+        ['unit: UNKNOWN switch config still detects Extend from two logical displays', () => {
+            const {manager} = fixture();
+            manager.current = TYPES.UNKNOWN;
+            setLayout(manager, [true], [false]);
+            assertEqual(displayState(manager, TYPES).current?.id, 'extend');
+        }],
+        ['unit: vertical or irregular multi-monitor arrangements are still Extend', () => {
+            const {manager} = fixture();
+            manager.current = TYPES.UNKNOWN;
+            setLayout(manager, [true], [false], [false]);
+            assertEqual(displayState(manager, TYPES).current?.id, 'extend');
+        }],
+        ['unit: multiple physical outputs in one logical display are Mirror', () => {
+            const {manager} = fixture();
+            manager.current = TYPES.UNKNOWN;
+            setLayout(manager, [true, false]);
+            assertEqual(displayState(manager, TYPES).current?.id, 'mirror');
+        }],
+        ['unit: only built-in or only external active outputs identify single-output modes', () => {
+            const {manager} = fixture();
+            manager.current = TYPES.UNKNOWN;
+            for (const [builtin, expected] of [[true, 'builtin'], [false, 'external']]) {
+                setLayout(manager, [builtin]);
+                assertEqual(displayState(manager, TYPES).current?.id, expected);
+            }
+        }],
+        ['unit: multiple external displays are External Only while the laptop panel is off', () => {
+            const {manager} = fixture();
+            manager.current = TYPES.UNKNOWN;
+            setLayout(manager, [false], [false]);
+            assertEqual(displayState(manager, TYPES).current?.id, 'external');
+        }],
+        ['unit: desktops infer Mirror or Extend without inventing laptop-only choices', () => {
+            const {manager} = fixture();
+            manager.has_builtin_panel = false;
+            manager.current = TYPES.UNKNOWN;
+            setLayout(manager, [false], [false]);
+            assertEqual(displayState(manager, TYPES).current?.id, 'extend');
+            setLayout(manager, [false, false]);
+            assertEqual(displayState(manager, TYPES).current?.id, 'mirror');
+            setLayout(manager, [false]);
+            assertEqual(displayState(manager, TYPES).current, null);
+        }],
+        ['unit: empty or genuinely mixed mirror-and-extend topology is not falsely checked', () => {
+            const {manager} = fixture();
+            manager.current = TYPES.UNKNOWN;
+            setLayout(manager);
+            assertEqual(displayState(manager, TYPES).current, null);
+            setLayout(manager, []);
+            assertEqual(displayState(manager, TYPES).current, null);
+            setLayout(manager, [true, false], [false]);
+            assertEqual(displayState(manager, TYPES).current, null);
+        }],
+        ['unit: reported native mode wins while applied topology is still transitioning', () => {
+            const {manager} = fixture();
+            manager.current = TYPES.ALL_LINEAR;
+            setLayout(manager, [true, false]);
+            assertEqual(displayState(manager, TYPES).current?.id, 'extend');
+        }],
+        ['unit: choosing Extend stays selected after Mutter returns UNKNOWN on apply', () => {
+            const f = fixture();
+            f.manager.current = TYPES.UNKNOWN;
+            setLayout(f.manager, [true, false]);
+            f.manager.switch_config = type => {
+                f.manager.calls.push(type);
+                setLayout(f.manager, [true], [false]);
+                f.manager.emit('monitors-changed');
+            };
+            f.controller.start();
+            assertEqual(f.views[0].states.at(-1).current?.id, 'mirror');
+            f.views[0].select('extend');
+            assertEqual(f.manager.calls.join(','), `${TYPES.ALL_LINEAR}`);
+            assertEqual(f.views[0].states.at(-1).current?.id, 'extend');
+            assertEqual(f.closes, 1);
+            f.views[0].select('extend');
+            assertEqual(f.manager.calls.length, 1);
+            f.controller.stop();
+        }],
+        ['unit: hotplug refreshes inferred modes without a remembered user selection', () => {
+            const f = fixture();
+            f.manager.current = TYPES.UNKNOWN;
+            setLayout(f.manager, [true], [false]);
+            f.controller.start();
+            assertEqual(f.views[0].states.at(-1).current?.id, 'extend');
+            setLayout(f.manager, [true, false]);
+            f.manager.emit('monitors-changed');
+            assertEqual(f.views[0].states.at(-1).current?.id, 'mirror');
+            f.controller.stop();
+        }],
+        ['unit: restarting the controller re-detects Extend rather than reusing a saved click', () => {
+            const f = fixture();
+            f.manager.current = TYPES.UNKNOWN;
+            setLayout(f.manager, [true]);
+            f.controller.start();
+            assertEqual(f.views[0].states.at(-1).current?.id, 'builtin');
+            f.controller.stop();
+            setLayout(f.manager, [true], [false]);
+            f.controller.start();
+            assertEqual(f.views[1].states.at(-1).current?.id, 'extend');
+            f.controller.stop();
         }],
         ['unit: Mutter capability, not logical monitor count, gates switching', () => {
             const {manager} = fixture();

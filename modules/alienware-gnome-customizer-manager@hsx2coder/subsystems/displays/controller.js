@@ -1,3 +1,24 @@
+function modeFromTopology(manager) {
+    const logicals = manager.get_logical_monitors?.();
+    if (!logicals?.length)
+        return null;
+    const groups = logicals.map(logical => logical.get_monitors());
+    if (groups.some(group => group.length === 0))
+        return null;
+    const monitors = groups.flat();
+    if (manager.has_builtin_panel) {
+        if (monitors.every(monitor => monitor.is_builtin()))
+            return 'builtin';
+        if (monitors.every(monitor => !monitor.is_builtin()))
+            return 'external';
+    }
+    if (groups.length === 1 && monitors.length > 1)
+        return 'mirror';
+    if (groups.length > 1 && groups.every(group => group.length === 1))
+        return 'extend';
+    return null;
+}
+
 // The native Super+P operations let Mutter choose compatible modes/scales;
 // manually constructing a DisplayConfig layout would duplicate that policy.
 export function displayState(manager, types) {
@@ -15,9 +36,16 @@ export function displayState(manager, types) {
                 icon: 'shell-display-built-in-only-symbolic'});
     }
     const currentType = manager.get_switch_config();
+    // Restored/custom arrangements can report UNKNOWN even for a normal
+    // extended desktop. Classify actual active outputs, not the last click.
+    let current = modes.find(mode => mode.type === currentType) ?? null;
+    if (!current) {
+        const id = modeFromTopology(manager);
+        current = modes.find(mode => mode.id === id) ?? null;
+    }
     return {
         modes,
-        current: modes.find(mode => mode.type === currentType) ?? null,
+        current,
         available: manager.can_switch_config(),
     };
 }

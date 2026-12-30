@@ -1,6 +1,7 @@
 // Unit tests only: execute the Shell adapter against in-process widget fakes.
 import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
+import {displayState} from '../modules/alienware-gnome-customizer-manager@hsx2coder/subsystems/displays/controller.js';
 
 const PATH = 'modules/alienware-gnome-customizer-manager@hsx2coder/subsystems/displays/indicator.js';
 
@@ -9,6 +10,7 @@ class Actor {
         Object.assign(this, params);
         this.signals = new Map();
         this.destroyed = false;
+        this.styleClasses = new Set();
     }
 
     connect(signal, callback) { this.signals.set(signal, callback); }
@@ -19,6 +21,7 @@ class Actor {
     }
     setOrnament(value) { this.ornament = value; }
     setSensitive(value) { this.sensitive = value; }
+    add_style_class_name(name) { this.styleClasses.add(name); }
 }
 
 class Menu {
@@ -104,6 +107,43 @@ export function run({assert, assertEqual}) {
             assertEqual(f.tile.subtitle, 'Mirror');
             assertEqual(f.tile.menu.items[0].items[0].ornament, 'check');
         }],
+        ['unit: UNKNOWN plus real Extend topology paints Extend and exactly one selected row', () => {
+            const f = fixture();
+            const physical = builtin => ({is_builtin: () => builtin});
+            const manager = {
+                has_builtin_panel: true,
+                get_switch_config: () => 4,
+                can_switch_config: () => true,
+                get_logical_monitors: () => [true, false].map(builtin => ({
+                    get_monitors: () => [physical(builtin)],
+                })),
+            };
+            f.view.setState(displayState(manager,
+                {ALL_MIRROR: 0, ALL_LINEAR: 1, EXTERNAL: 2, BUILTIN: 3, UNKNOWN: 4}));
+            assertEqual(f.tile.subtitle, 'Extend');
+            const rows = f.tile.menu.items[0].items;
+            assertEqual(rows.filter(row => row.ornament === 'check').length, 1);
+            assertEqual(rows.find(row => row.ornament === 'check').title, 'Extend');
+            assert(rows.find(row => row.title === 'Extend').styleClasses.has('hsx2-display-mode-current'));
+            assert(rows.filter(row => row.title !== 'Extend')
+                .every(row => !row.styleClasses.has('hsx2-display-mode-current')));
+        }],
+        ['unit: built-in and external-only modes retain their labels when switching is unavailable', () => {
+            const f = fixture();
+            for (const title of ['Built-in Only', 'External Only']) {
+                const current = {id: 'single', title, icon: 'single-icon'};
+                f.view.setState({modes: [current], current, available: false});
+                assertEqual(f.tile.subtitle, title);
+                assertEqual(f.tile.menu.items[0].items[0].ornament, 'check');
+                assertEqual(f.tile.menu.items[0].items[0].sensitive, false);
+            }
+        }],
+        ['unit: current-mode ornament has a scoped green style rule', () => {
+            const [, bytes] = Gio.File.new_for_path(`${GLib.get_current_dir()}/suite.css`).load_contents(null);
+            const css = new TextDecoder().decode(bytes);
+            assert(/\.hsx2-display-mode-current\s+\.popup-menu-ornament\s*\{\s*color:\s*#33d17a;\s*\}/.test(css),
+                'only the current display mode ornament should be green');
+        }],
         ['unit: custom configuration is not falsely checked', () => {
             const f = fixture();
             f.view.setState({...state, current: null});
@@ -113,7 +153,7 @@ export function run({assert, assertEqual}) {
         }],
         ['unit: one display disables mode choices, but Display Settings stays usable', () => {
             const f = fixture();
-            f.view.setState({...state, available: false});
+            f.view.setState({...state, current: null, available: false});
             assertEqual(f.tile.subtitle, 'Single Display');
             assertEqual(f.tile.checked, false);
             assert(f.tile.menu.items[0].items.every(i => i.sensitive === false));
