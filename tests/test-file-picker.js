@@ -3,8 +3,8 @@ import Gio from 'gi://Gio';
 
 import {
     GRID_ZOOM_LEVELS, History, compareNames, complete, describeFilter, dialogHeaderInfo,
-    dropTarget, formatAppName, gridZoomPercent, isAllFilesFilter, matchesQuery, nameError,
-    parseBookmarks, parseDroppedPaths, parseState, rememberFolder, resolvePath,
+    dropTarget, duplicateName, formatAppName, gridZoomPercent, isAllFilesFilter, matchesQuery,
+    nameError, parseBookmarks, parseDroppedPaths, parseState, rememberFolder, resolvePath,
     serializeBookmarks, splitTyped, startFolder, stemLength, stepGridSize, terminalArgv,
     uniqueName, uniqueSidebarFolders,
 } from '../lib/filePicker/logic.js';
@@ -55,6 +55,9 @@ export async function run({assert, assertEqual}) {
         }],
         ['new names do not collide; Save As selects the stem', () => {
             assertEqual(uniqueName('New Folder', n => n === 'New Folder'), 'New Folder 2');
+            assertEqual(duplicateName('report.pdf', n => n === 'report (copy).pdf'), 'report (copy 2).pdf');
+            assertEqual(duplicateName('archive.tar.gz', () => false), 'archive (copy).tar.gz');
+            assertEqual(duplicateName('Makefile', () => false), 'Makefile (copy)');
             assertEqual(stemLength('report.pdf'), 6);
             assertEqual(stemLength('a.tar.gz'), 1);
             assertEqual(stemLength('.bashrc'), 7);

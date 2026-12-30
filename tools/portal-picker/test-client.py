@@ -100,7 +100,7 @@ if found_open:
     ).stdout.strip().upper()
     check('window_background_opaque', not bg_hex.startswith('000000') and not bg_hex.startswith('FF00FF'),
           f'pixel(600,300)=#{bg_hex}')
-    xdo('mousemove', '260', '165', 'click', '1')
+    xdo('mousemove', '280', '180', 'click', '1')
     xdo('key', 'alt+o')
     expect('open_clicked_file', 0, [uri('a.txt')])
 
@@ -248,37 +248,37 @@ xdo('key', 'alt+p')
 expect('mouse_back', 0, [GLib.filename_to_uri(RICH, None)])
 
 # Row order in RICH (list view): folders (made here, sub), then b.txt, c.md, pic.png.
-ROW = {'b.txt': 210, 'pic.png': 272}
+ROW = {'b.txt': 268, 'pic.png': 340}
 open_request('OpenFile', 'views', dict(rich))
 xdo('key', 'ctrl+1')
 pump(0.6)
-xdo('mousemove', '300', str(ROW['pic.png']), 'click', '1')
+xdo('mousemove', '320', str(ROW['pic.png']), 'click', '1')
 shot('preview-image')
-xdo('mousemove', '300', str(ROW['b.txt']), 'click', '1')
+xdo('mousemove', '320', str(ROW['b.txt']), 'click', '1')
 shot('preview-text')
 xdo('key', 'ctrl+h')
 shot('hidden')
 xdo('key', 'ctrl+h')
 xdo('key', 'ctrl+2')
 shot('grid')
-xdo('mousemove', '1012', '69', 'click', '1')
+xdo('mousemove', '1002', '110', 'click', '1')
 pump(0.8)
 shot('hamburger')
 xdo('key', 'Escape')
 check('escape_closes_hamburger_only', bool(windows('views')) and 'views' not in responses)
 xdo('key', 'ctrl+1')
-xdo('mousemove', '300', str(ROW['b.txt']), 'click', '3')
+xdo('mousemove', '320', str(ROW['b.txt']), 'click', '3')
 shot('menu')
 xdo('key', 'Escape')
 check('escape_closes_menu_only', bool(windows('views')) and 'views' not in responses)
-xdo('mousemove', '300', str(ROW['b.txt']), 'click', '1')
+xdo('mousemove', '320', str(ROW['b.txt']), 'click', '1')
 xdo('key', '68')
 shot('rename')
 typed('renamed')
 xdo('key', 'Return')
 pump(1.0)
 check('rename', os.path.exists(f'{RICH}/renamed.txt') and not os.path.exists(f'{RICH}/b.txt'))
-xdo('mousemove', '300', '242', 'click', '1')
+xdo('mousemove', '320', '304', 'click', '1')
 xdo('key', 'Delete')
 pump(1.5)
 shot('trashed')
@@ -314,7 +314,7 @@ typed('c.md')
 xdo('key', 'Return')
 expect('pref_start_folder', 0, [rich_uri('c.md')])
 
-prefer(view="'grid'", grid_icon_size='96', show_preview='false', folders_first='false')
+prefer(view="'grid'", grid_icon_size='96', folders_first='false')
 open_request('OpenFile', 'pref_view', dict(rich))
 shot('pref-grid')
 xdo('key', 'ctrl+1')
@@ -332,7 +332,7 @@ expect('pref_forget', 1)
 pump(1.0)
 check('view_change_is_not_remembered', "\nview='list'" in stored(), stored())
 
-# The bookmarks of Files are listed; a dialog may add one, never remove one.
+# The bookmarks of Files are listed read-only; Ctrl+D does not modify them.
 BOOKMARKS = f"{os.environ['XDG_CONFIG_HOME']}/gtk-3.0/bookmarks"
 os.makedirs(os.path.dirname(BOOKMARKS), exist_ok=True)
 listed = f'{GLib.filename_to_uri(RICH, None)} My Work\n'
@@ -349,14 +349,14 @@ prefer()
 open_request('OpenFile', 'bookmarked_folder', dict(rich))
 shot('bookmarks')
 xdo('key', 'ctrl+d')
-check('bookmark_is_not_removed', bookmarks() == listed, repr(bookmarks()))
+check('bookmarks_read_only_existing', bookmarks() == listed, repr(bookmarks()))
 xdo('key', 'Escape')
 expect('bookmarked_folder', 1)
-open_request('OpenFile', 'new_bookmark', {'current_folder': path_bytes(f'{RICH}/sub')})
+open_request('OpenFile', 'readonly_bookmark', {'current_folder': path_bytes(f'{RICH}/sub')})
 xdo('key', 'ctrl+d')
-check('bookmark_is_added', bookmarks() == f'{listed}{rich_uri("sub")}\n', repr(bookmarks()))
+check('bookmarks_read_only_new', bookmarks() == listed, repr(bookmarks()))
 xdo('key', 'Escape')
-expect('new_bookmark', 1)
+expect('readonly_bookmark', 1)
 
 # Open in Terminal launches the terminal at the current folder with clean env.
 TERM_LOG = os.environ['PICKER_TERM_LOG']
@@ -429,14 +429,14 @@ expect('drop_file', 0, [rich_uri('sub/deep-note.txt')])
 open_request('OpenFile', 'folder_shows_files', {'current_folder': path_bytes(f'{RICH}/sub'),
                                                 'directory': GLib.Variant('b', True),
                                                 'accept_label': GLib.Variant('s', '_Pick')})
-xdo('mousemove', '260', '165', 'click', '1')  # click dimmed deep-note.txt to preview it
+xdo('mousemove', '280', '180', 'click', '1')  # click dimmed deep-note.txt to preview it
 shot('folder-with-files')
 xdo('key', 'alt+p')
 expect('folder_shows_files', 0, [rich_uri('sub')])
 
 # Ctrl+Shift+C copies a file path and Ctrl+V jumps straight to it from another folder.
 open_request('OpenFile', 'paste_path', {'current_folder': path_bytes(f'{RICH}/sub')})
-xdo('mousemove', '260', '165', 'click', '1')
+xdo('mousemove', '280', '180', 'click', '1')
 xdo('key', 'ctrl+shift+c')
 pump(0.4)
 xdo('key', 'alt+Up')

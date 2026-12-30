@@ -556,7 +556,7 @@ Không có khóa `enabled`: bật/tắt là việc `picker-ctl.sh` cài hay gỡ
 
 ### 10.2 Cấu hình
 
-`start-in` / `start-folder` (thư mục app yêu cầu luôn được ưu tiên), `remember-view`, `window-width` / `window-height`, `view`, `sort-column`, `sort-descending`, `folders-first`, `columns`, `grid-icon-size`, `show-hidden`, `show-preview`, `thumbnails`, `search-subfolders`, `show-recent`, `show-recent-folders`. Picker đọc cấu hình mỗi lần mở hộp thoại; hộp thoại đang mở không đổi.
+`start-in` / `start-folder` (thư mục app yêu cầu luôn được ưu tiên), `remember-view`, `window-width` / `window-height`, `view`, `sort-column`, `sort-descending`, `folders-first`, `columns`, `grid-icon-size`, `grid-captions`, `show-hidden`, `thumbnails`, `search-subfolders`, `show-recent`, `show-recent-folders`. Picker đọc cấu hình mỗi lần mở hộp thoại; hộp thoại đang mở không đổi.
 
 ### 10.3 Kiểm thử
 

@@ -63,10 +63,6 @@
       <default>false</default>
       <summary>Show hidden files</summary>
     </key>
-    <key name="show-preview" type="b">
-      <default>true</default>
-      <summary>Show the preview pane</summary>
-    </key>
     <key name="thumbnails" type="b">
       <default>true</default>
       <summary>Show thumbnails of pictures and documents</summary>

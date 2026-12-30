@@ -29,8 +29,7 @@ const SHORTCUTS = [
     ['Ctrl+1, Ctrl+2', 'List, grid (thumbnails)'],
     ['Ctrl++, Ctrl+-, Ctrl+0, Ctrl+Scroll', 'Resize grid icons and thumbnails'],
     ['Ctrl+H', 'Hidden files'],
-    ['Ctrl+P', 'Preview pane'],
-    ['Ctrl+D', 'Bookmark this folder (remove bookmarks in Files)'],
+    ['F5, Ctrl+R', 'Refresh the folder'],
     ['Ctrl+Shift+N', 'New folder'],
     ['F2, Delete', 'Rename, move to the trash'],
     ['Ctrl+Shift+C', 'Copy the path'],
@@ -312,7 +311,7 @@ export function buildCustomPickerPage(settings, _) {
     group(_('Opening'), null, [
         ...startRows(settings, _),
         switchRow(settings, 'remember-view', _('Keep Changes Made in the Picker'),
-            _('View, sorting, hidden files, preview and window size of the last dialog become these settings')),
+            _('View, sorting, hidden files, grid captions and window size of the last dialog become these settings')),
         numberRow(settings, 'window-width', _('Window Width'), _('In pixels'), [560, 4000, 20]),
         numberRow(settings, 'window-height', _('Window Height'), _('In pixels'), [360, 3000, 20]),
     ]);
@@ -331,7 +330,6 @@ export function buildCustomPickerPage(settings, _) {
         switchRow(settings, 'grid-captions', _('Grid Captions'),
             _('Folder item counts, file sizes and modified dates under icons, synced with Files')),
         switchRow(settings, 'show-hidden', _('Show Hidden Files'), null),
-        switchRow(settings, 'show-preview', _('Preview Pane'), null),
         switchRow(settings, 'thumbnails', _('Thumbnails'),
             _('Small pictures of images, videos and documents instead of their icons')),
         switchRow(settings, 'search-subfolders', _('Search in Subfolders'),
