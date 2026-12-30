@@ -12,7 +12,9 @@
  *
  * The patches are children of the window actor, so thumbnails, animations and
  * screenshots have them too. A fullscreen or maximized window is left alone,
- * and so are the desktop and wallpaper windows.
+ * and so are the desktop and wallpaper windows. Those get no children at all:
+ * Mutter scans a window out directly only if the top child of its actor is the
+ * window's own surface, and a hidden patch counts as a child.
  *
  * A window hidden behind another one loses its patches: while a clone of a
  * window is mapped the compositor counts it as seen, and it goes on drawing
@@ -115,7 +117,7 @@ const CornerEffect = GObject.registerClass({
 });
 
 function cornerPatch(inward) {
-    const patch = new Clutter.Actor({clip_to_allocation: true, visible: false});
+    const patch = new Clutter.Actor({clip_to_allocation: true});
     patch.add_child(new Clutter.Clone());
     const effect = new CornerEffect();
     effect.set_uniform_float(effect.get_uniform_location('sq_inward'), 2, inward);
@@ -184,7 +186,6 @@ export class SquareWindows {
             return;
         const state = {actor, patches: CORNERS.map(cornerPatch), shown: false, covered: false};
         this.#windows.set(window, state);
-        state.patches.forEach(patch => actor.add_child(patch));
         const sync = () => this.#sync(window);
         const cover = () => this.#queueCover();
         window.connectObject(
@@ -202,11 +203,15 @@ export class SquareWindows {
             'child-added', (_actor, child) => {
                 if (state.patches.includes(child))
                     return;
-                state.patches.forEach(patch => actor.set_child_above_sibling(patch, null));
+                for (const patch of state.patches) {
+                    if (patch.get_parent())
+                        actor.set_child_above_sibling(patch, null);
+                }
                 sync();
             },
             // the patches go with it; until then they cover a closing window
             'destroy', () => {
+                state.patches.filter(patch => !patch.get_parent()).forEach(patch => patch.destroy());
                 window.disconnectObject(this);
                 this.#windows.delete(window);
                 cover();
@@ -241,8 +246,15 @@ export class SquareWindows {
         this.#queueCover();
     }
 
-    #show({patches, shown, covered}) {
-        patches.forEach(patch => (patch.visible = shown && !covered));
+    // on the window actor only while they draw
+    #show({actor, patches, shown, covered}) {
+        const on = shown && !covered;
+        for (const patch of patches) {
+            if (on && !patch.get_parent())
+                actor.add_child(patch);
+            else if (!on && patch.get_parent())
+                actor.remove_child(patch);
+        }
     }
 
     // once a frame, however many windows moved
