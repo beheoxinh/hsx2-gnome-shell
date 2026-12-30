@@ -387,7 +387,8 @@ export class PlaylistEngine {
         const changedSlots = [];
 
         for (const {slotKey, folderPath} of specs) {
-            if (!targets.has(slotKey))
+            // a folder still being scanned (right after an unlock) keeps what it shows
+            if (!targets.has(slotKey) || !this._catalogs.has(folderPath))
                 continue;
             const usable = this.getUsableFiles(folderPath);
             if (usable.length === 0) {
@@ -468,8 +469,9 @@ export class PlaylistEngine {
         if (!state || typeof state !== 'object')
             return;
         this._sortedCache.clear();
-        if (typeof state.order === 'string')
-            this._order = state.order;
+        // the order is a setting, which may have changed since this was saved:
+        // the queues and cursors of another order are dropped
+        const sameOrder = typeof state.order !== 'string' || state.order === this._order;
         this._assignments.clear();
         if (state.assignments && typeof state.assignments === 'object') {
             for (const [k, v] of Object.entries(state.assignments)) {
@@ -478,14 +480,14 @@ export class PlaylistEngine {
             }
         }
         this._queues.clear();
-        if (state.queues && typeof state.queues === 'object') {
+        if (sameOrder && state.queues && typeof state.queues === 'object') {
             for (const [k, v] of Object.entries(state.queues)) {
                 if (Array.isArray(v))
                     this._queues.set(k, v.filter(x => typeof x === 'string' && x));
             }
         }
         this._cursors.clear();
-        if (state.cursors && typeof state.cursors === 'object') {
+        if (sameOrder && state.cursors && typeof state.cursors === 'object') {
             for (const [k, v] of Object.entries(state.cursors)) {
                 if (Number.isInteger(v) && v >= 0)
                     this._cursors.set(k, v);

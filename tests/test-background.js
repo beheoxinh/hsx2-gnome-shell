@@ -349,6 +349,28 @@ export default [
         assert(startup.getAssignment('shared') !== '/w/a.jpg', 'changeOnStartup avoids repeating previous session wallpaper');
     }],
 
+    ['playlist: saved state never overrides the order setting', () => {
+        const engine = new PlaylistEngine({order: 'name-asc'});
+        engine.importState({
+            order: 'shuffle',
+            assignments: {shared: '/w/a.jpg'},
+            queues: {'/w': ['/w/c.jpg']},
+            cursors: {'/w': 2},
+        });
+        eq(engine.order, 'name-asc', 'order stays the configured one');
+        eq(engine.getAssignment('shared'), '/w/a.jpg', 'wallpaper restored');
+        eq(Object.keys(engine.exportState().queues).length, 0, 'queue of the other order dropped');
+        eq(Object.keys(engine.exportState().cursors).length, 0, 'cursor of the other order dropped');
+    }],
+
+    ['playlist: advancing during a scan keeps what is shown', () => {
+        const engine = new PlaylistEngine({order: 'name-asc'});
+        engine.importState({assignments: {shared: '/w/a.jpg'}});
+        const {changedSlots} = engine.advance(['shared'], [{slotKey: 'shared', folderPath: '/w'}]);
+        eq(changedSlots.length, 0, 'nothing changed');
+        eq(engine.getAssignment('shared'), '/w/a.jpg', 'still assigned');
+    }],
+
     ['scanner: FolderCatalog global watch cap & premature CHANGED ignore', () => {
         eq(MAX_TOTAL_WATCHES, 64, 'global watch cap is 64');
         const catalog = new FolderCatalog(() => {});

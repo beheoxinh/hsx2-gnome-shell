@@ -313,6 +313,7 @@ export class BackgroundController {
         this._settings = settings;
         this._onStatusChanged = onStatusChanged;
         this._gnomeBgSettings = new Gio.Settings({schema_id: GNOME_BACKGROUND_SCHEMA_ID});
+        this._interfaceSettings = new Gio.Settings({schema_id: 'org.gnome.desktop.interface'});
         this._playlist = new PlaylistEngine({
             order: this._settings.get_string(BG_KEYS.ORDER),
         });
@@ -368,8 +369,8 @@ export class BackgroundController {
 
     disable({locked = false} = {}) {
         this._destroyed = true;
-        this._stopTimers();
         this._cancelAsyncOps();
+        this._stopTimers();
         this._disconnectSignals();
 
         if (this._catalog) {
@@ -400,6 +401,7 @@ export class BackgroundController {
         this._onStatusChanged = null;
         this._settings = null;
         this._gnomeBgSettings = null;
+        this._interfaceSettings = null;
         this._lastPublishedStatus = null;
     }
 
@@ -439,8 +441,7 @@ export class BackgroundController {
 
     // null for a slideshow XML, which Meta.Background cannot load
     _gnomeWallpaper() {
-        const iface = new Gio.Settings({schema_id: 'org.gnome.desktop.interface'});
-        const dark = iface.get_string('color-scheme') === 'prefer-dark';
+        const dark = this._interfaceSettings.get_string('color-scheme') === 'prefer-dark';
         const uri = this._gnomeBgSettings.get_string(dark ? 'picture-uri-dark' : 'picture-uri');
         if (!uri || uri.endsWith('.xml'))
             return null;
@@ -561,12 +562,16 @@ export class BackgroundController {
 
     _stopTimers() {
         this._cancelVideoWait();
+        const unsaved = this._saveDebounceId !== 0;
         for (const field of ['_timerId', '_settleId', '_folderDebounceId', '_saveDebounceId']) {
             if (this[field]) {
                 GLib.source_remove(this[field]);
                 this[field] = 0;
             }
         }
+        // a change made just before the screen locked or the session ended
+        if (unsaved)
+            this._writePersistedStateAsync();
     }
 
     _cancelAsyncOps() {
@@ -1213,8 +1218,6 @@ export class BackgroundController {
     }
 
     _writePersistedStateAsync() {
-        if (this._destroyed)
-            return;
         this._writeCancellable?.cancel();
         const cancellable = new Gio.Cancellable();
         this._writeCancellable = cancellable;
