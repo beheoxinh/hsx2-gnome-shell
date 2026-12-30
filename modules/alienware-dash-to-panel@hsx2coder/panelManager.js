@@ -373,7 +373,15 @@ export const PanelManager = class {
       LookingGlass.LookingGlass.prototype.open
     LookingGlass.LookingGlass.prototype.open = _newLookingGlassOpen
 
+    // At logout the actors are destroyed while extensions still run: ddterm
+    // then drops its notification, and the tray eases a banner that is gone.
+    this._bannerBinDestroyId = Main.messageTray._bannerBin.connect(
+      'destroy',
+      () => (this._bannerBinDestroyId = 0),
+    )
     Main.messageTray._bannerBin.ease = (params) => {
+      if (!this._bannerBinDestroyId) return
+
       if (params.y === 0) {
         let panelOnPrimary = this.allPanels.find(
           (p) => p.monitor == Main.layoutManager.primaryMonitor,
@@ -641,6 +649,10 @@ export const PanelManager = class {
       LookingGlass.LookingGlass.prototype._oldOpen
     delete LookingGlass.LookingGlass.prototype._oldOpen
 
+    if (this._bannerBinDestroyId) {
+      Main.messageTray._bannerBin.disconnect(this._bannerBinDestroyId)
+      this._bannerBinDestroyId = 0
+    }
     delete Main.messageTray._bannerBin.ease
 
     delete Main.panel.style
