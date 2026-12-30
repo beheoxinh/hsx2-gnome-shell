@@ -103,6 +103,8 @@ export default [
         same(surfacesOf({menu: preview}).map(s => s.later), [true], 'coloured on opening');
         const tip = actor('sm-tooltip-box');
         same(boxes({name: 'sm-tooltip-actor', first_child: tip})[0] === tip, true, 'tooltip');
+        const folder = actor('app-folder-dialog');
+        same(boxes(wrap(wrap(folder)))[0] === folder, true, 'app folder');
     }],
     ['a widget offered for glass is listed until it is destroyed', () => {
         let destroyed, heard = 0;

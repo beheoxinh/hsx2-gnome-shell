@@ -217,7 +217,7 @@ export const PAGES = [
                 rows: [
                     ['glass-menus', 'Glass effect', null, 'b'],
                     ['glass-opacity', 'Opacity', 'Percent; lower shows more of what is behind', 'spin:20:100', 'glass-menus'],
-                    ['glass-blur', 'Blur', 'Radius in pixels (0 = none)', 'spin:0:100', 'glass-menus'],
+                    ['glass-blur', 'Blur', 'Radius in pixels (0 = none); three times that behind the overview', 'spin:0:100', 'glass-menus'],
                 ],
             },
             {

@@ -66,6 +66,7 @@ export function tintedStyle(before, {red, green, blue}, percent) {
 const SURFACES = [
     'osd-window', 'workspace-switcher', 'switcher-list', 'modal-dialog', 'notification-banner',
     'candidate-popup-content', 'screenshot-ui-panel', 'resize-popup', 'dash-label',
+    'app-folder-dialog',
 ];
 // how deep inside its popup such a widget sits, at most (system dialogs: 4)
 const DEPTH = 5;

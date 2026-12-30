@@ -1,8 +1,9 @@
 /**
  * Frosted glass for whatever GNOME Shell pops up: every popup menu, the OSD,
- * notification banners, system dialogs, the window and workspace switchers and
- * the dock's window previews (logic.js, surfacesOf), plus what the suite's fans
- * offer (lib/glassOffers.js).
+ * notification banners, system dialogs, the window and workspace switchers, the
+ * dock's window previews and the app folders (logic.js, surfacesOf), plus what
+ * the suite's fans offer (lib/glassOffers.js). The overview gets a blurred
+ * wallpaper to be glass over (overview.js).
  *
  * The shell theme keeps colour, border and shape: only the alpha of its own
  * popup colour changes, and a background blur is added behind the popup. Some
@@ -27,6 +28,7 @@ import St from 'gi://St';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 
 import {dropChip, eachChipTarget, surfacesOf, syncChip, tintedStyle} from './logic.js';
+import {OverviewBackdrop} from './overview.js';
 import {BlurRepaint} from './repaint.js';
 import {offeredGlass, onGlassOffered} from '../../../../lib/glassOffers.js';
 
@@ -57,6 +59,7 @@ export class GlassSubsystem {
     #chips = new Set(); // tiles and cards being followed
     #unlisten = null;
     #repaint = new BlurRepaint();
+    #backdrop = new OverviewBackdrop();
 
     constructor(settings) {
         this.#settings = settings;
@@ -71,6 +74,8 @@ export class GlassSubsystem {
         // whatever pops up later, or is rebuilt
         for (const container of containers())
             container.connectObject('child-added', () => this.#queueAdopt(), this);
+        // an app folder's dialog is made in the overview, on its first opening
+        Main.layoutManager.overviewGroup.connectObject('child-added', () => this.#queueAdopt(), this);
         this.#unlisten = onGlassOffered(() => this.#queueAdopt());
         this.#sync();
     }
@@ -79,6 +84,7 @@ export class GlassSubsystem {
         this.#settings?.disconnectObject(this);
         St.ThemeContext.get_for_stage(global.stage).disconnectObject(this);
         containers().forEach(container => container.disconnectObject(this));
+        Main.layoutManager.overviewGroup.disconnectObject(this);
         this.#unlisten?.();
         this.#unlisten = null;
         this.#release();
@@ -90,6 +96,10 @@ export class GlassSubsystem {
             this.#release();
             return;
         }
+        this.#backdrop.show({
+            radius: this.#settings.get_int(KEY_BLUR),
+            opacity: this.#settings.get_int(KEY_OPACITY),
+        });
         for (const box of this.#surfaces.keys())
             this.#apply(box);
         this.#adopt();
@@ -99,6 +109,8 @@ export class GlassSubsystem {
         const windows = [global.window_group, global.top_window_group, Main.layoutManager.overviewGroup];
         const popups = containers().flatMap(container => container.get_children())
             .filter(actor => !windows.includes(actor));
+        popups.push(...Main.layoutManager.overviewGroup.get_children()
+            .filter(actor => actor.child?.has_style_class_name?.('app-folder-dialog-container')));
         const found = popups.flatMap(actor => surfacesOf(actor).map(surface => [actor, surface]));
         // an offered widget not on the stage yet has no style to read
         found.push(...offeredGlass().filter(box => box.get_stage()).map(box => [box, {box}]));
@@ -156,6 +168,9 @@ export class GlassSubsystem {
         before.applied = before.style;
         this.#surfaces.set(box, before);
         box.connectObject('destroy', () => {
+            // a menu is no actor: nothing drops its handlers when it goes, and
+            // they would keep this instance alive through it
+            menu?.disconnectObject(this);
             this.#surfaces.delete(box);
             this.#stale.delete(box);
             this.#repaint.forget(box);
@@ -220,6 +235,7 @@ export class GlassSubsystem {
     }
 
     #release() {
+        this.#backdrop.hide();
         if (this.#adoptId)
             unlater(this.#adoptId);
         if (this.#chipsId)

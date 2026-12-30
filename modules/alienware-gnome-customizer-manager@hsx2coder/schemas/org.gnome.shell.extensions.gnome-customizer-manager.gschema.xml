@@ -288,7 +288,7 @@
     <key name="glass-menus" type="b">
       <default>false</default>
       <summary>Glass popups</summary>
-      <description>Translucent GNOME Shell menus, OSD, notification banners, dialogs, switchers and window previews, with the content behind them blurred. Keeps the shell theme's colour; blur corners stay square.</description>
+      <description>Translucent GNOME Shell menus, OSD, notification banners, dialogs, switchers, window previews and app folders, with the content behind them blurred, and a blurred wallpaper behind the overview. Keeps the shell theme's colour; blur corners stay square.</description>
     </key>
 
     <key name="glass-opacity" type="i">
@@ -302,7 +302,7 @@
       <default>30</default>
       <range min="0" max="100"/>
       <summary>Glass popup blur</summary>
-      <description>Blur radius behind the popup, in logical pixels.</description>
+      <description>Blur radius behind the popup, in logical pixels. The overview's wallpaper is blurred three times as much.</description>
     </key>
 
     <key name="square-corners-shell" type="b">
