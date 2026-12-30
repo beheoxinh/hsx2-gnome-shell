@@ -14,6 +14,7 @@ import Meta from 'gi://Meta';
 
 import {PointerSpeed} from './pointerSpeed.js';
 import {KEY_NAMES, SPEED, centeredPosition, grabOpKinds} from './resizeGeometry.js';
+import {isOrphanPortalPicker} from '../../../../lib/filePicker/windowPolicy.js';
 
 /** by the names of KEY_NAMES */
 const KEYS = {
@@ -85,6 +86,9 @@ export class WindowSizing {
 
     /** a window that is maximized, tiled or fullscreen is not resized by dragging an edge */
     _eligible(window) {
+        // Attached orphan portal pickers are kept centered on their caller by PortalWindowManager.
+        if (isOrphanPortalPicker(window) && window._hsx2LogicalParent && (Meta.prefs_get_attach_modal_dialogs?.() ?? true))
+            return false;
         return window.allows_resize() && !window.fullscreen && !window.tile_match &&
             !window.maximized_horizontally && !window.maximized_vertically;
     }
