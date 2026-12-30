@@ -26,6 +26,7 @@ import GLib from 'gi://GLib'
 import Gio from 'gi://Gio'
 import Graphene from 'gi://Graphene'
 import GObject from 'gi://GObject'
+import Meta from 'gi://Meta'
 import Mtk from 'gi://Mtk'
 import Shell from 'gi://Shell'
 import St from 'gi://St'
@@ -43,6 +44,11 @@ import { EventEmitter } from 'resource:///org/gnome/shell/misc/signals.js'
 import { Hold } from './intellihide.js'
 import { openConfirmDialog } from './confirmDialog.js'
 import { scanAloneProcesses, stopScopes } from './aloneProcesses.js'
+import {
+  canOfferWorkspaceMove,
+  pickMoveWindow,
+  workspaceMoveDirections,
+} from './taskbarMenuLogic.js'
 import { showAppProperty } from '../alienware-desktop-enable-gnome@hsx2coder/appsModify/appProperty.js'
 import * as Utils from './utils.js'
 import * as Taskbar from './taskbar.js'
@@ -2164,6 +2170,11 @@ export class TaskbarSecondaryMenu extends AppMenu.AppMenu {
         this._quitFromTaskbar(true),
       )
 
+    // The title bar menu has these two, but apps that draw their own title
+    // bar have none: offer them here. Both are created once and shown, hidden
+    // or greyed per open (updateQuitItems).
+    this._moveWorkspaceItems = this._createMoveWorkspaceItems()
+
     // Created for every app, shown per open (updateQuitItems): the menu of a
     // taskbar icon is built once and reused while the app starts and stops.
     // appsMenuEntry.js checks _appPropertyItem to not add a second one.
@@ -2253,6 +2264,72 @@ export class TaskbarSecondaryMenu extends AppMenu.AppMenu {
     }
   }
 
+  // All four are created (labels must be literal for translation); per open
+  // only the two that match the workspace layout are shown.
+  _createMoveWorkspaceItems() {
+    const labels = {
+      UP: _('Move to Workspace Up'),
+      DOWN: _('Move to Workspace Down'),
+      LEFT: _('Move to Workspace Left'),
+      RIGHT: _('Move to Workspace Right'),
+    }
+    const items = {}
+    for (const direction of Object.keys(labels)) {
+      items[direction] = this.addAction(labels[direction], () =>
+        this._moveToWorkspace(direction),
+      )
+      items[direction].visible = false
+    }
+    return items
+  }
+
+  // Like the title bar menu: shown for a window on one workspace, greyed out
+  // when there is no workspace in that direction. A grouped icon acts on its
+  // focused window, else its most recently used one. The window is fixed at
+  // open time so the click moves the window the user saw the menu for.
+  _updateMoveWorkspaceItems() {
+    try {
+      const win = pickMoveWindow(
+        this.sourceActor?.window ?? null,
+        this._getQuitWindows(),
+        global.display.focus_window,
+      )
+      const workspace = win?.get_workspace() ?? null
+      const offer = canOfferWorkspaceMove(
+        Main.sessionMode.hasWorkspaces,
+        !!win?.is_on_all_workspaces(),
+        !!workspace,
+      )
+      const vertical = global.workspace_manager.layout_rows === -1
+      const shown = offer ? workspaceMoveDirections(vertical) : []
+
+      this._moveWindow = offer ? win : null
+      for (const [direction, item] of Object.entries(this._moveWorkspaceItems)) {
+        const visible = shown.includes(direction)
+        item.visible = visible
+        if (visible)
+          item.setSensitive(
+            workspace.get_neighbor(Meta.MotionDirection[direction]) !== workspace,
+          )
+      }
+    } catch (e) {
+      logError(e, 'DTP appIcons:_updateMoveWorkspaceItems')
+    }
+  }
+
+  _moveToWorkspace(direction) {
+    try {
+      const win = this._moveWindow
+      const workspace = win?.get_workspace()
+      if (!workspace || win.is_on_all_workspaces()) return
+
+      const target = workspace.get_neighbor(Meta.MotionDirection[direction])
+      if (target && target !== workspace) win.change_workspace(target)
+    } catch (e) {
+      logError(e, 'DTP appIcons:_moveToWorkspace')
+    }
+  }
+
   // What "Quit" closes: the windows this panel shows, or, when the app runs
   // but none of them is here (workspace or monitor isolation), all of them,
   // so Quit and Force Quit stay reachable from its pinned icon.
@@ -2263,6 +2340,8 @@ export class TaskbarSecondaryMenu extends AppMenu.AppMenu {
   }
 
   updateQuitItems() {
+    this._updateMoveWorkspaceItems()
+
     try {
       let ungrouped = !!this.sourceActor.window
       let quitText = _('Quit')
