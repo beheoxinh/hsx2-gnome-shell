@@ -42,7 +42,7 @@ install_files() {
     mkdir -p "${PORTAL%/*}" "${CONF%/*}" "${SERVICE%/*}"
     printf '[portal]\nDBusName=%s\nInterfaces=org.freedesktop.impl.portal.FileChooser;\n' \
         "$NAME" > "$PORTAL"
-    printf '[D-BUS Service]\nName=%s\nExec=/usr/bin/env GDK_DEBUG=no-portals GTK_USE_PORTAL=0 /usr/bin/gjs -m "%s"\n' \
+    printf '[D-BUS Service]\nName=%s\nExec=/usr/bin/env GDK_DEBUG=no-portals GTK_USE_PORTAL=0 ADW_DISABLE_PORTAL=1 MALLOC_ARENA_MAX=2 /usr/bin/gjs -m "%s"\n' \
         "$NAME" "$HERE/picker.js" > "$SERVICE"
     # A user file replaces the system one, so start from the system one.
     # Written only when it differs: its time tells when the routing changed.

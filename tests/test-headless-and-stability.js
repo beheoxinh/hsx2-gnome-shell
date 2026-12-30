@@ -218,5 +218,45 @@ export function run({assert}) {
         },
     ]);
 
+    cases.push([
+        'LiveWallpaperHub writes stdin asynchronously and renderer avoids 1ms GIF polling',
+        () => {
+            const hubSrc = readText('lib/liveWallpaper/hub.js');
+            const sendBody = hubSrc.slice(
+                hubSrc.indexOf('_send(message) {'),
+                hubSrc.indexOf('_publishStatus() {')
+            );
+            assert(!sendBody.includes('write_all('),
+                'LiveWallpaperHub._send must not use synchronous write_all on the shell main thread');
+            assert(sendBody.includes('write_bytes_async(') && sendBody.includes('WRITE_TIMEOUT_MS'),
+                'LiveWallpaperHub._send must use write_bytes_async with a stall watchdog');
+
+            const rendererSrc = readText('lib/liveWallpaper/renderer.js');
+            assert(!rendererSrc.includes('GLib.timeout_add(GLib.PRIORITY_DEFAULT, 1,'),
+                'LiveWallpaper renderer must not spin a 1ms polling loop for GIF decoding');
+            assert(rendererSrc.includes('_gifSizes') && rendererSrc.includes('stopTranscoder()'),
+                'LiveWallpaper renderer must cache gifSize and stop active transcoder on exit');
+        },
+    ]);
+
+    cases.push([
+        'Custom Picker defers Adw/GTK init until first dialog and DING empties trash asynchronously',
+        () => {
+            const pickerSrc = readText('tools/portal-picker/picker.js');
+            assert(!pickerSrc.includes("import Adw from 'gi://Adw"),
+                'portal-picker/picker.js must lazy-import Adw so login D-Bus probe does not pin ~190 MB RSS');
+            assert(pickerSrc.includes('ensureUi()') && pickerSrc.includes('System.gc()'),
+                'portal-picker/picker.js must lazy-load UI on first dialog and GC after dialog close');
+
+            const dmSrc = readText('modules/alienware-desktop-enable-gnome@hsx2coder/app/desktopManager.js');
+            const trashBody = dmSrc.slice(
+                dmSrc.indexOf('_emptyTrashWithCard() {'),
+                dmSrc.indexOf('const progressItem = this.fileProgress.addOperation(\n            `emptytrash_')
+            );
+            assert(!trashBody.includes('enumerate_children(') && trashBody.includes('enumerate_children_async('),
+                'DING _emptyTrashWithCard must enumerate trash:/// asynchronously');
+        },
+    ]);
+
     return cases;
 }

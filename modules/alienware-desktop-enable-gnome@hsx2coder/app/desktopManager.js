@@ -2679,40 +2679,75 @@ var DesktopManager = class {
         });
     }
 
-    _emptyTrashWithCard() {
-        /* Enumerate trash dirs (one per mount) and remove each file/dir
-         * directly. Progress is per top-level entry: percent is honest,
-         * cancel aborts between items (a mid-entry cancel is impossible for
-         * a single trash_async/delete_async, same as Nautilus). */
+    async _emptyTrashWithCard() {
+        /* Enumerate trash dirs (one per mount) asynchronously so a large trash
+         * or slow GVFS mount never freezes the desktop UI, then remove each
+         * entry with honest per-entry progress. Explicit Promise wrappers are
+         * used because trash:/// is a GVFS GDaemonFile (not _LocalFilePrototype). */
+        const openEnum = dir => new Promise((resolve, reject) => {
+            dir.enumerate_children_async(
+                Gio.FILE_ATTRIBUTE_STANDARD_NAME, Gio.FileQueryInfoFlags.NONE,
+                GLib.PRIORITY_DEFAULT, null, (src, res) => {
+                    try {
+                        resolve(src.enumerate_children_finish(res));
+                    } catch (e) {
+                        reject(e);
+                    }
+                });
+        });
+        const nextBatch = en => new Promise((resolve, reject) => {
+            en.next_files_async(200, GLib.PRIORITY_DEFAULT, null, (src, res) => {
+                try {
+                    resolve(src.next_files_finish(res));
+                } catch (e) {
+                    reject(e);
+                }
+            });
+        });
+        const closeEnum = en => new Promise(resolve => {
+            en.close_async(GLib.PRIORITY_DEFAULT, null, (src, res) => {
+                try {
+                    src.close_finish(res);
+                } catch {}
+                resolve();
+            });
+        });
+
         const itemUris = [];
-        /* trash:/// is the GVFS trash backend: one listing across every
-         * mount; child delete is the real "remove from trash" operation. */
         let trashDir = Gio.File.new_for_uri('trash:///');
         let enumerator = null;
         try {
-            enumerator = trashDir.enumerate_children(
-                Gio.FILE_ATTRIBUTE_STANDARD_NAME, Gio.FileQueryInfoFlags.NONE, null);
+            enumerator = await openEnum(trashDir);
         } catch (e) {
             /* fallback: user trash dir only */
             trashDir = Gio.File.new_for_path(`${GLib.get_user_data_dir()}/Trash/files`);
             try {
-                enumerator = trashDir.enumerate_children(
-                    Gio.FILE_ATTRIBUTE_STANDARD_NAME, Gio.FileQueryInfoFlags.NONE, null);
+                enumerator = await openEnum(trashDir);
             } catch (e2) {
                 enumerator = null;
             }
         }
         if (enumerator) {
-            let child;
-            while ((child = enumerator.next_file(null))) {
-                /* FileInfo has no get_uri(); the URI must be built from the parent File. */
-                try {
-                    itemUris.push(trashDir.get_child(child.get_name()).get_uri());
-                } catch (e) {
-                    print(`Cannot build a URI for trash entry: ${e.message}`);
+            try {
+                for (;;) {
+                    // eslint-disable-next-line no-await-in-loop
+                    const batch = await nextBatch(enumerator);
+                    if (!batch || !batch.length)
+                        break;
+                    for (const child of batch) {
+                        /* FileInfo has no get_uri(); the URI must be built from the parent File. */
+                        try {
+                            itemUris.push(trashDir.get_child(child.get_name()).get_uri());
+                        } catch (e) {
+                            print(`Cannot build a URI for trash entry: ${e.message}`);
+                        }
+                    }
                 }
+            } catch (e) {
+                print(`Error enumerating trash: ${e.message}`);
+            } finally {
+                await closeEnum(enumerator);
             }
-            enumerator.close(null);
         }
         if (!itemUris.length) {
             this._updateDesktop().catch(() => {});

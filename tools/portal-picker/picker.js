@@ -3,26 +3,41 @@
 // It must run with GDK_DEBUG=no-portals, or GTK calls the portal that is
 // still waiting for this very process to come up.
 
-import Adw from 'gi://Adw?version=1';
 import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
 import System from 'system';
 
-import {pickerSettings} from '../../lib/filePicker/settings.js';
-import {openPicker} from '../../lib/filePicker/window.js';
+// The settings portal is served through the frontend that is waiting for this
+// very process: read GSettings instead.
+GLib.setenv('ADW_DISABLE_PORTAL', '1', true);
+
+// Keep GTK4/Adwaita/EGL uninitialized at login: xdg-desktop-portal probes this
+// bus name at session start, and eagerly calling Adw.init() pins ~190 MB of
+// idle RSS before the user ever opens a file dialog. Load UI modules on demand
+// when the first dialog request actually arrives (or during --check).
+let uiPromise = null;
+function ensureUi() {
+    uiPromise ??= (async () => {
+        const [{default: Adw}, {openPicker}] = await Promise.all([
+            import('gi://Adw?version=1'),
+            import('../../lib/filePicker/window.js'),
+        ]);
+        // Also initializes GTK; without that the first widget segfaults.
+        Adw.init();
+        return openPicker;
+    })();
+    return uiPromise;
+}
 
 // picker-ctl.sh asks this before it routes dialogs here: everything the picker
 // imports and its settings loaded.
 if (System.programArgs.includes('--check')) {
+    const {pickerSettings} = await import('../../lib/filePicker/settings.js');
+    await import('gi://Adw?version=1');
+    await import('../../lib/filePicker/window.js');
     pickerSettings();
     System.exit(0);
 }
-
-// The settings portal is served through the frontend that is waiting for this
-// very process: read GSettings instead.
-GLib.setenv('ADW_DISABLE_PORTAL', '1', true);
-// Also initializes GTK; without that the first widget segfaults.
-Adw.init();
 
 const BUS_NAME = 'org.freedesktop.impl.portal.desktop.hsx2';
 const OBJECT_PATH = '/org/freedesktop/portal/desktop';
@@ -46,6 +61,20 @@ const REQUEST_XML = `<node><interface name="org.freedesktop.impl.portal.Request"
     <method name="Close"/>
 </interface></node>`;
 
+let activeDialogs = 0;
+let gcTimerId = 0;
+
+function scheduleGc() {
+    if (activeDialogs > 0 || gcTimerId)
+        return;
+    gcTimerId = GLib.timeout_add(GLib.PRIORITY_LOW, 500, () => {
+        gcTimerId = 0;
+        if (activeDialogs === 0)
+            System.gc();
+        return GLib.SOURCE_REMOVE;
+    });
+}
+
 /** Which apps reach this picker. No paths. */
 function logRequest(kind, appId, parent, title) {
     try {
@@ -63,14 +92,20 @@ function logRequest(kind, appId, parent, title) {
     }
 }
 
-function serve(kind, [handle, appId, parent, title, options], invocation) {
+async function serve(kind, [handle, appId, parent, title, options], invocation) {
     let picker = null;
     let request = null;
     let replied = false;
+    activeDialogs++;
+    if (gcTimerId) {
+        GLib.source_remove(gcTimerId);
+        gcTimerId = 0;
+    }
     const reply = (code, results = {}) => {
         if (replied)
             return;
         replied = true;
+        activeDialogs = Math.max(0, activeDialogs - 1);
         request?.unexport();
         invocation.return_value(new GLib.Variant('(ua{sv})', [code, results]));
         try {
@@ -78,6 +113,8 @@ function serve(kind, [handle, appId, parent, title, options], invocation) {
         } catch (error) {
             logError(error, 'hsx2-picker: close');
         }
+        picker = null;
+        scheduleGc();
     };
 
     try {
@@ -86,6 +123,9 @@ function serve(kind, [handle, appId, parent, title, options], invocation) {
             Close: () => reply(CANCELLED),
         });
         request.export(Gio.DBus.session, handle);
+        const openPicker = await ensureUi();
+        if (replied)
+            return;
         picker = openPicker({kind, appId, parent, title, options}, reply);
     } catch (error) {
         logError(error, `hsx2-picker: ${kind}`);
@@ -94,9 +134,9 @@ function serve(kind, [handle, appId, parent, title, options], invocation) {
 }
 
 const chooserObject = Gio.DBusExportedObject.wrapJSObject(FILE_CHOOSER_XML, {
-    OpenFileAsync: (params, invocation) => serve('OpenFile', params, invocation),
-    SaveFileAsync: (params, invocation) => serve('SaveFile', params, invocation),
-    SaveFilesAsync: (params, invocation) => serve('SaveFiles', params, invocation),
+    OpenFileAsync: (params, invocation) => { serve('OpenFile', params, invocation); },
+    SaveFileAsync: (params, invocation) => { serve('SaveFile', params, invocation); },
+    SaveFilesAsync: (params, invocation) => { serve('SaveFiles', params, invocation); },
 });
 
 const loop = new GLib.MainLoop(null, false);
