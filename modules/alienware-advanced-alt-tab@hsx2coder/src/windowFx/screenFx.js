@@ -263,10 +263,26 @@ export class AppScreenFx {
             this._controls._ignoreShowAppsButtonToggle = prevIgnore;
         }
         const done = () => {
-            stock(callback);
+            // Defer GNOME's callback until remove_transition('value') has returned.
+            // libst's st_adjustment_remove_transition() runs g_hash_table_remove()
+            // on priv->transitions before unreffing the empty table; firing _hideDone()
+            // synchronously from onStopped re-enters _open() -> remove_transition('value'),
+            // freeing priv->transitions while the outer g_hash_table_remove() is still
+            // resizing it and crashing gnome-shell with SIGSEGV.
+            let inRemove = true;
+            let pending = false;
+            stock(() => {
+                if (inRemove)
+                    pending = true;
+                else
+                    callback?.();
+            });
             // GNOME's way back is done as it starts: the state, then the end of its transition
             this._adj.value = ControlsState.HIDDEN;
             this._adj.remove_transition('value');
+            inRemove = false;
+            if (pending)
+                callback?.();
         };
         // from where a way in was left, with the same effect
         const taken = running

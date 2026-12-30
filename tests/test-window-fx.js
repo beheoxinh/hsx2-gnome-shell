@@ -701,5 +701,19 @@ export function run({assert, assertEqual}) {
                 assertEqual(from.translation_y, origin[1] - points[i][1], `icon ${i} y`);
             });
         }],
+        ['screenFx: defers GNOME hideDone callback until after St.Adjustment.remove_transition returns (prevents libst GHashTable UAF SIGSEGV)', () => {
+            const [, bytes] = GLib.file_get_contents(`${DIR}/src/windowFx/screenFx.js`);
+            const src = new TextDecoder().decode(bytes);
+            const start = src.indexOf('const done = () => {');
+            const end = src.indexOf('};', start);
+            assert(start > 0 && end > start, 'done() exists in screenFx.js');
+            const body = src.slice(start, end);
+            assert(!body.includes('stock(callback)'),
+                'done() must not pass callback directly to stock(): onStopped fires synchronously inside st_adjustment_remove_transition');
+            const rmIdx = body.indexOf("this._adj.remove_transition('value')");
+            const cbIdx = body.indexOf('if (pending)');
+            assert(rmIdx > 0 && cbIdx > rmIdx,
+                'callback must run only after this._adj.remove_transition(\'value\') has returned');
+        }],
     ];
 }
