@@ -18,13 +18,16 @@
 
 import GLib from 'gi://GLib';
 import Meta from 'gi://Meta';
+import Shell from 'gi://Shell';
 
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 
 import {
+    CALLER_STATE_FILENAME,
     computeCenteredPosition,
     isEligibleLogicalParent,
     isOrphanPortalPicker,
+    isPortalPickerApp,
     isPortalPickerWindow,
     resolveOrphanFocusAction,
 } from '../../../../lib/filePicker/windowPolicy.js';
@@ -94,6 +97,7 @@ export class PortalWindowManager {
             this._release(win, entry, {restoreAbove: true});
 
         this._lastParent = null;
+        this._lastCallerKey = '';
         this._parentRefCount.clear();
         for (const win of [...this._watchedParents]) {
             this._watchedParents.delete(win);
@@ -104,6 +108,7 @@ export class PortalWindowManager {
             }
         }
         this._prevFocus = null;
+        this._clearCallerHint();
     }
 
     _syncParentWatch(win) {
@@ -146,8 +151,41 @@ export class PortalWindowManager {
         this._lastParent = win;
         if (old)
             this._syncParentWatch(old);
-        if (win)
+        if (win) {
             this._syncParentWatch(win);
+            this._writeCallerHint(win);
+        }
+    }
+
+    _callerHintPath() {
+        return GLib.build_filenamev([GLib.get_user_runtime_dir(), CALLER_STATE_FILENAME]);
+    }
+
+    _writeCallerHint(win) {
+        try {
+            const app = Shell.WindowTracker.get_default().get_window_app(win);
+            if (isPortalPickerApp(app))
+                return;
+            const rawId = app?.get_id?.() ?? '';
+            const desktopId = rawId && !rawId.startsWith('window:') ? rawId : '';
+            const name = app?.get_name?.() || win.get_wm_class?.() || '';
+            if (!desktopId && !name)
+                return;
+            const key = `${desktopId}|${name}`;
+            this._lastCallerKey = key;
+            const payload = JSON.stringify({desktopId, name, ts: Date.now()});
+            GLib.file_set_contents(this._callerHintPath(), payload);
+        } catch {
+            // Runtime dir write failure is non-fatal.
+        }
+    }
+
+    _clearCallerHint() {
+        try {
+            GLib.unlink(this._callerHintPath());
+        } catch {
+            // Already absent.
+        }
     }
 
     _retainParent(parent) {

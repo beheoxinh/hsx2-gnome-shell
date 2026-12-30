@@ -8,6 +8,7 @@ import {
     isEligibleLogicalParent,
     computeCenteredPosition,
     resolveOrphanFocusAction,
+    parseCallerState,
 } from '../lib/filePicker/windowPolicy.js';
 
 function makeWin(opts = {}) {
@@ -142,6 +143,30 @@ export function run({ assert, assertEqual }) {
             act = resolveOrphanFocusAction({ picker, parent: null }, picker, other);
             assertEqual(act.above, true);
             assertEqual(act.activate, false);
+        }],
+
+        ['parseCallerState validates fresh caller hints and rejects stale or self entries', () => {
+            const now = 1_700_000_000_000;
+            const ok = parseCallerState(
+                JSON.stringify({ desktopId: 'antigravity.desktop', name: 'Antigravity', ts: now - 5000 }),
+                now,
+            );
+            assertEqual(ok?.desktopId, 'antigravity.desktop');
+            assertEqual(ok?.name, 'Antigravity');
+
+            // Stale hint (> 10 min)
+            assertEqual(
+                parseCallerState(JSON.stringify({ desktopId: 'antigravity.desktop', name: 'Antigravity', ts: now - 700_000 }), now),
+                null,
+            );
+            // Portal self entry must never be shown
+            assertEqual(
+                parseCallerState(JSON.stringify({ desktopId: PORTAL_PICKER_DESKTOP, name: 'File Picker', ts: now }), now),
+                null,
+            );
+            // Malformed / empty
+            assertEqual(parseCallerState('not json', now), null);
+            assertEqual(parseCallerState('', now), null);
         }],
     ];
 }
