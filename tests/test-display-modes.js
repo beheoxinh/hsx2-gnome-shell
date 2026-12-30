@@ -52,6 +52,7 @@ function fixture(enabled = true) {
     const switcher = {
         select: id => manager.switch_config({mirror: 0, extend: 1, external: 2, builtin: 3}[id]),
         cancel() {},
+        async rememberLayout() {},
     };
     const views = [];
     const errors = [];
@@ -244,6 +245,38 @@ export function run({assert, assertEqual}) {
             f.manager.canSwitch = false;
             f.manager.emit('monitors-changed');
             assertEqual(f.views[0].states.at(-1).available, false);
+            f.controller.stop();
+        }],
+        ['unit: startup and monitor changes remember the current arrangement but own switch refreshes do not', async () => {
+            const f = fixture();
+            let remembers = 0;
+            f.switcher.rememberLayout = async () => { remembers++; };
+            f.controller.start();
+            assertEqual(remembers, 1);
+            f.manager.emit('monitors-changed');
+            assertEqual(remembers, 2);
+            f.switcher.select = async () => { f.manager.emit('monitors-changed'); };
+            await f.views[0].select('mirror');
+            assertEqual(remembers, 2);
+            f.controller.stop();
+            f.manager.emit('monitors-changed');
+            assertEqual(remembers, 2);
+        }],
+        ['unit: passive snapshot failures are handled without an unhandled rejection or stale UI notification', async () => {
+            const f = fixture();
+            const pending = [];
+            f.switcher.rememberLayout = () => new Promise((resolve, reject) => pending.push({resolve, reject}));
+            f.controller.start();
+            pending[0].reject(new Error('Cannot save arrangement'));
+            await Promise.resolve();
+            assertEqual(f.errors[0], 'Cannot save arrangement');
+            f.manager.emit('monitors-changed');
+            f.toggle(false);
+            f.toggle(true);
+            pending[1].reject(new Error('stale cancelled read'));
+            pending[2].resolve();
+            await Promise.resolve();
+            assertEqual(f.errors.length, 1);
             f.controller.stop();
         }],
         ['unit: pending managed switch disables choices, ignores double clicks and cancels on hide', async () => {

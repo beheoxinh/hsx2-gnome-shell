@@ -105,20 +105,29 @@ Bấm ô hoặc mũi tên để mở danh sách:
 Đổi chế độ dùng `org.gnome.Mutter.DisplayConfig`, không còn nhờ
 `switch_config()` của **Super+P** tự chọn primary/scale:
 
-- Trước khi rời bố cục Extend đầy đủ, lưu snapshot vị trí, primary, scale,
+- Khi bật tile và mỗi lần GNOME báo `monitors-changed`, đọc/lưu bố cục Extend
+  đầy đủ hiện tại: tọa độ x/y (trái/phải, trên/dưới, lệch mép), primary, scale,
   transform, mode ID (bao gồm refresh rate) và thuộc tính màu/underscan.
-  Quay lại Extend sẽ khôi phục nguyên bố cục nếu cùng các màn hình/connector,
-  layout mode và các mode/scale vẫn được phần cứng hỗ trợ. Snapshot được lưu
-  trong key nội bộ `quick-settings-displays-extend-profile`, tồn tại qua relog;
-  không tự áp dụng khi khởi động extension.
+  Kéo sắp xếp trong GNOME Display Settings sẽ cập nhật profile; Mirror hoặc
+  bố cục chỉ bật một phần màn hình không ghi đè bản Extend đầy đủ. Trước khi
+  chuyển mode vẫn đọc lại trạng thái mới nhất để tránh dùng tọa độ cũ.
+  Snapshot nằm trong key nội bộ `quick-settings-displays-extend-profile`, tồn
+  tại qua relog; khởi động extension chỉ ghi nhận, không tự apply cấu hình.
+- Quay lại Extend giữ nguyên tọa độ đã lưu nếu cùng bộ màn hình/connector và
+  layout mode. Nếu mode ID hoặc scale không còn khả dụng, chỉ chọn lại thông
+  số đang được hỗ trợ, không bỏ tọa độ rồi tự xếp ngang. GNOME VERIFY vẫn kiểm
+  tra hình học: nếu thông số mới gây chồng lấn hoặc khoảng trống không hợp lệ,
+  báo lỗi và giữ cấu hình hiện tại thay vì âm thầm đổi cách sắp xếp.
 - Mirror ưu tiên primary đã dùng trước đó, đặt màn đó đầu nhóm mirror để
   Mutter giữ đúng physical primary, chọn độ phân giải chung và scale gần nhất
   với scale của primary. Refresh rate được chọn riêng cho mỗi màn hình, ưu tiên
   giữ mode hiện tại khi tương thích. Mirror chỉ có **một scale chung** nên không
   thể giữ đồng thời scale riêng của từng màn như Extend.
-- External/Built-in Only dùng thông số độc lập đã lưu khi còn hợp lệ, giữ
-  primary nếu màn đó vẫn thuộc nhóm được bật. Nếu đổi bộ màn hình, snapshot
-  cũ không được áp dụng mù; Extend dựng lại bố cục liên tiếp an toàn từ các
+- External/Built-in Only giữ vị trí tương đối giữa các màn còn bật, chỉ dịch
+  chung gốc tọa độ về (0,0); không ép thành hàng ngang. Primary được giữ nếu
+  màn đó vẫn thuộc nhóm được bật. Nếu bỏ màn nằm giữa khiến nhóm còn lại rời
+  nhau, VERIFY có thể từ chối thay vì tự sửa bố cục. Nếu đổi bộ màn hình,
+  snapshot cũ không được áp dụng mù; Extend dựng lại bố cục liên tiếp từ các
   mode hiện có (ưu tiên mode độc lập hiện tại hoặc preferred/native).
 - Luôn đọc serial mới và gọi **VERIFY** trước khi apply **PERSISTENT**.
   GNOME hiện **Keep Changes / Revert Settings**; không xác nhận kịp thì Mutter

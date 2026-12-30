@@ -154,16 +154,79 @@ export function run({assert, assertEqual}) {
             t[1][0][1][0][5] = [1.5];
             rejects(() => planLayout('extend', t));
         }],
-        ['unit: subset layouts retain one primary and use rotated logical width to avoid overlap', () => {
+        ['unit: changed global-scale constraint adapts scales without resetting arrangement', () => {
+            const s = displayFixture();
+            const saved = captureExtend(s);
+            const current = mirrored(s);
+            current[3]['global-scale-required'] = true;
+            const p = planLayout('extend', current, saved);
+            equal(p.logicals.map(l => l.slice(0, 2)), [[1920, 0], [0, 0]]);
+            assert(p.logicals.every(l => l[2] === 4 / 3));
+            current[1][0][1][0][5] = [1.5];
+            rejects(() => planLayout('extend', current, saved));
+        }],
+        ['unit: supported replacement mode IDs preserve the saved left/right and vertical offsets', () => {
+            const s = displayFixture();
+            s[2][0][1] = 120;
+            const saved = captureExtend(s);
+            const current = mirrored(s);
+            // EDID/refresh negotiation can rename a mode without changing size.
+            current[1][0][1][0][0] = '1080-59.94';
+            current[1][0][1][0][3] = 59.94;
+            const p = planLayout('extend', current, saved);
+            equal(p.logicals.map(l => l.slice(0, 5)), s[2].map(l => l.slice(0, 5)));
+            assertEqual(p.logicals[1][5][0][1], '1080-59.94');
+            assertEqual(saved.logicals[1][5][0][1], '1080-60');
+        }],
+        ['unit: unavailable saved scale is adapted without discarding screen placement', () => {
+            const s = displayFixture();
+            const saved = captureExtend(s);
+            const current = mirrored(s);
+            current[1][1][1][0][5] = [1, 1.25, 2];
+            const p = planLayout('extend', current, saved);
+            equal(p.logicals.map(l => l.slice(0, 2)), [[1920, 0], [0, 0]]);
+            assertEqual(p.logicals[0][2], 1.25);
+            assertEqual(p.logicals[0][4], true);
+        }],
+        ['unit: Extend preserves all four directions and staggered alignment, independent of monitor enumeration', () => {
+            for (const positions of [
+                [[1920, 120], [0, 0]], [[0, 0], [1920, 120]],
+                [[240, 1080], [0, 0]], [[0, 0], [240, 1200]],
+            ]) {
+                const s = displayFixture();
+                s[2].forEach((l, i) => { [l[0], l[1]] = positions[i]; });
+                const saved = captureExtend(s);
+                const current = mirrored(s);
+                current[1].reverse();
+                const p = planLayout('extend', current, saved);
+                equal(p.logicals.map(l => l.slice(0, 2)), positions);
+            }
+        }],
+        ['unit: subset layouts preserve vertical arrangement and normalize only the origin', () => {
             const s = displayFixture();
             const third = spec('DP-2');
             s[1].push([third, [mode('720', 1280, 720, 60, [1], true, true)], {}]);
+            s[2][0][0] = 1080;
             s[2][1][3] = 1;
-            s[2].push([0, 1080, 1, 0, false, [third], {}]);
-            const p = planLayout('external', s, captureExtend(s));
+            s[2].push([0, 1920, 1, 0, false, [third], {}]);
+            const saved = captureExtend(s);
+            const p = planLayout('external', s, saved);
             assertEqual(p.logicals.length, 2);
-            equal(p.logicals.map(l => l[0]), [0, 1080]);
+            equal(p.logicals.map(l => l.slice(0, 2)), [[0, 0], [0, 1920]]);
             assertEqual(p.logicals.filter(l => l[4]).length, 1);
+            equal(planLayout('builtin', s, saved).logicals[0].slice(0, 2), [0, 0]);
+            equal(saved, captureExtend(s));
+        }],
+        ['unit: subset translation keeps left/right order and staggered offsets instead of packing a row', () => {
+            const s = displayFixture();
+            const third = spec('DP-2');
+            s[1].push([third, [mode('720', 1280, 720, 60, [1], true, true)], {}]);
+            s[2][0][0] = 0;
+            s[2][1][0] = 3200;
+            s[2][1][1] = 120;
+            s[2].push([1920, 240, 1, 0, false, [third], {}]);
+            const p = planLayout('external', s, captureExtend(s));
+            equal(p.logicals.map(l => l.slice(0, 2)), [[1280, 0], [0, 120]]);
         }],
         ['unit: rebuilt Extend honors global-scale and physical-layout constraints', () => {
             const s = mirrored(displayFixture());

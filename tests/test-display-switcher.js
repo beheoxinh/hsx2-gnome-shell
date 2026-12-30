@@ -53,6 +53,137 @@ export function run({assert, assertEqual}) {
             assertEqual(f.calls[2][3].logicals[0][5][0][1], 'native-240');
             assertEqual(f.calls[2][3].logicals[0][0], 1920);
         }],
+        ['unit: each switch snapshots the latest arrangement and restores x/y after single-output modes', async () => {
+            const f = fixture();
+            for (const positions of [
+                [[0, 0], [1920, 120]], [[240, 1080], [0, 0]],
+                [[0, 0], [240, 1200]], [[1920, 120], [0, 0]],
+            ]) {
+                // Simulate rearrangement in GNOME Settings while in Extend.
+                f.state[2] = displayFixture()[2];
+                f.state[2].forEach((l, i) => { [l[0], l[1]] = positions[i]; });
+                await f.switcher.select('builtin');
+                assertEqual(JSON.stringify(JSON.parse(f.saved).logicals.map(l => l.slice(0, 2))),
+                    JSON.stringify(positions));
+                // A disabled output has no is-current mode until reactivated.
+                f.state[2] = [f.state[2][0]];
+                f.state[2][0][0] = 0; f.state[2][0][1] = 0;
+                f.state[1][0][1][0][6]['is-current'] = false;
+                await f.switcher.select('extend');
+                const plan = f.calls.at(-1)[3];
+                assertEqual(JSON.stringify(plan.logicals.map(l => l.slice(0, 2))), JSON.stringify(positions));
+                f.state[1][0][1][0][6]['is-current'] = true;
+            }
+        }],
+        ['unit: a renamed inactive mode does not reset saved placement during a complete mode round trip', async () => {
+            const f = fixture();
+            f.state[2][0][0] = 240; f.state[2][0][1] = 1080;
+            await f.switcher.select('builtin');
+            f.state[2] = [[0, 0, 4 / 3, 0, true, [f.state[1][1][0]], {}]];
+            f.state[1][0][1][0][0] = '1080-59.94';
+            f.state[1][0][1][0][6]['is-current'] = false;
+            await f.switcher.select('extend');
+            const plan = f.calls.at(-1)[3];
+            assertEqual(JSON.stringify(plan.logicals.map(l => l.slice(0, 2))), '[[240,1080],[0,0]]');
+            assertEqual(plan.logicals[1][5][0][1], '1080-59.94');
+        }],
+        ['unit: subset placement rejected by Mutter is reported without silently flattening the saved layout', async () => {
+            const f = fixture();
+            const third = ['DP-2', 'Vendor', 'Panel', 'Third'];
+            f.state[1].push([third, [['720', 1280, 720, 60, 1, [1],
+                {'is-current': true, 'is-preferred': true}]], {}]);
+            f.state[2][0][0] = 1920;
+            f.state[2][1][0] = 0;
+            f.state[2].push([3840, 0, 1, 0, false, [third], {}]);
+            f.transport.apply = async (serial, method, plan) => {
+                f.calls.push(['apply', serial, method, plan]);
+                if (method === 0)
+                    throw new Error('Logical monitors must be adjacent');
+            };
+            const error = await reject(() => f.switcher.select('external'));
+            assertEqual(error.message, 'Logical monitors must be adjacent');
+            const calls = f.calls.filter(c => c[0] === 'apply');
+            assertEqual(calls.length, 1);
+            assertEqual(JSON.stringify(calls[0][3].logicals.map(l => l.slice(0, 2))), '[[0,0],[3840,0]]');
+            assertEqual(f.saved, '');
+        }],
+        ['unit: observing GNOME arrangement changes saves current x/y without applying or verifying anything', async () => {
+            const f = fixture();
+            await f.switcher.rememberLayout();
+            assertEqual(f.calls.map(c => c[0]).join(','), 'read,save');
+            f.state[2][0][0] = 240; f.state[2][0][1] = 1080;
+            await f.switcher.rememberLayout();
+            assertEqual(JSON.stringify(JSON.parse(f.saved).logicals.map(l => l.slice(0, 2))),
+                '[[240,1080],[0,0]]');
+            f.calls.length = 0;
+            await f.switcher.rememberLayout();
+            assertEqual(f.calls.map(c => c[0]).join(','), 'read');
+            f.state[2] = [f.state[2][0]];
+            const saved = f.saved;
+            await f.switcher.rememberLayout();
+            assertEqual(f.saved, saved);
+            assert(!f.calls.some(c => c[0] === 'apply'));
+        }],
+        ['unit: stale passive reads cannot overwrite newer arrangement snapshots', async () => {
+            const f = fixture();
+            const tokens = [];
+            f.transport.createCancellable = () => {
+                const token = {cancelled: false, cancel() { this.cancelled = true; }};
+                tokens.push(token);
+                return token;
+            };
+            const replies = [];
+            f.transport.read = () => new Promise(resolve => replies.push(resolve));
+            const stale = f.switcher.rememberLayout();
+            const latest = f.switcher.rememberLayout();
+            const next = displayFixture();
+            next[2][0][0] = 240; next[2][0][1] = 1080;
+            replies[1](next);
+            await latest;
+            replies[0](f.state);
+            await stale;
+            assert(tokens[0].cancelled);
+            assertEqual(JSON.parse(f.saved).logicals[0][1], 1080);
+            const pending = f.switcher.rememberLayout();
+            f.switcher.cancel();
+            replies[2](f.state);
+            await pending;
+            assert(tokens[2].cancelled);
+            assertEqual(JSON.parse(f.saved).logicals[0][1], 1080);
+        }],
+        ['unit: switch cancels a pending passive read and ignores observation during its own apply', async () => {
+            const f = fixture();
+            const replies = [];
+            let reads = 0;
+            f.transport.read = () => {
+                reads++;
+                return new Promise(resolve => replies.push(resolve));
+            };
+            const observing = f.switcher.rememberLayout();
+            const switching = f.switcher.select('mirror');
+            await f.switcher.rememberLayout();
+            assertEqual(reads, 2);
+            replies[1](f.state);
+            await switching;
+            const saved = f.saved;
+            const stale = displayFixture();
+            stale[2][0][1] = 240;
+            replies[0](stale);
+            await observing;
+            assertEqual(f.saved, saved);
+            assertEqual(f.calls.filter(c => c[0] === 'apply').length, 2);
+        }],
+        ['unit: passive read and storage errors are surfaced, cancelled failures are suppressed', async () => {
+            const f = fixture();
+            f.transport.read = async () => { throw new Error('read denied'); };
+            assertEqual((await reject(() => f.switcher.rememberLayout())).message, 'read denied');
+            f.transport.read = async () => f.state;
+            f.settings.set_string = () => false;
+            assert((await reject(() => f.switcher.rememberLayout())).message.includes('Cannot save'));
+            f.transport.read = async () => { f.switcher.cancel(); throw new Error('cancelled'); };
+            await f.switcher.rememberLayout();
+            assertEqual(f.calls.length, 0);
+        }],
         ['unit: invalid stored JSON falls back to current hardware, not native switch_config', async () => {
             const f = fixture();
             f.saved = '{broken';

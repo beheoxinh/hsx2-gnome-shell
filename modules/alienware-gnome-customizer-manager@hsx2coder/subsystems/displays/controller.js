@@ -97,9 +97,23 @@ export class DisplayController {
                     return this.select(id);
                 return undefined;
             });
-            this.#monitorId = this.#manager.connect('monitors-changed', () => this.refresh());
+            this.#monitorId = this.#manager.connect('monitors-changed', () => {
+                this.refresh();
+                this.#rememberLayout();
+            });
+            this.#rememberLayout();
         }
         this.refresh();
+    }
+
+    #rememberLayout() {
+        if (this.#request)
+            return;
+        const generation = this.#generation;
+        this.#switcher.rememberLayout().catch(e => {
+            if (this.#view && generation === this.#generation)
+                this.#ui.notifyError(e);
+        });
     }
 
     #destroyView() {

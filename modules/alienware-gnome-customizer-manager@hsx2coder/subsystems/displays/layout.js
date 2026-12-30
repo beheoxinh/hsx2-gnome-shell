@@ -65,14 +65,14 @@ function validProfile(state, profile) {
             !entry[2] || typeof entry[2] !== 'object')
             return false;
         const m = monitors.find(candidate => candidate[0][0] === entry[0]);
-        const mode = m?.[1].find(candidate => candidate[0] === entry[1]);
-        if (!mode || !supports(mode, l[2]) || connectors.has(entry[0]))
+        // Mode IDs and supported scales can change after reconnect/negotiation.
+        // They must not invalidate the independently saved arrangement.
+        if (!m?.[1].length || typeof entry[1] !== 'string' || connectors.has(entry[0]))
             return false;
         connectors.add(entry[0]);
         primaries += Number(l[4]);
     }
-    return primaries === 1 && (!state[3]['global-scale-required'] ||
-        profile.logicals.every(l => close(l[2], profile.logicals[0][2])));
+    return primaries === 1;
 }
 
 function primaryConnector(state, profile) {
@@ -143,17 +143,31 @@ export function planLayout(id, state, saved = null) {
         throw new Error('No connected display is available for this mode.');
     if (profile) {
         const restored = clone(profile.logicals.filter(l => targets.some(m => m[0][0] === l[5][0][0])));
-        // A subset may leave gaps. Repack only subsets, never a full saved Extend.
-        if (restored.length === monitors.length)
-            return configuration(state, restored);
-        let x = 0;
-        for (const l of restored) {
-            l[0] = x; l[1] = 0;
+        const modes = restored.map(l => {
             const m = targets.find(candidate => candidate[0][0] === l[5][0][0]);
-            const mode = m[1].find(candidate => candidate[0] === l[5][0][1]);
-            x += logicalWidth(mode, l[2], l[3], state);
+            const mode = m[1].find(candidate => candidate[0] === l[5][0][1]) ?? preferredMode(state, m);
+            l[5][0][1] = mode[0];
+            l[2] = closestScale(mode[5], l[2]);
+            return mode;
+        });
+        if (state[3]['global-scale-required']) {
+            const wanted = restored.find(l => l[4])?.[2] ?? restored[0][2];
+            const shared = closestScale(modes[0][5].filter(s => modes.every(m => supports(m, s))), wanted);
+            if (shared === undefined)
+                throw new Error('These displays have no compatible global scale.');
+            restored.forEach(l => { l[2] = shared; });
         }
-        setPrimary(restored, primary);
+        // Preserve x/y independently of mode IDs/scales. Mutter VERIFY rejects
+        // any resulting overlap or disconnected layout; never silently repack.
+        if (restored.length !== monitors.length) {
+            const minX = Math.min(...restored.map(l => l[0]));
+            const minY = Math.min(...restored.map(l => l[1]));
+            for (const l of restored) {
+                l[0] -= minX;
+                l[1] -= minY;
+            }
+            setPrimary(restored, primary);
+        }
         return configuration(state, restored);
     }
     targets.sort((a, b) => Number(b[0][0] === primary) - Number(a[0][0] === primary));
