@@ -2775,6 +2775,7 @@ export const Taskbar = class extends EventEmitter {
   }
 
   _onAppStateChanged(app) {
+    if (AppIcons.isPortalPickerApp(app)) return
     const appId = app?.get_id?.()
     if (!appId) return
     if (app.state === Shell.AppState.STOPPED) {

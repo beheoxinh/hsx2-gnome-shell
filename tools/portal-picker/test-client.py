@@ -90,9 +90,12 @@ folder = {'current_folder': path_bytes(FILES)}
 open_request('OpenFile', 'open_clicked_file', dict(folder))
 found_open = windows('open_clicked_file')
 if found_open:
-    wm_class = subprocess.run(['xprop', '-id', found_open[0], 'WM_CLASS'],
-                              capture_output=True, text=True).stdout.strip()
-    check('wm_class_is_portal_id', 'org.freedesktop.impl.portal.desktop.hsx2' in wm_class, wm_class)
+    props = subprocess.run(['xprop', '-id', found_open[0], 'WM_CLASS', '_GTK_APPLICATION_ID'],
+                           capture_output=True, text=True).stdout.strip()
+    check('wm_class_is_portal_id',
+          'WM_CLASS(STRING) = "org.freedesktop.impl.portal.desktop.hsx2"' in props
+          and '_GTK_APPLICATION_ID(UTF8_STRING) = "org.freedesktop.impl.portal.desktop.hsx2"' in props,
+          props)
     subprocess.run(['import', '-window', 'root', f'{SHOTS}/open.png'], check=True)
     bg_hex = subprocess.run(
         ['magick', f'{SHOTS}/open.png', '-format', '%[hex:p{600,300}]', 'info:'],
