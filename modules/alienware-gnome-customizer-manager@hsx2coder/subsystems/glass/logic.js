@@ -15,6 +15,8 @@ export const CHIP_TARGETS = [
     'world-clocks-button',
     'weather-button',
     'events-button',
+    // a submenu unfolded inside a glass menu
+    'popup-sub-menu',
 ];
 
 // a slider's mute button and a card's close button are flat: they have no plate
@@ -53,13 +55,42 @@ export function dropChip(actor) {
 
 /** The theme's own popup colour at `percent` opacity, after any inline style. */
 export function tintedStyle(before, {red, green, blue}, percent) {
-    return [before, `background-color: rgba(${red}, ${green}, ${blue}, ${percent / 100}) !important;`]
+    // "…;; background-color" is a parse error that drops the whole inline style
+    return [before?.replace(/[\s;]+$/, ''), `background-color: rgba(${red}, ${green}, ${blue}, ${percent / 100}) !important;`]
         .filter(Boolean).join('; ');
 }
 
-/** The menus that get glass, from the status areas of every panel. */
-export function popupMenus(areas, names) {
-    return new Set(areas
-        .flatMap(area => names.map(name => area?.[name]?.menu))
-        .filter(menu => menu?.box && menu._boxPointer));
+// the pop-ups that are not menus, by the class of the widget painting them
+const SURFACES = [
+    'osd-window', 'workspace-switcher', 'switcher-list', 'modal-dialog', 'notification-banner',
+    'candidate-popup-content', 'screenshot-ui-panel', 'resize-popup', 'dash-label',
+];
+// how deep inside its popup such a widget sits, at most (system dialogs: 4)
+const DEPTH = 5;
+
+function painted(actor, depth) {
+    if (SURFACES.some(c => actor.has_style_class_name?.(c)))
+        return [actor];
+    return depth ? (actor.get_children?.() ?? []).flatMap(c => painted(c, depth - 1)) : [];
+}
+
+/**
+ * What to make glass of, for anything popping up above the desktop: a child of
+ * one of the groups pop-ups are added to. Every popup menu is found this way,
+ * whoever made it.
+ *
+ * @returns {{box: object, menu: (object|undefined), later: (boolean|undefined)}[]}
+ *   the widgets painting the background; `later` when it gets its colour only on
+ *   opening
+ */
+export function surfacesOf(actor) {
+    const menu = actor._delegate;
+    if (menu?.box && menu._boxPointer && menu.actor === actor)
+        return [{box: menu.box, menu}];
+    // the dock's window previews take the panel's colour on every opening
+    if (actor.menu?.name === 'preview-menu')
+        return [{box: actor.menu, later: true}];
+    if (actor.name === 'sm-tooltip-actor')
+        return actor.first_child ? [{box: actor.first_child}] : [];
+    return painted(actor, DEPTH).map(box => ({box}));
 }

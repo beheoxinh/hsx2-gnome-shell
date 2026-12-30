@@ -1,33 +1,45 @@
 /**
- * Frosted glass for the Quick Settings and date menu popups (prototype).
+ * Frosted glass for whatever GNOME Shell pops up: every popup menu, the OSD,
+ * notification banners, system dialogs, the window and workspace switchers and
+ * the dock's window previews (logic.js, surfacesOf).
  *
  * The shell theme keeps colour, border and shape: only the alpha of its own
- * popup colour changes, and a background blur is added behind the popup.
+ * popup colour changes, and a background blur is added behind the popup. Some
+ * pop-ups write their own style on every opening (Alt+Tab, window previews),
+ * so the alpha is put back on top whenever a style changes.
  * Shell.BlurEffect has no corner radius, so rounded themes get square blur.
  *
- * A background blur reads what is already painted in the current buffer. The
- * BoxPointer of every popup paints into a buffer of its own, where there is
- * nothing behind, so that is switched off while the glass is on. So is the
- * Quick Settings dim behind an open submenu (an effect on the BoxPointer,
- * another buffer of its own): the toggles fade instead.
+ * A background blur reads what is already painted in the current buffer. Menus
+ * and dialogs paint into buffers of their own, where there is nothing behind,
+ * so that is switched off while the glass is on. So is the Quick Settings dim
+ * behind an open submenu (an effect on the BoxPointer, another buffer of its
+ * own): the toggles fade instead.
  *
  * Tiles and cards get a class of their own (logic.js, ../../stylesheet.css).
  */
 
 import Clutter from 'gi://Clutter';
-import GLib from 'gi://GLib';
+import Meta from 'gi://Meta';
 import Shell from 'gi://Shell';
 import St from 'gi://St';
 
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 
-import {dropChip, eachChipTarget, popupMenus, syncChip, tintedStyle} from './logic.js';
+import {dropChip, eachChipTarget, surfacesOf, syncChip, tintedStyle} from './logic.js';
 
 const KEY_ENABLED = 'glass-menus';
 const KEY_OPACITY = 'glass-opacity';
 const KEY_BLUR = 'glass-blur';
 
-const MENUS = ['quickSettings', 'dateMenu'];
+// where pop-ups are added; the banner bin has no public name
+const containers = () => [Main.uiGroup, Main.layoutManager.modalDialogGroup,
+    Main.layoutManager.screenshotUIGroup, Main.messageTray._bannerBin].filter(Boolean);
+// before the frame that would show it without glass
+const later = run => global.compositor.get_laters().add(Meta.LaterType.BEFORE_REDRAW, () => {
+    run();
+    return false;
+});
+const unlater = id => global.compositor.get_laters().remove(id);
 const EFFECT = 'hsx2-glass';
 // what is left of the toggles behind an open submenu (GNOME: brightness -0.4)
 const DIMMED_OPACITY = 150;
@@ -35,7 +47,7 @@ const DIM_TIME = 150;
 
 export class GlassSubsystem {
     #settings = null;
-    #menus = new Map(); // popup menu → what it was like before
+    #surfaces = new Map(); // background widget → what it was like before
     #adoptId = 0;
     #chipsId = 0;
     #stale = new Set(); // open menus whose content changed
@@ -51,23 +63,18 @@ export class GlassSubsystem {
             this.#settings.connectObject(`changed::${key}`, sync, this);
         // a theme (re)load changes the colour the alpha is applied to
         St.ThemeContext.get_for_stage(global.stage).connectObject('changed', sync, this);
-        // every popup menu lands in uiGroup: that is how the menus of a dock
-        // built (or rebuilt) after this are found
-        Main.uiGroup.connectObject('child-added', () => this.#queueAdopt(), this);
+        // whatever pops up later, or is rebuilt
+        for (const container of containers())
+            container.connectObject('child-added', () => this.#queueAdopt(), this);
         this.#sync();
     }
 
     stop() {
         this.#settings?.disconnectObject(this);
         St.ThemeContext.get_for_stage(global.stage).disconnectObject(this);
-        Main.uiGroup.disconnectObject(this);
+        containers().forEach(container => container.disconnectObject(this));
         this.#release();
         this.#settings = null;
-    }
-
-    #popupMenus() {
-        return popupMenus([Main.panel.statusArea,
-            ...global.dashToPanel?.panels?.map(p => p.statusArea) ?? []], MENUS);
     }
 
     #sync() {
@@ -75,21 +82,35 @@ export class GlassSubsystem {
             this.#release();
             return;
         }
-        for (const menu of this.#popupMenus())
-            this.#apply(menu);
+        for (const box of this.#surfaces.keys())
+            this.#apply(box);
+        this.#adopt();
     }
 
-    // the dock enters a menu in its status area only after adding it to uiGroup
+    #adopt() {
+        const windows = [global.window_group, global.top_window_group, Main.layoutManager.overviewGroup];
+        const popups = containers().flatMap(container => container.get_children())
+            .filter(actor => !windows.includes(actor));
+        for (const actor of popups) {
+            for (const surface of surfacesOf(actor)) {
+                if (this.#surfaces.has(surface.box))
+                    continue;
+                // a theme may give a pop-up no background at all: leave that one
+                if (!surface.later && !surface.box.get_theme_node().get_background_color().alpha)
+                    continue;
+                this.#prepare(actor, surface);
+                this.#apply(surface.box);
+            }
+        }
+    }
+
+    // a popup gets its content only after it was added
     #queueAdopt() {
         if (this.#adoptId || !this.#settings.get_boolean(KEY_ENABLED))
             return;
-        this.#adoptId = GLib.idle_add(GLib.PRIORITY_DEFAULT_IDLE, () => {
+        this.#adoptId = later(() => {
             this.#adoptId = 0;
-            for (const menu of this.#popupMenus()) {
-                if (!this.#menus.has(menu))
-                    this.#apply(menu);
-            }
-            return GLib.SOURCE_REMOVE;
+            this.#adopt();
         });
     }
 
@@ -97,13 +118,12 @@ export class GlassSubsystem {
     #queueChips(menu) {
         if (!menu.isOpen)
             return;
-        this.#stale.add(menu);
-        this.#chipsId ||= GLib.idle_add(GLib.PRIORITY_DEFAULT_IDLE, () => {
+        this.#stale.add(menu.box);
+        this.#chipsId ||= later(() => {
             this.#chipsId = 0;
             for (const stale of this.#stale)
-                this.#markChips(stale.box);
+                this.#markChips(stale);
             this.#stale.clear();
-            return GLib.SOURCE_REMOVE;
         });
     }
 
@@ -121,16 +141,27 @@ export class GlassSubsystem {
         });
     }
 
-    #prepare(menu) {
-        // not menu.actor: Quick Settings wraps its BoxPointer in another widget
-        const {box, _boxPointer: pointer} = menu;
-        const before = {style: box.get_style(), redirect: pointer.offscreen_redirect};
-        this.#menus.set(menu, before);
-        pointer.connectObject('destroy', () => {
-            this.#menus.delete(menu);
-            this.#stale.delete(menu);
+    #prepare(actor, {box, menu}) {
+        // style: what the popup had by itself; applied: that plus the glass
+        const before = {style: box.get_style(), applied: null, busy: false, redirects: [], menu};
+        before.applied = before.style;
+        this.#surfaces.set(box, before);
+        box.connectObject('destroy', () => {
+            this.#surfaces.delete(box);
+            this.#stale.delete(box);
         }, this);
-        pointer.offscreen_redirect = 0;
+        box.connectObject('style-changed', () => this.#tint(box), this);
+        // up to the popup itself: whatever paints into a buffer of its own
+        for (let widget = box; widget; widget = widget.get_parent()) {
+            if (widget.offscreen_redirect) {
+                before.redirects.push([widget, widget.offscreen_redirect]);
+                widget.offscreen_redirect = 0;
+            }
+            if (widget === actor)
+                break;
+        }
+        if (!menu)
+            return;
         menu.connectObject('open-state-changed', (_menu, open) => {
             if (open)
                 this.#markChips(box);
@@ -143,17 +174,10 @@ export class GlassSubsystem {
                 mode: Clutter.AnimationMode.EASE_OUT_QUAD,
             });
         }
-        return before;
     }
 
-    #apply(menu) {
-        const {style} = this.#menus.get(menu) ?? this.#prepare(menu);
-        const {box} = menu;
-
-        // read the theme's own colour, without the alpha applied last time
-        box.set_style(style);
-        const {red, green, blue} = box.get_theme_node().get_background_color();
-        box.set_style(tintedStyle(style, {red, green, blue}, this.#settings.get_int(KEY_OPACITY)));
+    #apply(box) {
+        this.#tint(box);
         this.#markChips(box);
 
         let effect = box.get_effect(EFFECT);
@@ -165,11 +189,30 @@ export class GlassSubsystem {
         effect.radius = this.#settings.get_int(KEY_BLUR) * scaleFactor;
     }
 
+    #tint(box) {
+        const before = this.#surfaces.get(box);
+        if (!before || before.busy)
+            return;
+        // setting a style reports a changed style
+        before.busy = true;
+        // somebody else wrote a style since: the glass goes on top of that one
+        if (box.get_style() !== before.applied)
+            before.style = box.get_style();
+        // read the popup's own colour, without the alpha applied last time
+        box.set_style(before.style);
+        const {red, green, blue, alpha} = box.get_theme_node().get_background_color();
+        before.applied = alpha
+            ? tintedStyle(before.style, {red, green, blue}, this.#settings.get_int(KEY_OPACITY))
+            : before.style;
+        box.set_style(before.applied);
+        before.busy = false;
+    }
+
     #release() {
         if (this.#adoptId)
-            GLib.source_remove(this.#adoptId);
+            unlater(this.#adoptId);
         if (this.#chipsId)
-            GLib.source_remove(this.#chipsId);
+            unlater(this.#chipsId);
         this.#adoptId = 0;
         this.#chipsId = 0;
         this.#stale.clear();
@@ -178,20 +221,20 @@ export class GlassSubsystem {
             dropChip(actor);
         }
         this.#chips.clear();
-        for (const [menu, {style, redirect}] of this.#menus) {
-            const {box, _boxPointer: pointer} = menu;
-            pointer.disconnectObject(this);
-            menu.disconnectObject(this);
+        for (const [box, {style, applied, redirects, menu}] of this.#surfaces) {
+            menu?.disconnectObject(this);
             box.disconnectObject(this);
-            pointer.offscreen_redirect = redirect;
+            for (const [widget, redirect] of redirects)
+                widget.offscreen_redirect = redirect;
             box.remove_effect_by_name(EFFECT);
-            box.set_style(style);
+            if (box.get_style() === applied)
+                box.set_style(style);
             // back to GNOME's own method, on the prototype
-            if (Object.hasOwn(menu, '_setDimmed')) {
+            if (menu && Object.hasOwn(menu, '_setDimmed')) {
                 delete menu._setDimmed;
                 menu._grid.opacity = 255;
             }
         }
-        this.#menus.clear();
+        this.#surfaces.clear();
     }
 }

@@ -1,12 +1,12 @@
 // Pure-function tests of the glass popups: which actors are marked as tiles and
-// cards, the inline style, and which menus get glass (headless-safe).
+// cards, the inline style, and which pop-ups get glass (headless-safe).
 import GLib from 'gi://GLib';
 
 import {
     CHIP,
     dropChip,
     eachChipTarget,
-    popupMenus,
+    surfacesOf,
     syncChip,
     tintedStyle,
 } from '../modules/alienware-gnome-customizer-manager@hsx2coder/subsystems/glass/logic.js';
@@ -72,18 +72,33 @@ export default [
             'background-color: rgba(20, 20, 30, 0.6) !important;', 'alone');
         same(tintedStyle('width: 10px', colour, 100),
             'width: 10px; background-color: rgba(20, 20, 30, 1) !important;', 'after');
+        same(tintedStyle('width: 10px; ', colour, 100),
+            tintedStyle('width: 10px', colour, 100), 'a trailing semicolon');
     }],
-    ['every panel gives its menus once, half-built ones give none', () => {
-        const menu = () => ({box: {}, _boxPointer: {}});
-        const quick = menu(), date = menu(), dock = menu();
-        const found = popupMenus([
-            {quickSettings: {menu: quick}, dateMenu: {menu: date}},
-            {quickSettings: {menu: quick}, dateMenu: {menu: dock}},
-            {dateMenu: {menu: {box: {}}}},
-            undefined,
-        ], ['quickSettings', 'dateMenu']);
-        same(found.size, 3, 'count');
-        same([quick, date, dock].every(m => found.has(m)), true, 'which');
+    ['every popup menu is glass, whoever made it', () => {
+        const menu = {box: actor('popup-menu-content'), _boxPointer: {}};
+        menu.actor = {_delegate: menu};
+        const [found, ...rest] = surfacesOf(menu.actor);
+        same([found.box === menu.box, found.menu === menu, rest.length], [true, true, 0], 'menu');
+        same(surfacesOf({_delegate: menu}), [], 'not the menu\'s own actor');
+        same(surfacesOf({_delegate: {box: actor()}}), [], 'no BoxPointer');
+    }],
+    ['so are the other pop-ups, wherever their painted widget sits', () => {
+        const wrap = (...children) => ({get_children: () => children});
+        const boxes = root => surfacesOf(root).map(s => s.box);
+        const [osd, dialog, banner] = [actor('osd-window'), actor('modal-dialog'),
+            actor('message notification-banner')];
+        same(boxes(wrap(osd))[0] === osd, true, 'osd');
+        same(boxes(wrap(wrap(dialog)))[0] === dialog, true, 'dialog');
+        same(boxes(banner)[0] === banner, true, 'banner itself');
+        const lists = [actor('workspace-switcher'), actor('workspace-switcher')];
+        same(boxes(wrap(wrap(lists[0]), wrap(lists[1]))).length, 2, 'one per monitor');
+        same(boxes(wrap(wrap(wrap(wrap(wrap(wrap(osd))))))), [], 'not arbitrarily deep');
+        same(boxes(wrap(actor('popup-menu-content'))), [], 'a plain widget');
+        const preview = {name: 'preview-menu'};
+        same(surfacesOf({menu: preview}).map(s => s.later), [true], 'coloured on opening');
+        const tip = actor('sm-tooltip-box');
+        same(boxes({name: 'sm-tooltip-actor', first_child: tip})[0] === tip, true, 'tooltip');
     }],
     ['every rule of the stylesheet is scoped to the marker', () => {
         const root = GLib.path_get_dirname(GLib.path_get_dirname(

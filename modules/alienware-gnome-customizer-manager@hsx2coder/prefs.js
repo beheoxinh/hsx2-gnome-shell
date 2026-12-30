@@ -197,7 +197,7 @@ export const PAGES = [
                 description: 'Without needing a square theme. Dots, slider knobs, radio buttons and avatars stay round.',
                 rows: [
                     ['square-corners-shell', 'GNOME Shell', 'Panels, popups, overview, dialogs, lock screen', 'b'],
-                    ['square-corners-apps', 'Apps', 'Every window; buttons and fields of GTK apps too, once reopened', 'b'],
+                    ['square-corners-apps', 'Apps', 'Every window and menu; buttons and fields of GTK apps too, once reopened', 'b'],
                 ],
             },
             {
@@ -213,7 +213,7 @@ export const PAGES = [
             },
             {
                 title: 'Glass popups',
-                description: 'Translucent, blurred Quick Settings and calendar popups, tiles and cards, in the shell theme\'s own colour',
+                description: 'Translucent, blurred menus, pop-ups, notifications and system dialogs, in the shell theme\'s own colour',
                 rows: [
                     ['glass-menus', 'Glass effect', null, 'b'],
                     ['glass-opacity', 'Opacity', 'Percent; lower shows more of what is behind', 'spin:20:100', 'glass-menus'],

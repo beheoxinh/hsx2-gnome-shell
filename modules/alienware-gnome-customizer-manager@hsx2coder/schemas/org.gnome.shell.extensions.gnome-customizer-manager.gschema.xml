@@ -288,7 +288,7 @@
     <key name="glass-menus" type="b">
       <default>false</default>
       <summary>Glass popups</summary>
-      <description>Translucent Quick Settings and date menu popups with the content behind them blurred. Keeps the shell theme's colour; blur corners stay square.</description>
+      <description>Translucent GNOME Shell menus, OSD, notification banners, dialogs, switchers and window previews, with the content behind them blurred. Keeps the shell theme's colour; blur corners stay square.</description>
     </key>
 
     <key name="glass-opacity" type="i">
