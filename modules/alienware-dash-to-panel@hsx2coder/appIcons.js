@@ -44,11 +44,7 @@ import { EventEmitter } from 'resource:///org/gnome/shell/misc/signals.js'
 import { Hold } from './intellihide.js'
 import { openConfirmDialog } from './confirmDialog.js'
 import { scanAloneProcesses, stopScopes } from './aloneProcesses.js'
-import {
-  canOfferWorkspaceMove,
-  pickMoveWindow,
-  workspaceMoveDirections,
-} from './taskbarMenuLogic.js'
+import { planWorkspaceMoves } from './taskbarMenuLogic.js'
 import { showAppProperty } from '../alienware-desktop-enable-gnome@hsx2coder/appsModify/appProperty.js'
 import * as Utils from './utils.js'
 import * as Taskbar from './taskbar.js'
@@ -2165,15 +2161,16 @@ export class TaskbarSecondaryMenu extends AppMenu.AppMenu {
     this._enableFavorites = true
     this._showSingleWindows = true
 
+    // The title bar menu can move a window to another workspace, but apps
+    // that draw their own title bar have none: offer it here too. Filled per
+    // open (updateQuitItems).
+    this._moveSection = new PopupMenu.PopupMenuSection()
+    this.addMenuItem(this._moveSection)
+
     if (source.window)
       this._quitAllItem = this.addAction('QuitAll', () =>
         this._quitFromTaskbar(true),
       )
-
-    // The title bar menu has these two, but apps that draw their own title
-    // bar have none: offer them here. Both are created once and shown, hidden
-    // or greyed per open (updateQuitItems).
-    this._moveWorkspaceItems = this._createMoveWorkspaceItems()
 
     // Created for every app, shown per open (updateQuitItems): the menu of a
     // taskbar icon is built once and reused while the app starts and stops.
@@ -2264,69 +2261,70 @@ export class TaskbarSecondaryMenu extends AppMenu.AppMenu {
     }
   }
 
-  // All four are created (labels must be literal for translation); per open
-  // only the two that match the workspace layout are shown.
-  _createMoveWorkspaceItems() {
-    const labels = {
-      UP: _('Move to Workspace Up'),
-      DOWN: _('Move to Workspace Down'),
-      LEFT: _('Move to Workspace Left'),
-      RIGHT: _('Move to Workspace Right'),
-    }
-    const items = {}
-    for (const direction of Object.keys(labels)) {
-      items[direction] = this.addAction(labels[direction], () =>
-        this._moveToWorkspace(direction),
-      )
-      items[direction].visible = false
-    }
-    return items
-  }
-
-  // Like the title bar menu: shown for a window on one workspace, greyed out
-  // when there is no workspace in that direction. A grouped icon acts on its
-  // focused window, else its most recently used one. The window is fixed at
-  // open time so the click moves the window the user saw the menu for.
+  // Same items as the title bar menu: only directions that have a workspace.
+  // An icon with one movable window gets plain items; with several, each item
+  // opens a list to pick one window or all of them.
   _updateMoveWorkspaceItems() {
     try {
-      const win = pickMoveWindow(
-        this.sourceActor?.window ?? null,
-        this._getQuitWindows(),
-        global.display.focus_window,
-      )
-      const workspace = win?.get_workspace() ?? null
-      const offer = canOfferWorkspaceMove(
-        Main.sessionMode.hasWorkspaces,
-        !!win?.is_on_all_workspaces(),
-        !!workspace,
-      )
-      const vertical = global.workspace_manager.layout_rows === -1
-      const shown = offer ? workspaceMoveDirections(vertical) : []
+      this._moveSection.removeAll()
+      if (!this._app || !Main.sessionMode.hasWorkspaces) return
 
-      this._moveWindow = offer ? win : null
-      for (const [direction, item] of Object.entries(this._moveWorkspaceItems)) {
-        const visible = shown.includes(direction)
-        item.visible = visible
-        if (visible)
-          item.setSensitive(
-            workspace.get_neighbor(Meta.MotionDirection[direction]) !== workspace,
-          )
+      const own = this.sourceActor.window // ungrouped applications
+      const windows = own
+        ? [own]
+        : getInterestingWindows(this._app, this.sourceActor.dtpPanel.monitor)
+      const labels = {
+        UP: _('Move to Workspace Up'),
+        DOWN: _('Move to Workspace Down'),
+        LEFT: _('Move to Workspace Left'),
+        RIGHT: _('Move to Workspace Right'),
       }
+
+      planWorkspaceMoves(windows, (workspace, direction) =>
+        workspace.get_neighbor(Meta.MotionDirection[direction]),
+      ).forEach(({ direction, choose, moves }) => {
+        if (!choose) {
+          this._moveSection.addAction(labels[direction], () =>
+            this._moveWindows(moves),
+          )
+          return
+        }
+
+        const submenu = new PopupMenu.PopupSubMenuMenuItem(labels[direction])
+        this._moveSection.addMenuItem(submenu)
+        if (moves.length > 1)
+          submenu.menu.addAction(
+            ngettext('All %d Window', 'All %d Windows', moves.length).format(
+              moves.length,
+            ),
+            () => this._moveWindows(moves),
+          )
+        moves.forEach((move) => {
+          const item = submenu.menu.addAction(
+            move.window.title || this._app.get_name(),
+            () => this._moveWindows([move]),
+          )
+          item.label.style = 'max-width: 24em;'
+        })
+      })
     } catch (e) {
       logError(e, 'DTP appIcons:_updateMoveWorkspaceItems')
     }
   }
 
-  _moveToWorkspace(direction) {
+  // Targets were taken when the menu opened; a window closed since is skipped.
+  // Least recently used first, so the most recent one ends up on top.
+  _moveWindows(moves) {
     try {
-      const win = this._moveWindow
-      const workspace = win?.get_workspace()
-      if (!workspace || win.is_on_all_workspaces()) return
+      // Items in a section or submenu close the menu without telling it that
+      // one was picked; the overflow fan needs that to close with the menu.
+      this.itemActivated()
 
-      const target = workspace.get_neighbor(Meta.MotionDirection[direction])
-      if (target && target !== workspace) win.change_workspace(target)
+      for (const { window, target } of [...moves].reverse()) {
+        if (window.get_compositor_private()) window.change_workspace(target)
+      }
     } catch (e) {
-      logError(e, 'DTP appIcons:_moveToWorkspace')
+      logError(e, 'DTP appIcons:_moveWindows')
     }
   }
 

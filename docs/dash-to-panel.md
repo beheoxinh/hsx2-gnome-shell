@@ -199,6 +199,16 @@ PanelManager
        └── ShowDesktop button
 ```
 
+### 4.2.0 Move to Workspace
+
+Cho app tự vẽ title bar (không có window menu). Giống menu title bar: chỉ
+hiện hướng có workspace kế bên. Icon có 1 cửa sổ di chuyển được thì là mục
+thường; nhiều cửa sổ thì là submenu (chọn từng cửa sổ hoặc `All N Windows`).
+Không tính cửa sổ ở mọi workspace (kể cả màn hình phụ khi
+`workspaces-only-on-primary`), dialog gắn liền, và cửa sổ không hiện trên
+panel này (`isolate-workspaces`/`isolate-monitors`). Logic thuần:
+`taskbarMenuLogic.js`.
+
 ### 4.2.1 Hành động phá huỷ trong context menu
 
 `Hide on Panel`, `Force Quit App` (menu chuột phải của app) và
