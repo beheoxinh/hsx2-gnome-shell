@@ -13,14 +13,12 @@ import GLib from 'gi://GLib';
 import GObject from 'gi://GObject';
 import Meta from 'gi://Meta';
 import Pango from 'gi://Pango';
-import Shell from 'gi://Shell';
 import St from 'gi://St';
 
 import * as BoxPointer from 'resource:///org/gnome/shell/ui/boxpointer.js';
 import * as DND from 'resource:///org/gnome/shell/ui/dnd.js';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import * as PanelMenu from 'resource:///org/gnome/shell/ui/panelMenu.js';
-import {Extension} from 'resource:///org/gnome/shell/extensions/extension.js';
 
 import {offerGlass} from '../../../../lib/glassOffers.js';
 import {sharpenText} from '../../../../lib/sharpText.js';
@@ -33,6 +31,7 @@ import {
     computeTrayFanLayout,
     dropIndex,
     fanIconSize,
+    isPointInTrayFan,
     mergeOrder,
     moveItem,
     orderIndices,
@@ -53,6 +52,8 @@ const CLOSE_MS = 100;
 const CLOSE_STAGGER_MS = 10;
 const CLOSE_STAGGER_TOTAL_MS = 30;
 const MOVE_MS = 150;
+const HOVER_OPEN_MS = 120;
+const HOVER_CLOSE_MS = 220;
 // how far off the tray a drop still counts, in pixels
 const DROP_SLACK_X = 32;
 const DROP_SLACK_Y = 10;
@@ -95,17 +96,6 @@ function restoreRowMenu(menu) {
         menu._boxPointer?.updateArrowSide(origin.arrowSide);
 }
 
-/** The preferences, on the page that configures the tray and the fan. */
-function openTraySettings() {
-    try {
-        const suite = Extension.lookupByURL(import.meta.url);
-        suite.getSettings().set_string('prefs-target', 'alienware-topbar@hsx2coder/appindicator');
-        suite.openPreferences();
-    } catch (e) {
-        logError(e, '[tray fan] cannot open preferences');
-    }
-}
-
 /** The controller of the running tray, or null while the tray is off. */
 export function getTrayFan() {
     return activeFan;
@@ -114,9 +104,11 @@ export function getTrayFan() {
 /** The "+N" button that stands for the icons moved out of the bar. */
 const TrayFanButton = GObject.registerClass(
 class AppIndicatorTrayFanButton extends PanelMenu.Button {
-    _init(onToggle) {
+    _init(onToggle, onHover) {
         super._init(0.5, 'Hidden tray icons', true);
         this._onToggle = onToggle;
+        this._onHover = onHover;
+        this.track_hover = true;
         this.add_style_class_name('appindicator-fan-button');
 
         const box = new St.BoxLayout({
@@ -140,12 +132,16 @@ class AppIndicatorTrayFanButton extends PanelMenu.Button {
         const click = new Clutter.ClickGesture();
         click.set_recognize_on_press(true);
         click.connect('recognize', () => {
-            if (click.get_button() === Clutter.BUTTON_SECONDARY)
-                openTraySettings();
-            else
+            if (click.get_button() === Clutter.BUTTON_PRIMARY)
                 this._onToggle();
         });
         this.add_action(click);
+
+        this.connect('notify::hover', () => this._onHover(this.hover));
+        this.connect('notify::mapped', () => {
+            if (!this.mapped)
+                this._onHover(false);
+        });
     }
 
     // the count goes with the size of the icons beside it
@@ -182,10 +178,12 @@ class AppIndicatorTrayFanButton extends PanelMenu.Button {
  * it with the rows inside, so opening again only has to move them.
  */
 class TrayFanView {
-    constructor({getButton, iconSize, settings, isAlerted, makeDraggable, onClosed}) {
+    constructor({getButton, iconSize, settings, isAlerted, isDragging, makeDraggable, onClosed}) {
         this.opened = false;
+        this.openedByHover = false;
         this._getButton = getButton;
         this._isAlerted = isAlerted;
+        this._isDragging = isDragging;
         this._makeDraggable = makeDraggable;
         this._onClosed = onClosed;
         this._iconSize = iconSize;
@@ -195,7 +193,8 @@ class TrayFanView {
         this._pendingIcons = null;
         this._pressedIcon = null;
         this._switchId = 0;
-        this._grab = null;
+        this._closeTimerId = 0;
+        this._stageCaptureId = 0;
         this._signals = [];
         this._labelSide = 'left';
         this._dirY = 1;
@@ -207,37 +206,29 @@ class TrayFanView {
         this.actor = new St.Widget({
             name: 'appindicatorTrayFan',
             can_focus: true,
+            reactive: false,
             visible: false,
         });
         this.actor.add_constraint(new Clutter.BindConstraint({
             source: global.stage,
             coordinate: Clutter.BindCoordinate.SIZE,
         }));
-        this.actor.connect('button-press-event', (_actor, event) => {
-            // a row's left press comes up to here; stopping it anywhere would
-            // cancel the drag gesture
-            if (global.stage.get_event_actor(event) !== this.actor)
-                return Clutter.EVENT_PROPAGATE;
-            return this._onOutsidePress();
-        });
-        this.actor.connect('touch-event', (_actor, event) => {
-            if (event.type() === Clutter.EventType.TOUCH_BEGIN)
-                this._onOutsidePress();
-            return Clutter.EVENT_STOP;
-        });
-        this.actor.connect('key-press-event', (_actor, event) => this._onKeyPress(event));
         this.actor.connect('destroy', () => {
             this.actor = null;
             this._rows = []; // destroyed with their parent
+            this.cancelClose();
+            this._disconnectStageCapture();
             this.close(false);
         });
         Main.uiGroup.add_child(this.actor);
     }
 
-    open(icons, keyboard) {
+    open(icons, {keyboard = false, byHover = false} = {}) {
         if (!this.actor)
             return;
+        this.cancelClose();
         this.opened = true;
+        this.openedByHover = byHover;
         this._closing = false;
         this._run++;
         for (const row of this._rows)
@@ -245,23 +236,70 @@ class TrayFanView {
         this._syncRows(icons);
 
         this.actor.show();
-        this.actor.reactive = true;
         Main.uiGroup.set_child_above_sibling(this.actor, null);
-        this._grab = Main.pushModal(this.actor, {actionMode: Shell.ActionMode.POPUP});
+        this._connectStageCapture();
 
-        const watch = (source, signal) =>
-            this._signals.push([source, source.connect(signal, () => this.close())]);
+        const watch = (source, signal, handler = () => this.close()) =>
+            this._signals.push([source, source.connect(signal, handler)]);
         watch(Main.layoutManager, 'monitors-changed');
         watch(Main.layoutManager, 'system-modal-opened');
         watch(Main.overview, 'showing');
         watch(Main.sessionMode, 'updated');
+        watch(global.display, 'in-fullscreen-changed', () => {
+            const focusWin = global.display.focus_window;
+            if (focusWin?.is_fullscreen() &&
+                focusWin.get_monitor() === this._monitor?.index)
+                this.close(false);
+        });
 
         this._arrange('open');
         this._getButton()?.add_style_pseudo_class('active');
         if (keyboard)
             this._rows[0]?.grab_key_focus();
-        else
-            this.actor.grab_key_focus();
+    }
+
+    promoteFromHover() {
+        this.openedByHover = false;
+        this.cancelClose();
+    }
+
+    cancelClose() {
+        if (this._closeTimerId) {
+            GLib.source_remove(this._closeTimerId);
+            this._closeTimerId = 0;
+        }
+    }
+
+    scheduleClose(ms = HOVER_CLOSE_MS) {
+        if (!this.opened || !this.openedByHover || this._rowMenu || this._isDragging())
+            return;
+        if (this._closeTimerId)
+            return;
+        this._closeTimerId = GLib.timeout_add(GLib.PRIORITY_DEFAULT, ms, () => {
+            this._closeTimerId = 0;
+            if (!this.opened || !this.openedByHover || this._rowMenu || this._isDragging())
+                return GLib.SOURCE_REMOVE;
+            if (this.isPointerInFanZone())
+                return GLib.SOURCE_REMOVE;
+            this.close();
+            return GLib.SOURCE_REMOVE;
+        });
+    }
+
+    isPointerInFanZone(x, y) {
+        if (x === undefined || y === undefined)
+            [x, y] = global.get_pointer();
+        const button = this._getButton();
+        let buttonRect = null;
+        if (button?.visible && button.mapped) {
+            const [bx, by] = button.get_transformed_position();
+            const [bw, bh] = button.get_transformed_size();
+            buttonRect = {x: bx, y: by, width: bw, height: bh};
+        }
+        const rows = this._rows
+            .filter(row => row.visible && row._width > 0 && row._height > 0)
+            .map(row => ({x: row._left, y: row._top, width: row._width, height: row._height}));
+        return isPointInTrayFan({x, y, button: buttonRect, rows});
     }
 
     /** The icons behind the button are now `icons`. */
@@ -306,6 +344,7 @@ class TrayFanView {
 
     /** An icon is being dragged: no click and no menu goes on beside it. */
     dragStarted() {
+        this.cancelClose();
         this._cancelPendingPress();
         this._closeRowMenu();
         for (const row of this._rows)
@@ -330,7 +369,10 @@ class TrayFanView {
         if (!this.opened)
             return;
         this.opened = false;
+        this.openedByHover = false;
 
+        this.cancelClose();
+        this._disconnectStageCapture();
         this._cancelPendingPress();
         if (this._switchId) {
             GLib.source_remove(this._switchId);
@@ -341,16 +383,11 @@ class TrayFanView {
         for (const [source, id] of this._signals)
             source.disconnect(id);
         this._signals = [];
-        if (this._grab) {
-            Main.popModal(this._grab);
-            this._grab = null;
-        }
         this._getButton()?.remove_style_pseudo_class('active');
         this._onClosed();
 
         if (!this.actor)
             return;
-        this.actor.reactive = false;
         for (const row of this._rows) {
             row.reactive = false;
             row.hover = false;
@@ -386,6 +423,8 @@ class TrayFanView {
     /** Close and destroy: this view will not be opened again. */
     dispose(animate = false) {
         this._disposed = true;
+        this.cancelClose();
+        this._disconnectStageCapture();
         if (this.opened)
             this.close(animate);
         else if (!animate || !this._closing)
@@ -460,6 +499,8 @@ class TrayFanView {
         const anchor = {x, y, width, height};
         const monitor = Main.layoutManager.findMonitorForActor(button) ??
             Main.layoutManager.primaryMonitor;
+        if (!monitor)
+            return;
         this._monitor = monitor;
         // decided before measuring: the label and the icon swap sides
         this._labelSide = computeTrayFanLayout({count: 0, anchor, monitor}).labelSide;
@@ -539,6 +580,7 @@ class TrayFanView {
         row._top = Math.round(Math.max(monitor.y, Math.min(
             monitor.y + monitor.height - h, row._slot.y - h / 2)));
         row._iconCentre = iconCentre;
+        row._width = w;
         row._height = h;
         row.set_pivot_point(iconCentre / Math.max(1, w), 0.5);
         row.set_position(row._left, row._top);
@@ -588,6 +630,7 @@ class TrayFanView {
         row._side = 'left';
         row._slot = null;
         row._left = row._top = 0;
+        row._width = row._height = 0;
 
         // Apps may change their label every second: the settings are read
         // here only, the rows being built again when one of them changes.
@@ -647,6 +690,12 @@ class TrayFanView {
         }).catch(e => logError(e));
 
         this._makeDraggable(row, icon, iconBox);
+        row.connect('notify::hover', () => {
+            if (row.hover)
+                this.cancelClose();
+            else if (this.opened && this.openedByHover && !this._rowMenu && !this._isDragging())
+                this.scheduleClose();
+        });
         row.connect('button-press-event', (_actor, event) => this._onRowPress(row, event));
         row.connect('button-release-event', (_actor, event) => this._onRowRelease(row, event));
         row.connect('touch-event', (_actor, event) => {
@@ -660,9 +709,56 @@ class TrayFanView {
 
     // ── input ───────────────────────────────────────────────────────────
 
-    _onOutsidePress() {
-        this.close();
-        return Clutter.EVENT_STOP;
+    _connectStageCapture() {
+        if (this._stageCaptureId)
+            return;
+        this._stageCaptureId = global.stage.connect('captured-event',
+            (_stage, event) => this._onStageCapturedEvent(event));
+    }
+
+    _disconnectStageCapture() {
+        if (this._stageCaptureId) {
+            global.stage.disconnect(this._stageCaptureId);
+            this._stageCaptureId = 0;
+        }
+    }
+
+    _onStageCapturedEvent(event) {
+        if (!this.opened)
+            return Clutter.EVENT_PROPAGATE;
+        const type = event.type();
+
+        if (type === Clutter.EventType.MOTION) {
+            if (this.openedByHover && !this._rowMenu && !this._isDragging()) {
+                const [x, y] = event.get_coords();
+                if (this.isPointerInFanZone(x, y))
+                    this.cancelClose();
+                else
+                    this.scheduleClose();
+            }
+            return Clutter.EVENT_PROPAGATE;
+        }
+
+        if (type === Clutter.EventType.KEY_PRESS) {
+            if (this._rowMenu)
+                return Clutter.EVENT_PROPAGATE;
+            return this._onKeyPress(event);
+        }
+
+        if (type === Clutter.EventType.BUTTON_PRESS ||
+            type === Clutter.EventType.TOUCH_BEGIN) {
+            if (this._rowMenu || this._isDragging())
+                return Clutter.EVENT_PROPAGATE;
+            const target = global.stage.get_event_actor(event);
+            const button = this._getButton();
+            const onButton = button && (target === button || button.contains(target));
+            const onRow = this._rows.some(row => target === row || row.contains(target));
+            if (!onButton && !onRow)
+                this.close();
+            return Clutter.EVENT_PROPAGATE;
+        }
+
+        return Clutter.EVENT_PROPAGATE;
     }
 
     _cancelPendingPress() {
@@ -673,6 +769,7 @@ class TrayFanView {
     }
 
     _onRowPress(row, event) {
+        this.cancelClose();
         const icon = row._icon;
         if (this._pressedIcon !== icon)
             this._cancelPendingPress();
@@ -705,6 +802,8 @@ class TrayFanView {
             return Clutter.EVENT_STOP;
         }
 
+        if (event.get_button() === Clutter.BUTTON_PRIMARY && icon.menu.numMenuItems)
+            this.promoteFromHover();
         icon.handlePress(event, () => this._toggleRowMenu(row), () => this.close());
         return Clutter.EVENT_STOP;
     }
@@ -723,13 +822,20 @@ class TrayFanView {
 
     _onKeyPress(event) {
         const symbol = event.get_key_symbol();
-        if (symbol === Clutter.KEY_Escape) {
-            this.close();
-            return Clutter.EVENT_STOP;
-        }
-
         const rows = this._rows.filter(row => row.visible);
         const focused = rows.findIndex(row => row.has_key_focus());
+        if (symbol === Clutter.KEY_Escape) {
+            const stop = !this.openedByHover || focused >= 0 || this.isPointerInFanZone();
+            this.close();
+            return stop ? Clutter.EVENT_STOP : Clutter.EVENT_PROPAGATE;
+        }
+
+        // Hover-opened without keyboard focus: leave keys to the active app.
+        if (this.openedByHover && focused < 0)
+            return Clutter.EVENT_PROPAGATE;
+        if (Main.modalCount > 0)
+            return Clutter.EVENT_PROPAGATE;
+
         const forward = this._dirY > 0 ? Clutter.KEY_Down : Clutter.KEY_Up;
         const back = this._dirY > 0 ? Clutter.KEY_Up : Clutter.KEY_Down;
         let next = null;
@@ -738,6 +844,7 @@ class TrayFanView {
         else if (symbol === back || symbol === Clutter.KEY_ISO_Left_Tab)
             next = focused < 0 ? rows.length - 1 : focused - 1;
         if (next !== null) {
+            this.promoteFromHover();
             rows[(next + rows.length) % rows.length]?.grab_key_focus();
             return Clutter.EVENT_STOP;
         }
@@ -764,6 +871,7 @@ class TrayFanView {
     _toggleRowMenu(row) {
         if (!this.opened || !this._rows.includes(row))
             return;
+        this.cancelClose();
         if (this._rowMenu?.row === row) {
             this._rowMenu.menu.close(BoxPointer.PopupAnimation.FULL);
             return;
@@ -895,6 +1003,7 @@ export class TrayFanController {
         this._button = null;
         this._view = null;
         this._laterId = 0;
+        this._hoverOpenId = 0;
         // the icons shown, in bar order, as of the last sync
         this._order = [];
         this._promoted = new Set();
@@ -914,6 +1023,7 @@ export class TrayFanController {
     destroy() {
         if (activeFan === this)
             activeFan = null;
+        this._cancelHoverOpen();
         this._dropView();
         if (this._laterId) {
             global.compositor.get_laters().remove(this._laterId);
@@ -960,10 +1070,18 @@ export class TrayFanController {
     }
 
     toggle(keyboard = false) {
+        this._cancelHoverOpen();
         if (this._view?.opened) {
-            this.close();
+            if (!keyboard && this._view.openedByHover)
+                this._view.promoteFromHover();
+            else
+                this.close();
             return;
         }
+        this._open({keyboard, byHover: false});
+    }
+
+    _open({keyboard = false, byHover = false} = {}) {
         if (!this._button || !this._hidden.length)
             return;
         if (!this._view?.actor) {
@@ -973,15 +1091,56 @@ export class TrayFanController {
                     this._settings.get_int('icon-size')),
                 settings: this._settings,
                 isAlerted: icon => this._alerts.has(icon.indicator),
+                isDragging: () => Boolean(this._dragging),
                 makeDraggable: (...args) => this._makeDraggable(...args),
                 // icons that waited for the fan to close may leave it now
                 onClosed: () => this._queueSync(),
             });
         }
-        this._view.open(this._hidden, keyboard);
+        this._view.open(this._hidden, {keyboard, byHover});
+    }
+
+    _cancelHoverOpen() {
+        if (this._hoverOpenId) {
+            GLib.source_remove(this._hoverOpenId);
+            this._hoverOpenId = 0;
+        }
+    }
+
+    _canHoverOpen() {
+        if (!this._button?.hover || !this._button.mapped || !this._hidden.length)
+            return false;
+        if (this._dragging || this._view?.opened)
+            return false;
+        if (Main.overview.visible || Main.modalCount > 0 || Main.panel.menuManager.activeMenu)
+            return false;
+        const [, , mods] = global.get_pointer();
+        return !(mods & Clutter.ModifierType.BUTTON1_MASK);
+    }
+
+    _onButtonHover(hover) {
+        if (hover) {
+            if (this._view?.opened) {
+                this._view.cancelClose();
+                return;
+            }
+            if (!this._canHoverOpen() || this._hoverOpenId)
+                return;
+            this._hoverOpenId = GLib.timeout_add(GLib.PRIORITY_DEFAULT, HOVER_OPEN_MS, () => {
+                this._hoverOpenId = 0;
+                if (this._canHoverOpen())
+                    this._open({byHover: true});
+                return GLib.SOURCE_REMOVE;
+            });
+        } else {
+            this._cancelHoverOpen();
+            if (this._view?.opened && this._view.openedByHover && !this._dragging)
+                this._view.scheduleClose();
+        }
     }
 
     close(animate = true) {
+        this._cancelHoverOpen();
         this._view?.close(animate);
     }
 
@@ -1110,6 +1269,7 @@ export class TrayFanController {
     }
 
     _onDragBegin(icon, picture) {
+        this._cancelHoverOpen();
         icon.cancelPendingPress?.();
         icon._primaryPressed = false;
         this._view?.dragStarted();
@@ -1149,6 +1309,8 @@ export class TrayFanController {
             drag.picture.disconnectObject(drag);
             drag.picture.opacity = 255;
         }
+        if (this._view?.opened && this._view.openedByHover && !this._view.isPointerInFanZone())
+            this._view.scheduleClose();
     }
 
     /** Where a drop at a stage point would put `icon`, or null for nowhere. */
@@ -1257,9 +1419,12 @@ export class TrayFanController {
 
     _placeButton(leftmost) {
         if (!this._button) {
-            const button = new TrayFanButton(keyboard => this.toggle(keyboard));
+            const button = new TrayFanButton(
+                keyboard => this.toggle(keyboard),
+                hover => this._onButtonHover(hover));
             button.connect('destroy', () => {
                 if (this._button === button) {
+                    this._cancelHoverOpen();
                     this._dropView();
                     this._button = null;
                 }
@@ -1273,6 +1438,7 @@ export class TrayFanController {
     }
 
     _removeButton() {
+        this._cancelHoverOpen();
         if (!this._button)
             return;
         this._button = null;

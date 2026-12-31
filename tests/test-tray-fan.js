@@ -7,6 +7,7 @@ import {
     dropIndex,
     hasAlertName,
     hasRedBadge,
+    isPointInTrayFan,
     mergeOrder,
     moveItem,
     orderIndices,
@@ -226,6 +227,40 @@ export default [
             'alienware-topbar@hsx2coder/subsystems/appindicator/trayFan.js');
         const code = new TextDecoder().decode(bytes).replace(/\/\/.*$/gm, '');
         same(/\bdelay:/.test(code), false, 'delay');
+    }],
+    ['the tray fan button does not open settings on right-click', () => {
+        const [, bytes] = GLib.file_get_contents(`${GLib.get_current_dir()}/modules/` +
+            'alienware-topbar@hsx2coder/subsystems/appindicator/trayFan.js');
+        const code = new TextDecoder().decode(bytes);
+        same(/openPreferences|openTraySettings/.test(code), false, 'no quick settings');
+    }],
+    ['hover zone covers button, rows, row seams and bridge without catching neighboring icons', () => {
+        const button = {x: 1700, y: 0, width: 36, height: 32};
+        const rows = [
+            {x: 1550, y: 38, width: 190, height: 36},
+            {x: 1554, y: 78, width: 190, height: 36},
+        ];
+        same(isPointInTrayFan({x: 1710, y: 16, button, rows}), true, 'on button');
+        same(isPointInTrayFan({x: 1742, y: 16, button, rows}), false, 'next icon right in bar');
+        same(isPointInTrayFan({x: 1660, y: 16, button, rows}), false, 'empty bar left of button');
+        same(isPointInTrayFan({x: 1710, y: 35, button, rows}), true, 'bridge below button');
+        same(isPointInTrayFan({x: 1600, y: 35, button, rows}), true, 'diagonal bridge toward label');
+        same(isPointInTrayFan({x: 1600, y: 50, button, rows}), true, 'on row 0');
+        same(isPointInTrayFan({x: 1600, y: 76, button, rows}), true, '4px seam between rows');
+        same(isPointInTrayFan({x: 1500, y: 50, button, rows}), false, 'outside left of fan');
+        same(isPointInTrayFan({x: 1600, y: 130, button, rows}), false, 'below fan');
+
+        // Bottom bar bridge
+        const bottomBtn = {x: 1700, y: 1040, width: 36, height: 40};
+        const bottomRows = [{x: 1550, y: 998, width: 190, height: 36}];
+        same(isPointInTrayFan({x: 1710, y: 1037, button: bottomBtn, rows: bottomRows}), true, 'bottom bridge');
+        same(isPointInTrayFan({x: 1742, y: 1055, button: bottomBtn, rows: bottomRows}), false, 'bottom neighbor');
+
+        // Side panel bridge
+        const rightBtn = {x: 1872, y: 786, width: 48, height: 36};
+        const rightRows = [{x: 1676, y: 786, width: 190, height: 36}];
+        same(isPointInTrayFan({x: 1869, y: 800, button: rightBtn, rows: rightRows}), true, 'right panel bridge');
+        same(isPointInTrayFan({x: 1890, y: 760, button: rightBtn, rows: rightRows}), false, 'right panel neighbor');
     }],
     ['a row is named for a person', () => {
         same(trayFanLabel({title: 'Telegram', id: 'TelegramDesktop'}), 'Telegram', 'title');

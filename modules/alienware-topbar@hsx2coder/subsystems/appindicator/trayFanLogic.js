@@ -277,6 +277,61 @@ export function computeTrayFanLayout({count, anchor, monitor, rowHeight, iconBox
 }
 
 /**
+ * True when a stage point is over the fan button, over a visible row (with a
+ * small margin so adjacent rows have no dead seam), or inside the bridge
+ * corridor connecting the button to the first row.
+ *
+ * @param {object} params
+ * @param {number} params.x
+ * @param {number} params.y
+ * @param {{x: number, y: number, width: number, height: number}|null} params.button
+ * @param {Array<{x: number, y: number, width: number, height: number}>} params.rows
+ * @param {number} [params.rowSlack=4]
+ * @param {number} [params.bridgeSlack=10]
+ */
+export function isPointInTrayFan({x, y, button, rows, rowSlack = 4, bridgeSlack = 10}) {
+    const inRect = (rect, sx = 0, sy = 0) =>
+        Boolean(rect && rect.width > 0 && rect.height > 0 &&
+            x >= rect.x - sx && x < rect.x + rect.width + sx &&
+            y >= rect.y - sy && y < rect.y + rect.height + sy);
+
+    if (inRect(button))
+        return true;
+    if (rows.some(row => inRect(row, rowSlack, rowSlack)))
+        return true;
+
+    // Bridge corridor strictly in the gap between the button and the first row,
+    // so moving from "+N" into the first row keeps the fan open without catching
+    // neighboring bar icons.
+    const first = rows[0];
+    if (!button || !first || !(button.width > 0 && button.height > 0) ||
+        !(first.width > 0 && first.height > 0))
+        return false;
+
+    if (first.y >= button.y + button.height) {
+        const left = Math.min(button.x, first.x) - bridgeSlack;
+        const right = Math.max(button.x + button.width, first.x + first.width) + bridgeSlack;
+        return x >= left && x < right && y >= button.y + button.height && y <= first.y;
+    }
+    if (first.y + first.height <= button.y) {
+        const left = Math.min(button.x, first.x) - bridgeSlack;
+        const right = Math.max(button.x + button.width, first.x + first.width) + bridgeSlack;
+        return x >= left && x < right && y >= first.y + first.height && y <= button.y;
+    }
+    if (first.x >= button.x + button.width) {
+        const top = Math.min(button.y, first.y) - bridgeSlack;
+        const bottom = Math.max(button.y + button.height, first.y + first.height) + bridgeSlack;
+        return x >= button.x + button.width && x <= first.x && y >= top && y < bottom;
+    }
+    if (first.x + first.width <= button.x) {
+        const top = Math.min(button.y, first.y) - bridgeSlack;
+        const bottom = Math.max(button.y + button.height, first.y + first.height) + bridgeSlack;
+        return x >= first.x + first.width && x <= button.x && y >= top && y < bottom;
+    }
+    return false;
+}
+
+/**
  * The size of the icons in the fan: the one chosen for it, or else (0) the size
  * of the tray icons in the bar. The whole row takes the click, so a small icon
  * is no harder to hit.
