@@ -210,7 +210,11 @@ export default class DashToPanelExtension extends Extension {
 
     this.enableGlobalStyles()
 
+    let completed = false
     let completeEnable = () => {
+      if (completed || !this._enabled || generation !== this._enableGeneration)
+        return GLib.SOURCE_REMOVE
+      completed = true
       panelManager = new PanelManager.PanelManager()
       panelManager.enable()
       ubuntuDockDelayId = 0
@@ -231,14 +235,15 @@ export default class DashToPanelExtension extends Extension {
       if (disabled.indexOf(UBUNTU_DOCK_UUID) < 0) {
         disabled.push(UBUNTU_DOCK_UUID)
         global.settings.set_strv('disabled-extensions', disabled)
-
-        // wait a bit so ubuntu dock can disable itself and restore the showappsbutton
-        ubuntuDockDelayId = GLib.timeout_add(
-          GLib.PRIORITY_DEFAULT,
-          200,
-          completeEnable,
-        )
       }
+
+      // The Dock can remain in extensionOrder while already pending disable.
+      // Both states need bounded completion after it restores showappsbutton.
+      ubuntuDockDelayId = GLib.timeout_add(
+        GLib.PRIORITY_DEFAULT,
+        200,
+        completeEnable,
+      )
     } else if (staged) {
       if (!(await this._enableStaged())) return
       if (!this._enabled || generation !== this._enableGeneration) return

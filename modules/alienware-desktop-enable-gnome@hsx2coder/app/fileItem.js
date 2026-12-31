@@ -296,13 +296,16 @@ var FileItem = class extends desktopIconItem.desktopIconItem {
         if (this._queryFileInfoCancellable) {
             this._queryFileInfoCancellable.cancel();
         }
-        this._queryFileInfoCancellable = new Gio.Cancellable();
+        const cancellable = new Gio.Cancellable();
+        this._queryFileInfoCancellable = cancellable;
         this._file.query_info_async(Enums.DEFAULT_ATTRIBUTES,
             Gio.FileQueryInfoFlags.NONE,
             GLib.PRIORITY_DEFAULT,
-            this._queryFileInfoCancellable,
+            cancellable,
             (source, result) => {
                 try {
+                    if (this._destroyed || this._queryFileInfoCancellable !== cancellable)
+                        return;
                     this._queryFileInfoCancellable = null;
                     let newFileInfo = source.query_info_finish(result);
                     this._updateMetadataFromFileInfo(newFileInfo);
@@ -599,6 +602,8 @@ var FileItem = class extends desktopIconItem.desktopIconItem {
                             DBusUtils.RemoteFileOperations.TrashURIsRemote(fileList);
                             Gtk.drag_finish(context, true, true, time);
                         }
+                    } else {
+                        Gtk.drag_finish(context, false, false, time);
                     }
                 } else {
                     Gtk.drag_finish(context, false, false, time);
@@ -623,14 +628,17 @@ var FileItem = class extends desktopIconItem.desktopIconItem {
         if (!this._file.query_exists(null)) {
             return false;
         }
-        this._queryTrashInfoCancellable = new Gio.Cancellable();
+        const cancellable = new Gio.Cancellable();
+        this._queryTrashInfoCancellable = cancellable;
 
         this._file.query_info_async(Enums.DEFAULT_ATTRIBUTES,
             Gio.FileQueryInfoFlags.NONE,
             GLib.PRIORITY_DEFAULT,
-            this._queryTrashInfoCancellable,
+            cancellable,
             (source, result) => {
                 try {
+                    if (this._destroyed || this._queryTrashInfoCancellable !== cancellable)
+                        return;
                     this._queryTrashInfoCancellable = null;
                     this._fileInfo = source.query_info_finish(result);
                     this.updateCaptions();
@@ -883,20 +891,25 @@ var FileItem = class extends desktopIconItem.desktopIconItem {
 
     set metadataTrusted(value) {
         this._trusted = value;
+        if (this._destroyed)
+            return;
 
         if (this._setMetadataTrustedCancellable) {
             this._setMetadataTrustedCancellable.cancel();
         }
-        this._setMetadataTrustedCancellable = new Gio.Cancellable();
+        const cancellable = new Gio.Cancellable();
+        this._setMetadataTrustedCancellable = cancellable;
         let info = new Gio.FileInfo();
         info.set_attribute_string('metadata::trusted',
             value ? 'true' : 'false');
         this._file.set_attributes_async(info,
             Gio.FileQueryInfoFlags.NONE,
             GLib.PRIORITY_LOW,
-            this._setMetadataTrustedCancellable,
+            cancellable,
             (source, result) => {
                 try {
+                    if (this._destroyed || this._setMetadataTrustedCancellable !== cancellable)
+                        return;
                     this._setMetadataTrustedCancellable = null;
                     source.set_attributes_finish(result);
                     this._refreshMetadataAsync(true);

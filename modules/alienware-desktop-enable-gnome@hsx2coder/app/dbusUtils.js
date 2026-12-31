@@ -115,6 +115,7 @@ class ProxyManager {
             }
             delete this._signalsIDs[signal];
         }
+        delete this._signals[signal];
     }
 
     disconnectSignalFromProxy(signal) {
@@ -124,6 +125,7 @@ class ProxyManager {
             }
             delete this._connectSignalsIDs[signal];
         }
+        delete this._connectSignals[signal];
     }
 
     async makeNewProxy(delay = 0) {

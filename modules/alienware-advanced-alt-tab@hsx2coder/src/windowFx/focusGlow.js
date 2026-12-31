@@ -117,6 +117,7 @@ export class FocusGlow {
         this._corners = new WeakMap();
         this._window = null;
         this._measureId = 0;
+        this._measureGeneration = 0;
         this._unlisten = null;
         /** counts the changes of shape, to drop a measurement that one overtook */
         this._shapes = 0;
@@ -198,6 +199,7 @@ export class FocusGlow {
             return;
         }
         const last = this._current;
+        this._cancelMeasure();
         this._current = null;
         last?.frame.fadeOut(() => last !== this._current && last.destroy());
         if (!actor)
@@ -207,12 +209,18 @@ export class FocusGlow {
             this._current = existing;
             this._dress();
         } else {
-            this._current = this._follow(actor);
+            const followed = this._follow(actor);
+            if (!followed)
+                return;
+            this._current = followed;
         }
         this._light(this._current);
     }
 
     _follow(actor) {
+        const parent = actor.get_parent();
+        if (!parent)
+            return null;
         const follower = new Follower(actor);
         this._followers.add(follower);
         follower.connect('destroy', () => {
@@ -223,7 +231,7 @@ export class FocusGlow {
         // Dress before inserting into the stage so GlowFrame already has its
         // corner/edge geometry and textures on its first allocation and map.
         this._dressFollower(follower);
-        actor.get_parent().insert_child_above(follower, actor);
+        parent.insert_child_above(follower, actor);
         // Connected after insertion: _sync() lights the initial map right after
         // this returns, so this only handles later re-maps (overview, workspace, dock).
         follower.frame.connect('notify::mapped', () => {
@@ -260,6 +268,7 @@ export class FocusGlow {
     }
 
     _cancelMeasure() {
+        this._measureGeneration++;
         if (this._measureId)
             GLib.source_remove(this._measureId);
         this._measureId = 0;
@@ -291,8 +300,14 @@ export class FocusGlow {
         if (this._corners.get(window)?.size === size)
             return;
         const shapes = this._shapes;
+        const generation = ++this._measureGeneration;
         const measured = await measureCorners(source);
-        if (!this._textures || shapes !== this._shapes)
+        if (!this._textures || shapes !== this._shapes || generation !== this._measureGeneration ||
+            this._current !== follower)
+            return;
+        // A readback can finish after a resize, a newer readback, or stop/start.
+        const current = window.get_frame_rect();
+        if (current.width !== width || current.height !== height)
             return;
         const known = this._corners.get(window)?.radii ?? USUAL_RADII;
         const radii = measured.map((r, i) => r ?? known[i]);

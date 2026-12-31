@@ -33,7 +33,11 @@ export class TrayIconsManager extends Signals.EventEmitter {
     }
 
     static destroy() {
-        trayIconsManager.destroy();
+        if (!trayIconsManager)
+            return;
+        const manager = trayIconsManager;
+        trayIconsManager = null;
+        manager.destroy();
     }
 
     constructor() {

@@ -101,7 +101,7 @@ function cancelIdleExit() {
 
 function scheduleIdleExit() {
     cancelIdleExit();
-    if (activeDialogs > 0 || !uiPromise || IDLE_EXIT_S <= 0)
+    if (activeDialogs > 0 || IDLE_EXIT_S <= 0)
         return;
     idleExitTimerId = GLib.timeout_add_seconds(GLib.PRIORITY_LOW, IDLE_EXIT_S, () => {
         idleExitTimerId = 0;
@@ -160,20 +160,31 @@ async function serve(kind, [handle, appId, parent, title, options], invocation) 
         GLib.source_remove(gcTimerId);
         gcTimerId = 0;
     }
+    const closePicker = () => {
+        const owner = picker;
+        picker = null;
+        try {
+            owner?.destroy();
+        } catch (error) {
+            logError(error, 'hsx2-picker: close');
+        }
+    };
     const reply = (code, results = {}) => {
         if (replied)
             return;
         replied = true;
         activeDialogs = Math.max(0, activeDialogs - 1);
-        request?.unexport();
-        invocation.return_value(new GLib.Variant('(ua{sv})', [code, results]));
         try {
-            picker?.destroy();
-        } catch (error) {
-            logError(error, 'hsx2-picker: close');
+            try {
+                request?.unexport();
+            } catch (error) {
+                logError(error, 'hsx2-picker: unexport');
+            }
+            invocation.return_value(new GLib.Variant('(ua{sv})', [code, results]));
+        } finally {
+            closePicker();
+            scheduleGc();
         }
-        picker = null;
-        scheduleGc();
     };
 
     try {
@@ -186,6 +197,9 @@ async function serve(kind, [handle, appId, parent, title, options], invocation) 
         if (replied)
             return;
         picker = openPicker({kind, appId, parent, title, options}, reply);
+        // A synchronous close during present() ran before the assignment.
+        if (replied)
+            closePicker();
     } catch (error) {
         logError(error, `hsx2-picker: ${kind}`);
         reply(FAILED);
@@ -204,6 +218,7 @@ Gio.bus_own_name(Gio.BusType.SESSION, BUS_NAME, Gio.BusNameOwnerFlags.NONE,
     () => {
         const ms = Math.round((GLib.get_monotonic_time() - START_US) / 1000);
         console.log(`[hsx2-picker][perf] bus-ready=${ms}ms`);
+        scheduleIdleExit();
     },
     () => loop.quit());
 loop.run();

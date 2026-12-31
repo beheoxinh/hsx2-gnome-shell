@@ -79,9 +79,14 @@ export class WindowSizing {
     }
 
     _end() {
-        this._grab?.window.disconnectObject(this);
+        const grab = this._grab;
         this._grab = null;
-        this._pointer.stop();
+        try {
+            if (grab?.window && !grab.window.get_disposed?.())
+                grab.window.disconnectObject(this);
+        } finally {
+            this._pointer.stop();
+        }
     }
 
     /** a window that is maximized, tiled or fullscreen is not resized by dragging an edge */
@@ -102,7 +107,7 @@ export class WindowSizing {
 
     _center_(window) {
         const grab = this._grab;
-        if (!grab || grab.window !== window || !this._wanted())
+        if (!grab || grab.window !== window || !this._wanted() || window.get_disposed?.())
             return;
         const {x, y, width, height} = window.get_frame_rect();
         const to = centeredPosition(grab.start, {width, height}, grab.area);

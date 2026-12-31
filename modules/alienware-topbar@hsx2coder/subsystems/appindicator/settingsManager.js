@@ -18,14 +18,18 @@ let settingsManager;
 
 export class SettingsManager {
     static initialize(extension) {
+        if (SettingsManager._settingsManager)
+            throw new Error('SettingsManager is already constructed');
         SettingsManager._settingsManager = new SettingsManager(extension);
     }
 
     static destroy() {
+        settingsManager = null;
         if (!SettingsManager._settingsManager)
             return;
-        SettingsManager._settingsManager.destroy();
+        const manager = SettingsManager._settingsManager;
         SettingsManager._settingsManager = null;
+        manager.destroy();
     }
 
     static getDefault() {
@@ -41,6 +45,7 @@ export class SettingsManager {
             throw new Error('SettingsManager is already constructed');
 
         this._gsettings = extension.getSettings();
+        settingsManager = this;
     }
 
     destroy() {

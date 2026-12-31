@@ -80,11 +80,6 @@ export class IndicatorPlayerHandlers {
     const now = GLib.get_monotonic_time();
 
     if (now - this._indicator._state._lastUpdateTime < 50000) {
-      if (this._updateThrottle) {
-        GLib.source_remove(this._updateThrottle);
-        this._updateThrottle = null;
-      }
-
       // Coalesce by player, not by last call: a status change for another
       // player inside the window must not be dropped.
       this._pendingNames.add(name);

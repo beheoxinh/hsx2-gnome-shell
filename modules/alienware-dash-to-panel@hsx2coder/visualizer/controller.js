@@ -69,6 +69,7 @@ export class AudioVisualizer {
     this._clock = null
     this._clockActor = null
     this._rebuildId = 0
+    this._syncId = 0
     this._stopId = 0
     this._retryId = 0
     this._retryMs = 0
@@ -125,25 +126,25 @@ export class AudioVisualizer {
     )
     global.display.connectObject(
       'in-fullscreen-changed',
-      () => this._sync(),
+      () => this._queueSync(),
       'restacked',
-      () => this._sync(),
+      () => this._queueSync(),
       this,
     )
-    global.workspace_manager.connectObject('active-workspace-changed', () => this._sync(), this)
+    global.workspace_manager.connectObject('active-workspace-changed', () => this._queueSync(), this)
     // what covers or maximizes changes without a restack
     global.window_manager.connectObject(
       'minimize',
-      () => this._sync(),
+      () => this._queueSync(),
       'unminimize',
-      () => this._sync(),
+      () => this._queueSync(),
       'size-changed',
-      () => this._sync(),
+      () => this._queueSync(),
       // a menu has its place once mapped, and is gone with its actor
       'map',
-      () => this._sync(),
+      () => this._queueSync(),
       'destroy',
-      () => this._sync(),
+      () => this._queueSync(),
       this,
     )
     this._panelsId = global.dashToPanel?.connect('panels-created', () => this._queueRebuild())
@@ -388,6 +389,7 @@ export class AudioVisualizer {
   }
 
   _clearViews() {
+    this._cancelSync()
     this._stopClock()
     for (const entry of [...this._views]) {
       entry.box?.disconnectObject(entry)
@@ -420,7 +422,7 @@ export class AudioVisualizer {
   }
 
   // only what an opaque bottom panel does not already hide counts
-  _covered({ index, view }) {
+  _covered({ index, view }, windows) {
     const area = this._area(view)
     const panel = this._bottomPanel(index)
     if (
@@ -429,10 +431,13 @@ export class AudioVisualizer {
       (panel.dynamicTransparency?.alpha ?? 1) >= 0.99
     )
       area.bottom = Math.min(area.bottom, panel.geom.y)
-    const windows = this._shownWindows()
+    return isCovered(windows, area)
+  }
+
+  _opaqueFrames() {
+    return this._shownWindows()
       .filter((w) => (w.get_compositor_private()?.opacity ?? 0) === 255)
       .map((w) => w.get_frame_rect())
-    return isCovered(windows, area)
   }
 
   // frames of the app menus that are drawn under the views
@@ -448,8 +453,25 @@ export class AudioVisualizer {
       .map((a) => a.meta_window.get_frame_rect())
   }
 
+  // Restacks, maps and geometry changes often describe the same frame. Read
+  // final positions before paint, including menus that must dim the bars.
+  _queueSync() {
+    if (this._syncId || !this._capture || isShellClosing()) return
+    this._syncId = global.compositor.get_laters().add(Meta.LaterType.BEFORE_REDRAW, () => {
+      this._syncId = 0
+      this._sync()
+      return GLib.SOURCE_REMOVE
+    })
+  }
+
+  _cancelSync() {
+    if (this._syncId) global.compositor.get_laters().remove(this._syncId)
+    this._syncId = 0
+  }
+
   /** what is shown, and whether the recorder and the clock are needed */
   _sync() {
+    this._cancelSync()
     if (!this._capture || isShellClosing()) return
     const { above, pauseCovered, hideMaximized, menuOpacity } = this._options
     const menus = above && menuOpacity < 255 ? this._menuFrames() : []
@@ -461,6 +483,7 @@ export class AudioVisualizer {
         : []
     let wanted = false
     let appeared = false
+    let windows
 
     const nMonitors = global.display?.get_n_monitors?.() ?? 0
     for (const entry of this._views) {
@@ -472,7 +495,8 @@ export class AudioVisualizer {
         !global.display.get_monitor_in_fullscreen(entry.index) &&
         !maximized.includes(entry.index)
       wanted ||= possible
-      const visible = possible && !(!above && pauseCovered && this._covered(entry))
+      if (possible && !above && pauseCovered) windows ??= this._opaqueFrames()
+      const visible = possible && !(windows && this._covered(entry, windows))
       appeared ||= visible && !entry.view.visible
       entry.view.visible = visible
       entry.underMenu = touches(menus, this._area(entry.view))
@@ -520,9 +544,9 @@ export class AudioVisualizer {
     if (peakOf(pcm) <= LOUD) return
     this._loudAt = now
     // windows that move away raise no signal of their own
-    if (!this._options.above && now - this._coverAt > COVER_CHECK_US) {
+    if (!this._options.above && this._options.pauseCovered && now - this._coverAt > COVER_CHECK_US) {
       this._coverAt = now
-      this._sync()
+      this._queueSync()
     }
     if (!this._clock) this._wake()
   }

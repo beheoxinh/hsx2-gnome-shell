@@ -265,9 +265,9 @@ export class AltTabApi
      */
     switcherPopupDelaySetDefault()
     {
-        let SwitcherPopupProto = this._switcherPopup.SwitcherPopup.prototype;
+        let SwitcherPopupProto = this._switcherPopup?.SwitcherPopup?.prototype;
 
-        if (!SwitcherPopupProto.showOld) {
+        if (!SwitcherPopupProto?.showOld) {
             return;
         }
 
@@ -288,7 +288,11 @@ export class AltTabApi
      */
     removeSwitcherPopupDelay()
     {
-        let SwitcherPopupProto = this._switcherPopup.SwitcherPopup.prototype;
+        let SwitcherPopupProto = this._switcherPopup?.SwitcherPopup?.prototype;
+
+        if (!SwitcherPopupProto) {
+            return;
+        }
 
         if (!SwitcherPopupProto.showOld) {
             SwitcherPopupProto.showOld = SwitcherPopupProto.show;

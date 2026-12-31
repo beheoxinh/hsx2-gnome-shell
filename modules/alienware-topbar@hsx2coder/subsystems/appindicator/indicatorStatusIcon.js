@@ -629,10 +629,7 @@ class IndicatorTrayIcon extends BaseStatusIcon {
             this._waitDoubleClickPromise.cancel();
             delete this._waitDoubleClickPromise;
         }
-        if (this._touchDelayPromise) {
-            this._touchDelayPromise.cancel();
-            delete this._touchDelayPromise;
-        }
+        this._clearTouchPress();
 
         super._onDestroy();
     }
@@ -660,8 +657,22 @@ class IndicatorTrayIcon extends BaseStatusIcon {
         return super.vfunc_navigate_focus(from, direction);
     }
 
-    _getSimulatedButtonEvent(touchEvent) {
-        const event = Clutter.Event.new(Clutter.EventType.BUTTON_RELEASE);
+    _clearTouchPress() {
+        const press = this._touchPress;
+        if (!press)
+            return;
+
+        this._touchPress = null;
+        press.delay?.cancel();
+        this.remove_style_pseudo_class('active');
+    }
+
+    _getSimulatedButtonEvent(touchEvent, createEvent) {
+        const event = createEvent(Clutter.EventType.BUTTON_RELEASE);
+        const setters = ['set_button', 'set_time', 'set_flags', 'set_stage', 'set_source', 'set_coords', 'set_state'];
+        if (!setters.every(name => typeof event?.[name] === 'function'))
+            return null;
+
         event.set_button(1);
         event.set_time(touchEvent.get_time());
         event.set_flags(touchEvent.get_flags());
@@ -673,57 +684,65 @@ class IndicatorTrayIcon extends BaseStatusIcon {
     }
 
     vfunc_touch_event(event) {
-        // Under X11 we rely on emulated pointer events
-        if (!Meta.is_wayland_compositor())
+        // Newer Mutter exposes immutable events. Leave touch to Shell there,
+        // and to pointer emulation on X11. TrayIcon.click cannot take a touch.
+        const createEvent = Clutter.Event.new;
+        if (typeof createEvent !== 'function' || !Meta.is_wayland_compositor?.() ||
+            typeof event.get_type !== 'function')
             return Clutter.EVENT_PROPAGATE;
 
-        const slot = event.get_event_sequence().get_slot();
+        const slot = event.get_event_sequence?.()?.get_slot?.();
+        const type = event.get_type();
+        const press = this._touchPress;
+        if (slot == null || (press && press.slot !== slot))
+            return Clutter.EVENT_PROPAGATE;
 
-        if (!this._touchPressSlot &&
-            event.get_type() === Clutter.EventType.TOUCH_BEGIN) {
+        if (type === Clutter.EventType.TOUCH_CANCEL) {
+            this._clearTouchPress();
+        } else if (type === Clutter.EventType.TOUCH_BEGIN && !press) {
+            const button = this._getSimulatedButtonEvent(event, createEvent);
+            if (!button)
+                return Clutter.EVENT_PROPAGATE;
+
+            const delay = new PromiseUtils.TimeoutPromise(AppDisplay.MENU_POPUP_TIMEOUT);
+            const pending = {slot, button, delay};
+            this._touchPress = pending;
             this.add_style_pseudo_class('active');
-            this._touchButtonEvent = this._getSimulatedButtonEvent(event);
-            this._touchPressSlot = slot;
-            this._touchDelayPromise = new PromiseUtils.TimeoutPromise(
-                AppDisplay.MENU_POPUP_TIMEOUT);
-            this._touchDelayPromise.then(() => {
-                delete this._touchDelayPromise;
-                delete this._touchPressSlot;
-                this._touchButtonEvent.set_button(3);
-                this._icon.click(this._touchButtonEvent);
-                this.remove_style_pseudo_class('active');
+            delay.then(() => {
+                // A resolved timeout may still be queued after leave or destroy.
+                if (this._touchPress !== pending)
+                    return;
+                pending.delay = null;
+                this._clearTouchPress();
+                pending.button.set_button(3);
+                this._icon.click(pending.button);
             }).catch(e => {
+                if (this._touchPress === pending) {
+                    pending.delay = null;
+                    this._clearTouchPress();
+                }
                 if (!e?.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.CANCELLED))
                     Util.Logger.warn(`Touch delay error: ${e}`);
             });
-        } else if (event.get_type() === Clutter.EventType.TOUCH_END &&
-                   this._touchPressSlot === slot) {
-            delete this._touchPressSlot;
-            delete this._touchButtonEvent;
-            if (this._touchDelayPromise) {
-                this._touchDelayPromise.cancel();
-                delete this._touchDelayPromise;
-            }
-
-            this._icon.click(this._getSimulatedButtonEvent(event));
-            this.remove_style_pseudo_class('active');
-        } else if (event.get_type() === Clutter.EventType.TOUCH_UPDATE &&
-                   this._touchPressSlot === slot) {
-            this.add_style_pseudo_class('active');
-            this._touchButtonEvent = this._getSimulatedButtonEvent(event);
+        } else if (press && type === Clutter.EventType.TOUCH_END) {
+            this._clearTouchPress();
+            const button = this._getSimulatedButtonEvent(event, createEvent);
+            if (button)
+                this._icon.click(button);
+        } else if (press && type === Clutter.EventType.TOUCH_UPDATE) {
+            press.button = this._getSimulatedButtonEvent(event, createEvent);
+            if (!press.button)
+                this._clearTouchPress();
         }
 
         return Clutter.EVENT_PROPAGATE;
     }
 
     vfunc_leave_event(event) {
-        this.remove_style_pseudo_class('active');
-
-        if (this._touchDelayPromise) {
-            this._touchDelayPromise.cancel();
-            delete this._touchDelayPromise;
-        }
-
+        if (this._touchPress)
+            this._clearTouchPress();
+        else
+            this.remove_style_pseudo_class('active'); // pointer press
         return super.vfunc_leave_event(event);
     }
 

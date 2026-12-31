@@ -217,6 +217,9 @@ const Preferences = class {
     this._builder.set_scope(new BuilderScope(this))
     this._settings = settings
     this._path = path
+    this._closed = false
+    this._monitorsChangedId = 0
+    this._scaleCleanups = []
 
     this._suiteSettings = null
     try {
@@ -391,15 +394,21 @@ const Preferences = class {
     this.notebook = window
 
     PanelSettings.setMonitorsInfo(settings).then(() => {
+      if (this._closed)
+        return
       this._bindSettings()
       // After binding: the combos stay (hidden) as the bound widgets and the
       // selectors follow them.
       upgradeComboBoxTexts(this._builder.get_objects(), { details: choiceDetails() })
 
-      PanelSettings.displayConfigProxy.connectSignal(
+      this._monitorsChangedId = PanelSettings.displayConfigProxy.connectSignal(
         'MonitorsChanged',
         async () => {
+          if (this._closed)
+            return
           await PanelSettings.setMonitorsInfo(settings)
+          if (this._closed)
+            return
           this._setMonitorsInfo()
         },
       )
@@ -421,6 +430,20 @@ const Preferences = class {
       this._loadHiddenApps()
       maybeGoToPage()
     }).catch((e) => logError(e, '[dash-to-panel] preferences setup failed'))
+  }
+
+  _onClose() {
+    this._closed = true
+    if (this._monitorsChangedId) {
+      try {
+        PanelSettings.displayConfigProxy.disconnectSignal(this._monitorsChangedId)
+      } catch (e) {
+      }
+      this._monitorsChangedId = 0
+    }
+    for (const clear of this._scaleCleanups || [])
+      clear()
+    this._scaleCleanups = []
   }
 
   /**
@@ -1109,6 +1132,8 @@ const Preferences = class {
   }
 
   _setMonitorsInfo() {
+    if (this._closed)
+      return
     this.monitors = PanelSettings.availableMonitors
 
     let primaryCombo = this._builder.get_object('multimon_primary_combo')
@@ -1612,6 +1637,9 @@ const Preferences = class {
 
     let maybeSetPanelLengthScaleValueChange = (value) => {
       const panel_length_scale = this._builder.get_object('panel_length_scale')
+
+      if (panelLengthScale._scaleTimeoutClear)
+        panelLengthScale._scaleTimeoutClear()
 
       if (panelLengthScale.valueChangedId) {
         panel_length_scale.disconnect(panelLengthScale.valueChangedId)
@@ -4133,7 +4161,21 @@ const Preferences = class {
     let connectValueChanged = (scaleObj, scaleInfo) => {
       let timeoutId = 0
 
+      if (scaleInfo._scaleTimeoutClear)
+        scaleInfo._scaleTimeoutClear()
+
       scaleObj = scaleObj || this._builder.get_object(scaleInfo.objectName)
+
+      const clearTimeout = () => {
+        if (timeoutId > 0) {
+          GLib.Source.remove(timeoutId)
+          timeoutId = 0
+        }
+        if (scaleInfo._scaleTimeoutClear === clearTimeout)
+          scaleInfo._scaleTimeoutClear = null
+      }
+      scaleInfo._scaleTimeoutClear = clearTimeout
+      this._scaleCleanups.push(clearTimeout)
 
       scaleInfo.valueChangedId = scaleObj.connect('value-changed', () => {
         // Avoid settings the size consinuosly
@@ -4143,12 +4185,19 @@ const Preferences = class {
           GLib.PRIORITY_DEFAULT,
           SCALE_UPDATE_TIMEOUT,
           () => {
-            let value = scaleObj.get_value()
+            timeoutId = 0
+            if (this._closed)
+              return GLib.SOURCE_REMOVE
+            let value
+            try {
+              value = scaleObj.get_value()
+            } catch (e) {
+              return GLib.SOURCE_REMOVE
+            }
 
             scaleInfo.setValue
               ? scaleInfo.setValue(value)
               : this._settings.set_int(scaleInfo.valueName, value)
-            timeoutId = 0
 
             return GLib.SOURCE_REMOVE
           },
@@ -4772,6 +4821,7 @@ export default class DashToPanelPreferences extends ExtensionPreferences {
     window._settings.set_boolean('prefs-opened', true)
     closeRequestId = window.connect('close-request', () => {
       window._settings.set_boolean('prefs-opened', false)
+      window._dtpPreferences?._onClose?.()
       window.disconnect(closeRequestId)
     })
 

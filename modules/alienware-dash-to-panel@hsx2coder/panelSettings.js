@@ -45,6 +45,7 @@ let useCache = false
 let cache = {}
 let monitorIdToIndex = {}
 let monitorIndexToId = {}
+let monitorRequestGeneration = 0
 
 export var displayConfigProxy = null
 export var availableMonitors = []
@@ -61,6 +62,7 @@ export async function init(settings) {
 }
 
 export async function disable(settings) {
+  ++monitorRequestGeneration
   useCache = false
   if (prefsOpenedId) {
     settings?.disconnect(prefsOpenedId)
@@ -263,17 +265,21 @@ function isVirtualRemoteMonitor(connector, vendor) {
 }
 
 export function setMonitorsInfo(settings) {
+  const generation = ++monitorRequestGeneration
+  const isCurrent = () => generation === monitorRequestGeneration
   return new Promise((resolve, reject) => {
     try {
       let monitorInfos = []
       let saveMonitorState = (proxy) => {
+        if (!isCurrent()) return resolve()
         proxy.GetCurrentStateRemote((displayInfo, e) => {
+          if (!isCurrent()) return resolve()
           if (e) return reject(`Error getting display state: ${e}`)
 
           let ids = {}
           let virtualCount = 0
-          monitorIdToIndex = {}
-          monitorIndexToId = {}
+          const nextIdToIndex = {}
+          const nextIndexToId = {}
 
           //https://gitlab.gnome.org/GNOME/mutter/-/blob/main/data/dbus-interfaces/org.gnome.Mutter.DisplayConfig.xml#L347
           displayInfo[2].forEach((logicalMonitor, i) => {
@@ -302,8 +308,8 @@ export function setMonitorsInfo(settings) {
               primary,
             })
 
-            monitorIdToIndex[id] = i
-            monitorIndexToId[i] = id
+            nextIdToIndex[id] = i
+            nextIndexToId[i] = id
             ids[id] = 1
           })
 
@@ -316,10 +322,12 @@ export function setMonitorsInfo(settings) {
               product: 'Virtual',
               primary: true,
             })
-            monitorIdToIndex[HEADLESS_MONITOR_ID] = 0
-            monitorIndexToId[0] = HEADLESS_MONITOR_ID
+            nextIdToIndex[HEADLESS_MONITOR_ID] = 0
+            nextIndexToId[0] = HEADLESS_MONITOR_ID
           }
 
+          monitorIdToIndex = nextIdToIndex
+          monitorIndexToId = nextIndexToId
           _saveMonitors(settings, monitorInfos)
 
           resolve()
@@ -327,13 +335,15 @@ export function setMonitorsInfo(settings) {
       }
 
       if (!displayConfigProxy)
-        displayConfigProxy = new displayConfigWrapper(
+        new displayConfigWrapper(
           Gio.DBus.session,
           'org.gnome.Mutter.DisplayConfig',
           '/org/gnome/Mutter/DisplayConfig',
           (proxy, e) => {
+            if (!isCurrent()) return resolve()
             if (e) return reject(`Error creating display proxy: ${e}`)
 
+            displayConfigProxy = proxy
             saveMonitorState(proxy)
           },
         )
@@ -435,6 +445,12 @@ export function adjustMonitorSettings(settings) {
 
   let updateSettings = (settingName) => {
     let monitorSettings = getSettingsJson(settings, settingName)
+    if (
+      !monitorSettings ||
+      typeof monitorSettings !== 'object' ||
+      Array.isArray(monitorSettings)
+    )
+      return
     let updatedSettings = {}
 
     Object.keys(monitorSettings).forEach((key) => {

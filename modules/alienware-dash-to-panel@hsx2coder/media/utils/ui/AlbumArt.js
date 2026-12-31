@@ -15,8 +15,6 @@ import { ALBUM_ART_ROTATION_SPEED } from "../../lib/settingsDefaults.js";
 const COVER_MAX_BYTES = 8 * 1024 * 1024;
 const COVER_TIMEOUT_S = 15;
 let _soupSession = null;
-// URLs with a download already running; prevents duplicate requests.
-const _coverInFlight = new Set();
 
 function _getSoupSession() {
   if (!_soupSession) _soupSession = new Soup.Session({ timeout: COVER_TIMEOUT_S });
@@ -32,48 +30,64 @@ const SPIN_TRANSITION = "amc-vinyl-spin";
 const COVER_CACHE_MAX = 100;
 const COVER_DIR_MAX_FILES = 300;
 const COVER_DIR_MAX_AGE_S = 30 * 24 * 3600;
-let _coverPruneStarted = false;
+const COVER_PRUNE_INTERVAL_US = 60 * 1000 * 1000;
+let _coverPruneRunning = false;
+let _coverPruneLastUs = null;
 
 /**
- * Downloaded covers used to accumulate in ~/.cache/mpris-covers forever.
- * Once per shell process, keep the newest COVER_DIR_MAX_FILES files that are
- * younger than COVER_DIR_MAX_AGE_S. Fully async at low priority.
+ * Keep the newest 300 covers younger than 30 days, at most once per minute
+ * while downloads continue. No timer survives the widgets using this cache.
  * @param {string} dir
  */
 function _pruneCoverDir(dir) {
-  if (_coverPruneStarted) return;
-  _coverPruneStarted = true;
-  const folder = Gio.File.new_for_path(dir);
-  folder.enumerate_children_async(
-    "standard::name,time::modified",
-    Gio.FileQueryInfoFlags.NOFOLLOW_SYMLINKS,
-    GLib.PRIORITY_LOW, null,
-    (src, res) => {
-      let en;
-      try { en = src.enumerate_children_finish(res); } catch (_e) { return; }
+  const nowUs = GLib.get_monotonic_time();
+  if (_coverPruneRunning || (_coverPruneLastUs !== null &&
+      nowUs - _coverPruneLastUs < COVER_PRUNE_INTERVAL_US)) return;
+  _coverPruneRunning = true;
+  _coverPruneLastUs = nowUs;
+  void (async () => {
+    let en = null;
+    try {
+      const folder = Gio.File.new_for_path(dir);
+      en = await new Promise((resolve, reject) => folder.enumerate_children_async(
+        "standard::name,time::modified", Gio.FileQueryInfoFlags.NOFOLLOW_SYMLINKS,
+        GLib.PRIORITY_LOW, null, (src, res) => {
+          try { resolve(src.enumerate_children_finish(res)); } catch (e) { reject(e); }
+        }));
       const files = [];
-      const step = () => en.next_files_async(64, GLib.PRIORITY_LOW, null, (e, r) => {
-        let infos = [];
-        try { infos = e.next_files_finish(r); } catch (_e) {}
-        if (infos.length > 0) {
-          for (const i of infos)
-            files.push([i.get_name(), i.get_attribute_uint64("time::modified")]);
-          step();
-          return;
-        }
-        en.close_async(GLib.PRIORITY_LOW, null, null);
-        const now = Date.now() / 1000;
-        files.sort((a, b) => b[1] - a[1]);
-        files.forEach(([name, mtime], idx) => {
-          if (idx < COVER_DIR_MAX_FILES && now - mtime < COVER_DIR_MAX_AGE_S) return;
-          folder.get_child(name).delete_async(GLib.PRIORITY_LOW, null, (f, rr) => {
-            try { f.delete_finish(rr); } catch (_e) {}
-          });
-        });
-      });
-      step();
-    },
-  );
+      while (true) {
+        const infos = await new Promise((resolve, reject) => en.next_files_async(
+          64, GLib.PRIORITY_LOW, null, (src, res) => {
+            try { resolve(src.next_files_finish(res)); } catch (e) { reject(e); }
+          }));
+        if (!infos.length) break;
+        for (const info of infos)
+          files.push([info.get_name(), info.get_attribute_uint64("time::modified")]);
+      }
+      // Never delete from a partial listing if enumeration fails.
+      const now = Date.now() / 1000;
+      files.sort((a, b) => b[1] - a[1]);
+      for (const [idx, [name, mtime]] of files.entries()) {
+        if (idx < COVER_DIR_MAX_FILES && now - mtime < COVER_DIR_MAX_AGE_S) continue;
+        const file = folder.get_child(name);
+        await new Promise(resolve => file.delete_async(GLib.PRIORITY_LOW, null, (src, res) => {
+          try { src.delete_finish(res); } catch (_e) {}
+          resolve();
+        }));
+      }
+    } catch (_e) {
+      // A transient scan failure must not prevent later maintenance.
+    } finally {
+      try {
+        if (en) await new Promise((resolve, reject) => en.close_async(
+          GLib.PRIORITY_LOW, null, (src, res) => {
+            try { src.close_finish(res); resolve(); } catch (e) { reject(e); }
+          }));
+      } catch (_e) {} finally {
+        _coverPruneRunning = false;
+      }
+    }
+  })();
 }
 
 /** @param {Gio.Settings} settings @returns {number} */
@@ -115,6 +129,7 @@ export const AlbumArt = GObject.registerClass(
 
       this._playerCacheReset = false;
       this._downloadCancellable = new Gio.Cancellable();
+      this._downloadRequest = null;
 
       this._buildUI();
 
@@ -361,6 +376,7 @@ export const AlbumArt = GObject.registerClass(
       // Callers can outlive the widget; touching the destroyed style actor warns.
       if (this._isDestroyed) return;
       if (!forceRefresh && this._currentArtUrl === url) return;
+      this._cancelCoverDownload();
       this._currentArtUrl = url;
       // A download still running for a previous track must not overwrite this one.
       this._pendingCoverUrl = null;
@@ -409,6 +425,16 @@ export const AlbumArt = GObject.registerClass(
       if (changed) fadeIn(this._vinylCoverImage);
     }
 
+    _cancelCoverDownload() {
+      const request = this._downloadRequest;
+      this._downloadRequest = null;
+      if (request?.cancellable) {
+        if (this._downloadCancellable === request.cancellable)
+          this._downloadCancellable = null;
+        try { request.cancellable.cancel(); } catch (_e) {}
+      }
+    }
+
     _downloadCover(url) {
       const hash = GLib.compute_checksum_for_string(
         GLib.ChecksumType.MD5,
@@ -433,60 +459,91 @@ export const AlbumArt = GObject.registerClass(
       this._pendingCoverUrl = url;
       this.setDefaultCover();
 
-      if (_coverInFlight.has(url)) return;
-      _coverInFlight.add(url);
+      if (this._downloadRequest?.url === url) return;
+      this._cancelCoverDownload();
+
+      let cancellable = this._downloadCancellable;
+      if (!cancellable || cancellable.is_cancelled()) {
+        cancellable = new Gio.Cancellable();
+        this._downloadCancellable = cancellable;
+      }
+      const request = {url, cancellable};
+      this._downloadRequest = request;
 
       const msg = Soup.Message.new("GET", url);
       if (!msg) {
-        _coverInFlight.delete(url);
+        if (this._downloadRequest === request)
+          this._downloadRequest = null;
         return;
       }
 
-      const cancellable = this._downloadCancellable;
-      if (!cancellable || cancellable.is_cancelled()) {
-        _coverInFlight.delete(url);
-        return;
-      }
-
-      _getSoupSession().send_and_read_async(
-        msg,
-        GLib.PRIORITY_LOW,
-        cancellable,
-        (session, res) => {
-          _coverInFlight.delete(url);
-          try {
-            const bytes = session.send_and_read_finish(res);
-            if (cancellable.is_cancelled() || this._isDestroyed) return;
-            if (msg.get_status() !== Soup.Status.OK) return;
+      void (async () => {
+        let stream = null;
+        const closeStream = async () => {
+          if (!stream) return;
+          const input = stream;
+          stream = null;
+          // Cleanup must still run when the download cancellable was cancelled.
+          await new Promise((resolve, reject) => input.close_async(
+            GLib.PRIORITY_LOW, null, (src, res) => {
+              try { src.close_finish(res); resolve(); } catch (e) { reject(e); }
+            }));
+        };
+        const active = () => this._downloadRequest === request &&
+          !cancellable.is_cancelled() && !this._isDestroyed;
+        try {
+          const session = _getSoupSession();
+          stream = await new Promise((resolve, reject) => session.send_async(
+            msg, GLib.PRIORITY_LOW, cancellable, (src, res) => {
+              try { resolve(src.send_finish(res)); } catch (e) { reject(e); }
+            }));
+          if (!active() || msg.get_status() !== Soup.Status.OK) return;
+          const chunks = [];
+          let total = 0;
+          while (active()) {
+            // A one-byte probe distinguishes an exact-cap body from overflow.
+            const count = Math.min(64 * 1024, COVER_MAX_BYTES - total + 1);
+            const bytes = await new Promise((resolve, reject) => stream.read_bytes_async(
+              count, GLib.PRIORITY_LOW, cancellable, (src, res) => {
+                try { resolve(src.read_bytes_finish(res)); } catch (e) { reject(e); }
+              }));
+            if (!active()) return;
             const size = bytes.get_size();
-            if (size === 0 || size > COVER_MAX_BYTES) return;
-
-            GLib.mkdir_with_parents(cacheDir, 0o755);
-            cacheFile.replace_contents_bytes_async(
-              bytes,
-              null,
-              false,
-              Gio.FileCreateFlags.REPLACE_DESTINATION,
-              cancellable,
-              (file, writeRes) => {
-                try {
-                  file.replace_contents_finish(writeRes);
-                } catch (e) {
-                  if (!cancellable.is_cancelled() && !e.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.CANCELLED))
-                    console.warn('[dash-to-panel] _downloadCover write: ' + ((e && e.message) ? e.message : e));
-                  return;
-                }
-                _pruneCoverDir(cacheDir);
-                if (!this._isDestroyed && this._pendingCoverUrl === url)
-                  this._setCoverImage(cacheUri);
-              },
-            );
-          } catch (e) {
-            if (!cancellable.is_cancelled() && !e.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.CANCELLED))
-              console.warn('[dash-to-panel] _downloadCover: ' + ((e && e.message) ? e.message : e));
+            if (size > COVER_MAX_BYTES - total) return;
+            if (!size) break;
+            chunks.push(bytes.get_data());
+            total += size;
           }
-        },
-      );
+          if (!active() || !total) return;
+          await closeStream();
+          if (!active()) return;
+          const data = new Uint8Array(total);
+          let offset = 0;
+          for (const chunk of chunks) {
+            data.set(chunk, offset);
+            offset += chunk.length;
+          }
+          chunks.length = 0;
+          GLib.mkdir_with_parents(cacheDir, 0o755);
+          await new Promise((resolve, reject) => cacheFile.replace_contents_bytes_async(
+            new GLib.Bytes(data), null, false, Gio.FileCreateFlags.REPLACE_DESTINATION,
+            cancellable, (src, res) => {
+              try { src.replace_contents_finish(res); resolve(); } catch (e) { reject(e); }
+            }));
+          _pruneCoverDir(cacheDir);
+          if (active() && this._pendingCoverUrl === url)
+            this._setCoverImage(cacheUri);
+        } catch (e) {
+          if (!cancellable.is_cancelled() && !e.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.CANCELLED))
+            console.warn('[dash-to-panel] _downloadCover: ' + (e?.message ?? e));
+        } finally {
+          try { await closeStream(); } catch (_e) {} finally {
+            // Keep ownership through stream close and the cache write.
+            if (this._downloadRequest === request)
+              this._downloadRequest = null;
+          }
+        }
+      })();
     }
 
     setDefaultCover() {
@@ -604,6 +661,7 @@ export const AlbumArt = GObject.registerClass(
       this._released = true;
       this._isDestroyed = true;
 
+      this._cancelCoverDownload();
       if (this._downloadCancellable) {
         try { this._downloadCancellable.cancel(); } catch (_) {}
         this._downloadCancellable = null;

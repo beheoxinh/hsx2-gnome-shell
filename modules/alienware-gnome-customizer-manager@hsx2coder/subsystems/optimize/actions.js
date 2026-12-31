@@ -416,16 +416,16 @@ export class Optimizer {
     async apply(item) {
         if (this._busy.has(item.id))
             throw new Error(IN_PROGRESS);
-        const probes = await this._probeAll(item.actions);
-        const unavailable = probes.find(p => !p.available);
-        if (unavailable)
-            throw new Error(unavailable.reason);
-        if (probes.every(p => p.atTarget))
-            return; // nothing to change, and a snapshot of the target is no prior
-
         this._busy.add(item.id);
-        this._runs++;
         try {
+            const probes = await this._probeAll(item.actions);
+            const unavailable = probes.find(p => !p.available);
+            if (unavailable)
+                throw new Error(unavailable.reason);
+            if (probes.every(p => p.atTarget))
+                return; // nothing to change, and a snapshot of the target is no prior
+
+            this._runs++;
             // write-ahead: every prior is saved before the first change
             const snap = this._read();
             const entries = [];

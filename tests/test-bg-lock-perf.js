@@ -304,16 +304,13 @@ export function run({assert, assertEqual}) {
             assert(hubSrc.includes('selectHomeMonitor(') && hubSrc.includes('move_to_monitor(monitor.index)'),
                 'hub uses selectHomeMonitor and explicit move_to_monitor to prevent cross-monitor occlusion freezes');
         }],
-        ['renderer & transcode: pauses GIF decode when paused, triggers GC, runs Gtk.init before Gst.init, and auto-caches SW-decoded videos as VP9', () => {
+        ['renderer & transcode: pauses GIF decode when paused, runs Gtk.init before Gst.init, and auto-caches SW-decoded videos as VP9', () => {
             assert(rendererSrc.includes('this._pauseGif()') && rendererSrc.includes('this._resumeGif()'),
                 'TexturePlayer pauses and resumes GIF decoding when covered/paused');
             assert(rendererSrc.includes('this._drop(bytes);'),
                 '_addGifFrame accounts for temporary extract_dup bytes to cap peak RSS');
-            const removeBody = rendererSrc.slice(
-                rendererSrc.indexOf('    remove(surface) {\n        this.surfaces.delete(surface);\n        if (this.surfaces.size) {\n            this.update();\n            return;\n        }'),
-                rendererSrc.indexOf('    setVolume() {}'),
-            );
-            assert(removeBody.includes('collectSoon()'), 'TexturePlayer.remove triggers collectSoon to reclaim freed frames');
+            // TexturePlayer collection after the last close is verified by the
+            // behavioral fixture in test-wallpaper-cache-lifecycle.js.
             const gtkIdx = rendererSrc.indexOf('Gtk.init();');
             const unsetIdx = rendererSrc.indexOf("GLib.unsetenv('WAYLAND_SOCKET');");
             const gstIdx = rendererSrc.indexOf('Gst.init(null);');

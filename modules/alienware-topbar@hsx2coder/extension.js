@@ -97,13 +97,18 @@ export default class TopbarExtension extends Extension {
         if (isSuiteBuilding()) {
             const turns = (this.#enableTurns = new Turns());
             return (async () => {
-                if (!(await turns.nextFrame()) || !this.#enabled || !PanelHost.available)
-                    return;
-                if (this.#enableTurns === turns)
-                    this.#enableTurns = null;
-                this.#rebuildWidgets();
-                if (this.#systemMonitorReady)
-                    await this.#systemMonitorReady;
+                try {
+                    if (!(await turns.nextFrame()) || !this.#enabled || !PanelHost.available)
+                        return;
+                    if (this.#enableTurns === turns)
+                        this.#enableTurns = null;
+                    this.#rebuildWidgets();
+                    if (this.#systemMonitorReady)
+                        await this.#systemMonitorReady;
+                } finally {
+                    if (this.#enableTurns === turns)
+                        this.#enableTurns = null;
+                }
             })();
         }
 

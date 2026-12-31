@@ -16,6 +16,8 @@ const _displayNameCache = new Map();
 function _invalidateAppList() {
   _allApps = null;
   _displayNameCache.clear();
+  _iconCache.clear();
+  _monoCache.clear();
 }
 
 function _getAllApps() {

@@ -301,10 +301,7 @@ const progressDialog = class {
             _cancellable: null,
             cancel: () => {
                 this._bubbleOp._cancelledByUser = true;
-                try {
-                    this._cancellable.cancel();
-                } catch (e) {
-                }
+                this._cancelOperation();
             },
         };
         this._container = new Gtk.Box({
@@ -330,11 +327,7 @@ const progressDialog = class {
         });
         this._cancelButton = new Gtk.Button({label: _('Cancel')});
         this._cancelButton.connect('clicked', () => {
-            if (this._buttonPromiseAccept) {
-                this._buttonPromiseAccept(false);
-                return;
-            }
-            this._cancellable.cancel();
+            this._cancelOperation();
         });
         this._passOkButton = new Gtk.Button({label: _('OK')});
         this._passOkButton.get_style_context().add_class('suggested-action');
@@ -447,6 +440,7 @@ const progressDialog = class {
                 return;
             }
 
+            this._destroy();
             throw e;
         }
 
@@ -525,7 +519,22 @@ const progressDialog = class {
             this._waitingForPassword = false;
             if (retval) {
                 await this.doExtractFile(fullPath, folder, folderName);
+            } else {
+                this._destroy();
             }
+        }
+    }
+
+    _cancelOperation() {
+        if (this._buttonPromiseAccept) {
+            const accept = this._buttonPromiseAccept;
+            this._buttonPromiseAccept = null;
+            accept(false);
+            return;
+        }
+        try {
+            this._cancellable.cancel();
+        } catch (e) {
         }
     }
 
@@ -651,15 +660,36 @@ const progressDialog = class {
     }
 
     _destroy() {
+        if (this._destroyed)
+            return;
+        this._destroyed = true;
+        this._removeTimer();
+        const accept = this._buttonPromiseAccept;
+        this._buttonPromiseAccept = null;
+        if (accept) {
+            try {
+                accept(false);
+            } catch (e) {
+            }
+        }
         try {
             const fp = this._autoAr._desktopManager.fileProgress;
             if (fp && fp.unregisterExternal)
                 fp.unregisterExternal(this._bubbleOp);
         } catch (e) {
         }
-        this._autoAr.disconnect(this._elementsChangedId);
-        this._cancellable.cancel();
-        this._container.destroy();
+        try {
+            this._autoAr.disconnect(this._elementsChangedId);
+        } catch (e) {
+        }
+        try {
+            this._cancellable.cancel();
+        } catch (e) {
+        }
+        try {
+            this._container.destroy();
+        } catch (e) {
+        }
     }
 };
 
@@ -732,6 +762,9 @@ const CompressDialog = class {
             orientation: Gtk.Orientation.VERTICAL,
         });
         this._extensionPopover.add(this._extensionPopoverContainer);
+        this._extensionPopover.connect('closed', () => {
+            this._desktopManager.hidePopup();
+        });
 
         this._passLabel = new Gtk.Label({
             label: _('Password'),
@@ -762,9 +795,6 @@ const CompressDialog = class {
         this._dialog.show_all();
         this._updateStatus();
         this._extensionDropdown.connect('clicked', () => {
-            this._extensionPopover.connect('closed', ()=>{
-                this._desktopManager.hidePopup();
-            });
             this._desktopManager.showPopup();
             this._extensionPopoverContainer.show_all();
             this._extensionPopover.popup();

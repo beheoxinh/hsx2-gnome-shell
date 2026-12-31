@@ -105,10 +105,11 @@ export class AppGridFx {
         this._started = false;
         Main.overview.disconnectObject(this);
         this._unwatch();
+        for (const object of [this._adj, this._appDisplay, this._box]) {
+            if (object && !object.get_disposed?.())
+                object.disconnectObject(this);
+        }
         if (!this._destroyed) {
-            this._adj.disconnectObject(this);
-            this._appDisplay.disconnectObject(this);
-            this._box.disconnectObject(this);
             this._abandon();
             if (this._original)
                 this._restoreLayout();
@@ -284,6 +285,8 @@ export class AppGridFx {
     }
 
     _onValue() {
+        if (!this._started || this._destroyed || !this._adj)
+            return;
         const adj = this._adj;
         const params = adj.getStateTransitionParams();
         const {transitioning} = params;
@@ -322,6 +325,8 @@ export class AppGridFx {
     }
 
     _onVisible() {
+        if (!this._started || this._destroyed || !this._appDisplay)
+            return;
         // out of the overview, or into a search: the grid is not on show, and the next time it is plain
         if (!this._appDisplay.visible)
             this._abandon();

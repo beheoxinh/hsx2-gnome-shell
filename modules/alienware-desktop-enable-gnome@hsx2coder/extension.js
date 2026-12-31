@@ -291,9 +291,9 @@ export default class DING extends Extension {
             return;
         this.data.nautilusSyncId = GLib.timeout_add_seconds(GLib.PRIORITY_LOW, 5, () => {
             this.data.nautilusSyncId = 0;
-            _nautilusSyncedOnce = true;
             try {
                 const result = NautilusSync.syncIfEnabled(Gio.File.new_for_path(this.path));
+                _nautilusSyncedOnce = true;
                 if (!result)
                     return GLib.SOURCE_REMOVE;
                 if (result.written.length)
@@ -710,26 +710,53 @@ export default class DING extends Extension {
         // a read can be answered after a newer clipboard change, or never
         const serial = this.data.cutSerial = (this.data.cutSerial ?? 0) + 1;
         const publish = uris => this.data.cutFiles?.set_state(new GLib.Variant('as', uris));
-        const [mimetype] = CUT_MIMETYPES;
-        if (!Clipboard.get_mimetypes(CLIPBOARD_TYPE).includes(mimetype)) {
+        const mimetypes = Clipboard.get_mimetypes(CLIPBOARD_TYPE);
+        // Plain text is not a file clipboard: only the file format starts a
+        // read; the legacy text format is consulted when that read is empty.
+        if (!mimetypes.includes(CUT_MIMETYPES[0])) {
             publish([]);
             return;
         }
-        Clipboard.get_content(CLIPBOARD_TYPE, mimetype, (_clipboard, bytes) => {
+        const read = index => {
             if (serial !== this.data.cutSerial)
                 return;
-            const desktopPath = GLib.get_user_special_dir(GLib.UserDirectory.DIRECTORY_DESKTOP);
-            if (!desktopPath) {
+            const mimetype = CUT_MIMETYPES[index];
+            if (!mimetype) {
                 publish([]);
                 return;
             }
-            const text = bytes?.get_size() ? new TextDecoder().decode(bytes.get_data()) : null;
-            const desktop = Gio.File.new_for_path(desktopPath);
-            publish(cutUris(text)
-                .map(uri => Gio.File.new_for_uri(uri))
-                .filter(file => file.has_parent(desktop))
-                .map(file => file.get_uri()));
-        });
+            if (!mimetypes.includes(mimetype)) {
+                if (index + 1 < CUT_MIMETYPES.length)
+                    read(index + 1);
+                else
+                    publish([]);
+                return;
+            }
+            Clipboard.get_content(CLIPBOARD_TYPE, mimetype, (_clipboard, bytes) => {
+                if (serial !== this.data.cutSerial)
+                    return;
+                const text = bytes?.get_size() ? new TextDecoder().decode(bytes.get_data()) : null;
+                if (!text) {
+                    if (index + 1 < CUT_MIMETYPES.length) {
+                        read(index + 1);
+                        return;
+                    }
+                    publish([]);
+                    return;
+                }
+                const desktopPath = GLib.get_user_special_dir(GLib.UserDirectory.DIRECTORY_DESKTOP);
+                if (!desktopPath) {
+                    publish([]);
+                    return;
+                }
+                const desktop = Gio.File.new_for_path(desktopPath);
+                publish(cutUris(text)
+                    .map(uri => Gio.File.new_for_uri(uri))
+                    .filter(file => file.has_parent(desktop))
+                    .map(file => file.get_uri()));
+            });
+        };
+        read(0);
     }
 
     /**

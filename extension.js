@@ -27,8 +27,8 @@ import {runMigrations} from './migrations.js';
 import {
     LockChromeFade, WARMUP_OPACITY, afterNextFrame, beginSuiteBuild,
     endSuiteBuild, installShieldFx, isLockAnimating, isLoginBuilding,
-    isUnlocking, setLoginBuilding, setRebuildPending, setSuiteActive,
-    uninstallShieldFx, whenSettled,
+    isUnlocking, onShieldFxUninstall, setLoginBuilding, setRebuildPending,
+    setSuiteActive, shellEnablesAgain, uninstallShieldFx, whenSettled,
 } from './lib/shieldFx.js';
 import {prefetch_sensors} from './modules/alienware-topbar@hsx2coder/subsystems/system-monitor/common.js';
 import {Turns} from './lib/turns.js';
@@ -91,7 +91,44 @@ function withChromeUnmapped(fn) {
 
 let _uiBatchState = null;
 let _parkedStylesheets = null;
+let _parkedCleanup = null;
 let _cachedStylesheetPaths = null;
+
+function _unloadStylesheetUris(uris, theme) {
+    if (!theme || !uris)
+        return;
+    for (const uri of uris) {
+        try {
+            theme.unload_stylesheet(Gio.File.new_for_uri(uri));
+        } catch (e) {
+            logError(e, `[alienware-suite] could not unload ${uri}`);
+        }
+    }
+}
+
+function _clearParkedStylesheets(unload = false) {
+    const parked = _parkedStylesheets;
+    _parkedStylesheets = null;
+    const cleanup = _parkedCleanup;
+    _parkedCleanup = null;
+    cleanup?.();
+    if (unload && parked)
+        _unloadStylesheetUris(parked.uris, parked.theme);
+}
+
+function _parkStylesheets(uris, theme) {
+    if (_parkedStylesheets)
+        _clearParkedStylesheets(true);
+    _parkedStylesheets = {uris, theme};
+    _parkedCleanup = onShieldFxUninstall(() => {
+        _parkedCleanup = null;
+        const parked = _parkedStylesheets;
+        if (!parked)
+            return;
+        _parkedStylesheets = null;
+        _unloadStylesheetUris(parked.uris, parked.theme);
+    });
+}
 
 function _splitClassNames(names) {
     return String(names ?? '').split(/\s+/).filter(Boolean);
@@ -191,7 +228,7 @@ export default class AlienwareSuiteExtension extends Extension {
         this._loadedTheme = null;
         this._stylesheetsComplete = false;
         this._themeChangedId = 0;
-        this._inFlightModules = new Set();
+        this._inFlightModules = new Map();
         this._toggleDirty = false;
     }
 
@@ -830,10 +867,22 @@ export default class AlienwareSuiteExtension extends Extension {
             } catch (e) {
                 logError(e, '[alienware-suite] sequential build failed');
                 if (this._buildToken === token) {
-                    this._releaseUiBatch();
-                    if (isLogin)
-                        this._startLoginReveal();
-                    this._endBuild();
+                    if (this._toggleDirty && this._suiteSettings) {
+                        try {
+                            await this._reconcileToggles(turns, token);
+                        } catch (reconcileError) {
+                            logError(reconcileError, '[alienware-suite] toggle reconcile failed');
+                        }
+                    }
+                    if (this._buildToken === token) {
+                        this._releaseUiBatch();
+                        if (isLogin)
+                            this._startLoginReveal();
+                        this._endBuild();
+                    } else if (isLogin) {
+                        this._removeLoginHideWatcher();
+                        setLoginBuilding(false);
+                    }
                 } else if (isLogin) {
                     this._removeLoginHideWatcher();
                     setLoginBuilding(false);
@@ -877,6 +926,8 @@ export default class AlienwareSuiteExtension extends Extension {
             }
             this._heldStartupOverview = false;
         }
+        // Finishing a pending fade synchronously empties _loaded.
+        this._lockFade?.teardownNow();
         const lockingNow = isLockAnimating() && this._isLockedState();
         const hadInFlightBuild = this._building || this._inFlightModules.size > 0;
         const willParkFade = !hadInFlightBuild && lockingNow && this._loaded.size > 0;
@@ -904,7 +955,6 @@ export default class AlienwareSuiteExtension extends Extension {
             this._suiteSettings?.disconnect(id);
         this._signalIds = [];
 
-        this._lockFade?.teardownNow(); // never two pending teardowns
         const teardown = () =>
             withChromeUnmapped(() => withBatchedUiClasses(() => {
                 this._releaseUiBatch();
@@ -954,37 +1004,40 @@ export default class AlienwareSuiteExtension extends Extension {
         this._inFlightModules.clear();
         uninstallPanelKeeper();
 
-        if (this._isLockedState() && this._stylesheetsComplete && this._loadedStylesheets?.length) {
-            _parkedStylesheets = {
-                uris: this._loadedStylesheets,
-                theme: this._loadedTheme,
-            };
-            this._loadedStylesheets = null;
-            this._loadedTheme = null;
-            this._stylesheetsComplete = false;
+        // Only the theme that registered a URI owns it. A delayed lock
+        // teardown may run after the stage has already switched themes.
+        const parked = _parkedStylesheets;
+        const theme = this._loadedTheme;
+        const canPark = this._isLockedState() && shellEnablesAgain(this.uuid);
+        if (canPark && this._stylesheetsComplete && this._loadedStylesheets?.length) {
+            _parkStylesheets(this._loadedStylesheets, theme);
+        } else if (canPark && parked && !this._loadedStylesheets?.length &&
+            parked.theme === St.ThemeContext.get_for_stage(global.stage)?.get_theme()) {
+            // teardownNow() already parked the sheets during a repeated disable.
             return;
-        }
-
-        const urisToUnload = new Set([
-            ...(this._loadedStylesheets ?? []),
-            ...(_parkedStylesheets?.uris ?? []),
-        ]);
-        if (urisToUnload.size > 0) {
-            const theme = St.ThemeContext.get_for_stage(global.stage)?.get_theme();
-            if (theme) {
-                for (const uri of urisToUnload) {
-                    try {
-                        theme.unload_stylesheet(Gio.File.new_for_uri(uri));
-                    } catch (e) {
-                        logError(e, `[alienware-suite] could not unload ${uri}`);
-                    }
+        } else {
+            const uris = new Set(this._loadedStylesheets);
+            // Main.loadTheme can copy our sheets before a staged yield or
+            // inside module.disable(), after the theme watcher disconnected.
+            // Remove only our URIs still present on that replacement theme.
+            if (theme && uris.size) {
+                const current = St.ThemeContext.get_for_stage(global.stage)?.get_theme();
+                if (current && current !== theme) {
+                    const copies = (current.get_custom_stylesheets?.() ?? [])
+                        .map(f => f.get_uri()).filter(uri => uris.has(uri));
+                    _unloadStylesheetUris(copies, current);
                 }
             }
+            if (parked && parked.theme === theme) {
+                for (const uri of parked.uris)
+                    uris.add(uri);
+            }
+            _clearParkedStylesheets(parked?.theme !== theme);
+            _unloadStylesheetUris(uris, theme);
         }
         this._loadedStylesheets = null;
         this._loadedTheme = null;
         this._stylesheetsComplete = false;
-        _parkedStylesheets = null;
     }
 
     /**
@@ -997,13 +1050,14 @@ export default class AlienwareSuiteExtension extends Extension {
         if (this._loadedStylesheets && this._stylesheetsComplete && this._loadedTheme === theme)
             return false;
         if (_parkedStylesheets && _parkedStylesheets.theme === theme && theme) {
-            this._loadedStylesheets = _parkedStylesheets.uris;
+            const parked = _parkedStylesheets;
+            _clearParkedStylesheets(false);
+            this._loadedStylesheets = parked.uris;
             this._loadedTheme = theme;
             this._stylesheetsComplete = true;
-            _parkedStylesheets = null;
             return false;
         }
-        _parkedStylesheets = null;
+        _clearParkedStylesheets(true);
         this._loadStylesheetsUnmapped();
         return true;
     }
@@ -1013,12 +1067,23 @@ export default class AlienwareSuiteExtension extends Extension {
      * re-attach the suite/module stylesheets so custom themes don't wipe them.
      */
     _onThemeContextChanged() {
-        if (!this._suiteSettings || !this._loadedStylesheets?.length)
+        if (!this._suiteSettings)
             return;
         const theme = St.ThemeContext.get_for_stage(global.stage)?.get_theme() ?? null;
         if (!theme || theme === this._loadedTheme)
             return;
+        // A staged build owns the handoff at each yield. If it ended with no
+        // theme, this signal is the first opportunity to finish without polling.
+        if (!this._stylesheetsComplete) {
+            if (this._loadedStylesheets && !this._loadedTheme)
+                this._loadStylesheetsUnmapped();
+            return;
+        }
+        if (!this._loadedStylesheets?.length)
+            return;
+        const previous = this._loadedTheme;
         this._loadedTheme = theme;
+        _unloadStylesheetUris(this._loadedStylesheets, previous);
         const alreadyLoaded = new Set(
             (theme.get_custom_stylesheets?.() ?? []).map(f => f.get_uri()));
         const missing = this._loadedStylesheets.filter(uri => !alreadyLoaded.has(uri));
@@ -1070,45 +1135,76 @@ export default class AlienwareSuiteExtension extends Extension {
      * @returns {Promise<boolean>} true if any stylesheet was loaded from disk
      */
     async _ensureStylesheetsLoadedStaged(turns, isCancelled) {
-        const theme = St.ThemeContext.get_for_stage(global.stage)?.get_theme() ?? null;
+        let theme = St.ThemeContext.get_for_stage(global.stage)?.get_theme() ?? null;
         if (this._loadedStylesheets && this._stylesheetsComplete && this._loadedTheme === theme)
             return false;
         if (_parkedStylesheets && _parkedStylesheets.theme === theme && theme) {
-            this._loadedStylesheets = _parkedStylesheets.uris;
+            const parked = _parkedStylesheets;
+            _clearParkedStylesheets(false);
+            this._loadedStylesheets = parked.uris;
             this._loadedTheme = theme;
             this._stylesheetsComplete = true;
-            _parkedStylesheets = null;
             return false;
         }
-        _parkedStylesheets = null;
+        _clearParkedStylesheets(true);
         this._stylesheetsComplete = false;
         const files = this._discoverStylesheetFiles();
         this._loadedStylesheets = [];
         this._loadedTheme = theme;
         if (!theme || files.length === 0) {
-            this._stylesheetsComplete = true;
+            this._stylesheetsComplete = files.length === 0;
             log(`[alienware-suite] 0/${files.length} stylesheet(s) registered`);
             return false;
         }
+        // Main.loadTheme copies custom sheets before publishing its new theme.
+        // Loading an inherited URI twice would orphan one copy on unload.
+        const adopt = () => {
+            const present = new Set((theme.get_custom_stylesheets?.() ?? []).map(f => f.get_uri()));
+            // Claim even a non-prefix subset now: disable can run at the next yield.
+            this._loadedStylesheets = files.map(f => f.get_uri()).filter(uri => present.has(uri));
+            return present;
+        };
+        let present = adopt();
         let loaded = 0;
+        let frames = 0;
         for (let i = 0; i < files.length; i++) {
             if (isCancelled?.())
                 return loaded > 0;
             const file = files[i];
+            const uri = file.get_uri();
+            if (present.has(uri))
+                continue;
             withChromeUnmapped(() => {
                 try {
                     theme.load_stylesheet(file);
-                    this._loadedStylesheets.push(file.get_uri());
+                    this._loadedStylesheets.push(uri);
                     loaded++;
                 } catch (e) {
                     logError(e, `[alienware-suite] could not load ${file.get_path()}`);
                 }
             });
+            // Keep one sheet per frame normally. If successive replacement
+            // themes keep losing progress, finish the last pass without yielding.
+            if (frames >= 2 * files.length)
+                continue;
+            frames++;
             if (!(await turns.nextFrame()) || isCancelled?.())
                 return loaded > 0;
+            const current = St.ThemeContext.get_for_stage(global.stage)?.get_theme() ?? null;
+            if (current !== theme) {
+                const partial = this._loadedStylesheets;
+                this._loadedStylesheets = [];
+                this._loadedTheme = current;
+                _unloadStylesheetUris(partial, theme);
+                if (!current)
+                    return loaded > 0;
+                theme = current;
+                present = adopt();
+                i = -1;
+            }
         }
         this._stylesheetsComplete = true;
-        log(`[alienware-suite] ${loaded}/${files.length} stylesheet(s) registered`);
+        log(`[alienware-suite] ${this._loadedStylesheets.length}/${files.length} stylesheet(s) registered`);
         return loaded > 0;
     }
 
@@ -1116,6 +1212,7 @@ export default class AlienwareSuiteExtension extends Extension {
         if (_cachedStylesheetPaths)
             return _cachedStylesheetPaths.map(p => Gio.File.new_for_path(p));
 
+        let complete = true;
         const candidates = [];
         const own = this.dir.get_child('suite.css');
         if (own.query_exists(null))
@@ -1134,6 +1231,7 @@ export default class AlienwareSuiteExtension extends Extension {
                     candidates.push(css);
             }
         } catch (e) {
+            complete = false;
             logError(e, '[alienware-suite] listing module stylesheets');
         } finally {
             try {
@@ -1149,18 +1247,22 @@ export default class AlienwareSuiteExtension extends Extension {
                 info = file.query_info('standard::type,standard::size',
                     Gio.FileQueryInfoFlags.NONE, null);
             } catch (e) {
+                complete = false;
                 logError(e, `[alienware-suite] could not stat ${file.get_path()}`);
                 continue;
             }
-            if (info.get_file_type() !== Gio.FileType.REGULAR ||
+            if (!info || info.get_file_type() !== Gio.FileType.REGULAR ||
                 info.get_size() === 0) {
+                if (!info)
+                    complete = false;
                 log(`[alienware-suite] skipped ${file.get_path()}`);
                 continue;
             }
             valid.push(file);
             validPaths.push(file.get_path());
         }
-        _cachedStylesheetPaths = validPaths;
+        if (complete)
+            _cachedStylesheetPaths = validPaths;
         return valid;
     }
 
@@ -1170,11 +1272,15 @@ export default class AlienwareSuiteExtension extends Extension {
         this._loadedStylesheets = [];
         this._stylesheetsComplete = false;
         try {
-            const theme = St.ThemeContext.get_for_stage(global.stage).get_theme();
+            const theme = St.ThemeContext.get_for_stage(global.stage)?.get_theme() ?? null;
             this._loadedTheme = theme;
+            if (!theme)
+                return;
+            const present = new Set((theme.get_custom_stylesheets?.() ?? []).map(f => f.get_uri()));
             for (const file of files) {
                 try {
-                    theme.load_stylesheet(file);
+                    if (!present.has(file.get_uri()))
+                        theme.load_stylesheet(file);
                     // Store the URI, never the GFile: a GFile captured from one
                     // theme instance must not be reused after a theme reload, and
                     // a URI is resolved against whatever theme is current.
@@ -1250,7 +1356,7 @@ export default class AlienwareSuiteExtension extends Extension {
             // dash-to-panel's enable() is async; a rejection after its first
             // await never reaches the catch below, so clean up from here.
             if (pending && typeof pending.then === 'function') {
-                this._inFlightModules.add(def.uuid);
+                this._inFlightModules.set(def.uuid, instance);
                 return pending
                     .catch(e => {
                         logError(e, `[alienware-suite] async enable of ${def.uuid} failed`);
@@ -1267,7 +1373,10 @@ export default class AlienwareSuiteExtension extends Extension {
                         this._loaded.delete(def.uuid);
                     })
                     .finally(() => {
-                        this._inFlightModules.delete(def.uuid);
+                        // An older enable may settle after disable/re-enable.
+                        // Only its owner may retire this pending marker.
+                        if (this._inFlightModules.get(def.uuid) === instance)
+                            this._inFlightModules.delete(def.uuid);
                     });
             }
         } catch (e) {

@@ -163,9 +163,23 @@ export function run({assert}) {
                 'panel.js guards null source in _checkIfIgnoredScrollSource');
             assert(psSrc.includes('this.panel = null') && !psSrc.includes('for (let i in configKeys)'),
                 'panelStyle.js nulls panel on disable and avoids array for..in');
-            assert(psetSrc.includes('monitorIdToIndex = {}\n          monitorIndexToId = {}') &&
+            const monitorStateFn = sliceMethod(psetSrc,
+                'export function setMonitorsInfo(settings)', 'function _saveMonitors(');
+            const callback = monitorStateFn.slice(monitorStateFn.indexOf('proxy.GetCurrentStateRemote('));
+            const guard = callback.indexOf('if (!isCurrent()) return resolve()');
+            const snapshot = callback.indexOf('const nextIdToIndex = {}');
+            const commit = callback.indexOf('monitorIdToIndex = nextIdToIndex');
+            const save = callback.indexOf('_saveMonitors(settings, monitorInfos)');
+            assert(guard >= 0 && snapshot > guard && commit > snapshot && save > commit &&
+                callback.includes('const nextIndexToId = {}') &&
+                callback.includes('nextIdToIndex[id] = i') &&
+                callback.includes('nextIndexToId[i] = id') &&
+                callback.includes('monitorIndexToId = nextIndexToId') &&
+                !callback.includes('monitorIdToIndex = {}') &&
+                !callback.includes('monitorIndexToId = {}') &&
+                monitorStateFn.includes('generation === monitorRequestGeneration') &&
                 psetSrc.includes('let parsed = getSettingsJson'),
-                'panelSettings.js resets monitor maps and guards parsed JSON');
+                'panelSettings.js commits fresh monitor-map snapshots only after the current-request guard and guards parsed JSON');
             const proxDestroy = sliceMethod(proxSrc, '  destroy()', '  _bindSignals()');
             assert(!proxDestroy.includes('this.removeWatch(') && proxDestroy.includes('this._watchCount = 0'),
                 'proximity.js destroy clears watches without reallocating handlers');

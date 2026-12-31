@@ -1689,6 +1689,7 @@ const ElementBase = class SystemMonitor_ElementBase extends TipBox {
                     this.actor.visible = Schema.get_boolean(key);
             });
 
+        this.actor.connect('notify::visible', () => this._syncUpdateTimer());
         this.restart_update_timer(l_limit(Schema.get_int(this.elt + '-refresh-time')));
 
         Schema.connect(
@@ -1824,13 +1825,25 @@ const ElementBase = class SystemMonitor_ElementBase extends TipBox {
             sm_log("Invalid call to restart_update_timer", 'error');
             return;
         }
-        if (this.timeout) {
+        this._lastInterval = interval;
+        this._syncUpdateTimer(true);
+    }
+    _syncUpdateTimer(restart = false) {
+        if (this._disposed || !this._lastInterval)
+            return;
+        // Only park on gates with explicit wake paths. Lock animation and
+        // hotplug can finish without a matching signal, so keep the tick guard.
+        const park = this.extension._monitorsOff ||
+            (!this.actor.visible && !this.extension._menuIsOpen);
+        if (this.timeout && (park || restart)) {
             GLib.Source.remove(this.timeout);
             this.timeout = null;
         }
+        if (park || this.timeout)
+            return;
         this.timeout = GLib.timeout_add(
             GLib.PRIORITY_DEFAULT_IDLE,
-            interval,
+            this._lastInterval,
             () => {
                 // update() bails out early on several paths and can throw on a
                 // half-built graph; both used to drop the source while this.timeout
@@ -1839,32 +1852,38 @@ const ElementBase = class SystemMonitor_ElementBase extends TipBox {
                     this.timeout = null;
                     return GLib.SOURCE_REMOVE;
                 }
-                // Park while displays are off/blanked or the session is
-                // locking/locked, and skip metrics disabled in settings while
-                // the menu is closed. Never gate on actor.is_mapped(): a
-                // fullscreen game unmaps panelBox on the primary monitor,
-                // which froze both CloneTopBar and in-game graph history.
-                if (shouldSkipElementUpdate({
-                    monitorsCount: Main.layoutManager.monitors?.length ?? 0,
-                    monitorsOff: Boolean(this.extension?._monitorsOff),
-                    isLocked: Boolean(Main.sessionMode?.isLocked),
-                    shieldLocked: Boolean(Main.screenShield?.locked),
-                    shieldActive: Boolean(Main.screenShield?.active),
-                    lockAnimating: isLockAnimating(),
-                    menuOpen: Boolean(this.extension?._menuIsOpen),
-                    actorVisible: Boolean(this.actor?.visible),
-                })) {
-                    return GLib.SOURCE_CONTINUE;
-                }
-                try {
-                    this.update();
-                } catch (e) {
-                    logError(e, '[system-monitor] graph update failed');
-                }
+                this._sampleIfActive();
                 return GLib.SOURCE_CONTINUE;
             },
         );
-        this._lastInterval = interval;
+        // A short menu visit can end before the first tick. Reuse a recent
+        // sample on quick reopens without shifting any active graph's cadence.
+        if (!this.actor.visible && this.menu_visible)
+            this._sampleIfActive(true);
+    }
+    _sampleIfActive(onlyIfDue = false) {
+        // Never gate on actor.is_mapped(): fullscreen unmaps panelBox on the
+        // primary monitor but CloneTopBar and graph history must stay live.
+        if (this._disposed || shouldSkipElementUpdate({
+            monitorsCount: Main.layoutManager.monitors?.length ?? 0,
+            monitorsOff: Boolean(this.extension?._monitorsOff),
+            isLocked: Boolean(Main.sessionMode?.isLocked),
+            shieldLocked: Boolean(Main.screenShield?.locked),
+            shieldActive: Boolean(Main.screenShield?.active),
+            lockAnimating: isLockAnimating(),
+            menuOpen: Boolean(this.extension?._menuIsOpen),
+            actorVisible: Boolean(this.actor?.visible),
+        }))
+            return;
+        const now = GLib.get_monotonic_time();
+        if (onlyIfDue && this._lastSampleUs != null && now - this._lastSampleUs < this._lastInterval * 1000)
+            return;
+        try {
+            this.update();
+            this._lastSampleUs = now;
+        } catch (e) {
+            logError(e, '[system-monitor] graph update failed');
+        }
     }
     tip_format(unit) {
         if (typeof (unit) === 'undefined') {
@@ -4226,12 +4245,23 @@ export default class SystemMonitorExtension extends Extension {
         }
     }
 
+    _syncElementTimers() {
+        if (this._disposed || !this.__sm)
+            return;
+        for (const elt of this.__sm.elts)
+            elt._syncUpdateTimer();
+    }
+
     // DisplayConfig PowerSaveMode is 0 while outputs are on and 1..3 in DPMS
     // standby/suspend/off (including idle screen blank when lock is disabled).
     _syncPowerSaveMode() {
-        const cancellable = this._powerSaveCancellable;
-        if (!cancellable || cancellable.is_cancelled())
+        if (!this._powerSaveCancellable || this._powerSaveCancellable.is_cancelled())
             return;
+        // Only the newest DPMS read may change the sampling gate. Rapid power
+        // transitions can complete their D-Bus reads out of order.
+        this._powerSaveCancellable.cancel();
+        const cancellable = new Gio.Cancellable();
+        this._powerSaveCancellable = cancellable;
         Gio.DBus.session.call(
             'org.gnome.Mutter.DisplayConfig',
             '/org/gnome/Mutter/DisplayConfig',
@@ -4243,14 +4273,18 @@ export default class SystemMonitorExtension extends Extension {
             500,
             cancellable,
             (conn, res) => {
+                let off;
                 try {
                     const [mode] = conn.call_finish(res).recursiveUnpack();
-                    if (!cancellable.is_cancelled())
-                        this._monitorsOff = Number(mode) !== 0;
+                    off = [1, 2, 3].includes(Number(mode)); // -1 means DPMS is unsupported
                 } catch (e) {
-                    if (!e?.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.CANCELLED) &&
-                        !cancellable.is_cancelled())
-                        this._monitorsOff = false;
+                    if (e?.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.CANCELLED))
+                        return;
+                    off = false;
+                }
+                if (!cancellable.is_cancelled() && this._monitorsOff !== off) {
+                    this._monitorsOff = off;
+                    this._syncElementTimers();
                 }
             },
         );
@@ -4489,6 +4523,7 @@ export default class SystemMonitorExtension extends Extension {
             'open-state-changed',
             (menu, isOpen) => {
                 this._menuIsOpen = isOpen;
+                this._syncElementTimers();
                 if (isOpen) {
                     if (!this.__sm.pie._actorDestroyed)
                         this.__sm.pie.actor.queue_repaint();

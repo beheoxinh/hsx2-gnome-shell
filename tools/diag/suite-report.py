@@ -13,6 +13,8 @@ import json
 import os
 import re
 import subprocess
+import sys
+import tempfile
 
 SUITE = 'alienware-hsx2coder-gnome@hsx2coder.github.com'
 OURS = re.compile(r'alienware|hsx2', re.I)
@@ -26,7 +28,7 @@ SHELL_WARN = re.compile(
     r'meta_window_set_stack_position|Can\'t update stage views|'
     r'Clutter-CRITICAL|St-CRITICAL|GLib-GObject-CRITICAL|Gjs-CRITICAL|'
     r'Attempting to call back into JSAPI|Source ID \d+ was not found|'
-    r'has no handler with id',
+    r'has no handler with id|assertion .*failed|Assertion failed:',
     re.I,
 )
 HELPER_PERF = re.compile(r'\[(live-wallpaper|hsx2-picker|DING)\]\[perf\]\s*(.*)')
@@ -36,11 +38,28 @@ SESSION_GAP_SECONDS = 900  # split sessions on >15 min gap (handles PID reuse ac
 
 
 def journal(*args):
-    proc = subprocess.Popen(['journalctl', '-o', 'json', '--no-pager', *args],
-                            stdout=subprocess.PIPE, text=True)
-    for line in proc.stdout:
-        yield json.loads(line)
-    proc.wait()
+    # Keep stdout streaming; a pipe for unread stderr could deadlock journalctl.
+    with tempfile.TemporaryFile(mode='w+', encoding='utf-8') as stderr:
+        proc = subprocess.Popen(['journalctl', '-o', 'json', '--no-pager', *args],
+                                stdout=subprocess.PIPE, stderr=stderr, text=True)
+        try:
+            for line in proc.stdout:
+                try:
+                    yield json.loads(line)
+                except json.JSONDecodeError as exc:
+                    raise RuntimeError('journalctl returned invalid JSON') from exc
+            status = proc.wait()
+            stderr.seek(0)
+            detail = stderr.read(4096).strip()
+            if status:
+                raise RuntimeError(f'journalctl failed (exit {status}): {detail or "no details"}')
+            if 'No journal files were found' in detail:
+                raise RuntimeError(f'journal unavailable: {detail}')
+        finally:
+            proc.stdout.close()
+            if proc.poll() is None:
+                proc.terminate()
+                proc.wait()
 
 
 def when(entry):
@@ -71,15 +90,16 @@ def errors(since, top, full):
             helper_perf[hm.group(1)].append(f'{when(e):%F %T} {hm.group(2)[:120]}')
             continue
         frame = FRAME.search(text)
-        if not (frame or OURS.search(text)):
-            if e.get('_COMM') == 'gnome-shell' and SHELL_WARN.search(text):
+        shell_warn = e.get('_COMM') == 'gnome-shell' and SHELL_WARN.search(text)
+        if not (frame or OURS.search(text) or shell_warn):
+            continue
+        if not (BAD.search(text) or int(e.get('PRIORITY', 6)) <= 3):
+            if shell_warn:
                 first = text.split('\n')[0]
                 wkey = re.sub(r'0x[0-9a-f]+|\d+', '#', first)[:120]
                 wrow = shell_warns.setdefault(wkey, {'n': 0, 'first': when(e), 'text': text})
                 wrow['n'] += 1
                 wrow['last'] = when(e)
-            continue
-        if not (BAD.search(text) or int(e.get('PRIORITY', 6)) <= 3):
             continue
         first = text.split('\n')[0]
         where = f'{frame[1]}:{frame[2]}' if frame else ''
@@ -183,7 +203,7 @@ def metrics():
                             sessions[-1] = (last_pid, last_rows, ts or last_ts)
                             continue
                     sessions.append((pid, [row], ts))
-    print('\n== shell process, per session (first -> last) ==')
+    print('\n== shell process, retained sessions (not filtered by --since; first -> last) ==')
     for pid, rows, _ in sessions[-6:]:
         def span(key, digits=0):
             values = []
@@ -234,10 +254,15 @@ def main():
     parser.add_argument('--top', type=int, default=20)
     parser.add_argument('--full', action='store_true', help='with stack traces')
     args = parser.parse_args()
-    errors(args.since, args.top, args.full)
-    crashes(args.since)
-    metrics()
+    try:
+        errors(args.since, args.top, args.full)
+        crashes(args.since)
+        metrics()
+    except (OSError, RuntimeError) as exc:
+        print(f'diagnostics unavailable: {exc}', file=sys.stderr)
+        return 1
+    return 0
 
 
 if __name__ == '__main__':
-    main()
+    sys.exit(main())

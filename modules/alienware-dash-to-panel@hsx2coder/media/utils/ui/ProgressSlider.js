@@ -172,6 +172,7 @@ export const ProgressSlider = GObject.registerClass(
         );
 
         if (!this._trackId || !this._trackLength) {
+          this.stopPositionUpdate();
           this._canSeek = false;
           this._positionSlider.reactive = false;
           this.visible = false;
@@ -312,6 +313,7 @@ export const ProgressSlider = GObject.registerClass(
 
       this._pendingPositionCall = true;
       const askedPlayer = this._playerName;
+      const askedTrackId = this._trackId;
       const cancellable = (this._cancellable ??= new Gio.Cancellable());
       Gio.DBus.session.call(
         askedPlayer,
@@ -328,7 +330,8 @@ export const ProgressSlider = GObject.registerClass(
           this._pendingPositionCall = false;
           // A reply for a player the user has since switched away from must not
           // land in the current player's snapshot or set its lost flag.
-          if (this._isDestroyed || this._sliderDragging || askedPlayer !== this._playerName) return;
+          if (this._isDestroyed || this._sliderDragging ||
+              askedPlayer !== this._playerName || askedTrackId !== this._trackId) return;
           try {
             const reply = conn.call_finish(result);
             const pos = reply.recursiveUnpack()[0];

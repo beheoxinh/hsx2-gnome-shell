@@ -81,6 +81,7 @@ export class IconCache {
                     this._renewLifetime(id);
             });
         }
+        this._checkGC();
     }
 
     _remove(id) {
@@ -135,23 +136,29 @@ export class IconCache {
         if (!cacheIsEmpty && !this._gcTimeout) {
             Util.Logger.debug('IconCache: garbage collector started');
             let anyUnusedInCache = false;
-            this._gcTimeout = new PromiseUtils.TimeoutSecondsPromise(GC_INTERVAL,
+            const timeout = new PromiseUtils.TimeoutSecondsPromise(GC_INTERVAL,
                 GLib.PRIORITY_LOW);
+            this._gcTimeout = timeout;
             try {
-                await this._gcTimeout;
-                anyUnusedInCache = this._gc();
+                await timeout;
+                if (this._gcTimeout === timeout)
+                    anyUnusedInCache = this._gc();
             } catch (e) {
                 if (!e?.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.CANCELLED))
                     logError(e, 'IconCache: garbage collector');
             } finally {
-                delete this._gcTimeout;
+                // A clear/add can already have started the next collector.
+                if (this._gcTimeout === timeout)
+                    delete this._gcTimeout;
             }
 
             if (anyUnusedInCache)
                 this._checkGC();
         } else if (cacheIsEmpty && this._gcTimeout) {
             Util.Logger.debug('IconCache: garbage collector stopped');
-            this._gcTimeout.cancel();
+            const timeout = this._gcTimeout;
+            delete this._gcTimeout;
+            timeout.cancel();
         }
     }
 

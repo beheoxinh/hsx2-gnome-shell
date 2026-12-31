@@ -488,12 +488,19 @@ export const PanelManager = class {
 
     this._setKeyBindings(true)
 
-    // keep GS overview.js from blowing away custom panel styles
-    if (!SETTINGS.get_boolean('stockgs-keep-top-panel'))
-      Object.defineProperty(Main.panel, 'style', {
-        configurable: true,
-        set() {},
-      })
+    this._syncPanelStyleOverride()
+  }
+
+  // keep GS overview.js from blowing away custom panel styles
+  _syncPanelStyleOverride() {
+    if (SETTINGS.get_boolean('stockgs-keep-top-panel')) {
+      delete Main.panel.style
+      return
+    }
+    Object.defineProperty(Main.panel, 'style', {
+      configurable: true,
+      set() {},
+    })
   }
 
   disable(reset) {
@@ -1079,6 +1086,7 @@ export const PanelManager = class {
     this.disable(true)
     this.allPanels = []
     this.enable(true)
+    this._syncPanelStyleOverride()
   }
 
   _updatePanelElementPositions() {

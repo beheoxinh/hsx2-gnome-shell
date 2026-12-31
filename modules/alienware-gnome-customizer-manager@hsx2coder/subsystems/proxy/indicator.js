@@ -146,6 +146,7 @@ export class ProxyController {
     #indicator = null;
     #unit = null;
     #unitCancel = null;
+    #runCancel = null;
     #state = 'inactive';
     #busy = null;           // 'check' | 'start' | 'stop' | 'apply' | 'refresh'
     #applyPending = false;
@@ -185,6 +186,8 @@ export class ProxyController {
 
     stop() {
         this.#alive = false;
+        this.#runCancel?.cancel();
+        this.#runCancel = null;
         dropLockCarry();
         if (Main.sessionMode.isLocked && RUNNING.has(this.#state) && this.#lastApplied &&
             !this.#restarting) {
@@ -495,12 +498,19 @@ export class ProxyController {
     }
 
     async #runHelper(command, payload) {
+        this.#runCancel?.cancel();
+        const cancellable = new Gio.Cancellable();
+        this.#runCancel = cancellable;
         try {
             if (command === 'start') {
                 this.#busy = 'check';
                 this.#updateUi();
                 const {active} = activeProfile(this.#settings);
-                const problem = await checkServer(active, payload.server.password);
+                const problem = await checkServer(active, payload.server.password, cancellable);
+                // Lock/disable may retire this controller while the server
+                // check is pending. Never start a new privileged operation then.
+                if (!this.#alive || cancellable.is_cancelled())
+                    return;
                 if (problem) {
                     if (this.#alive) {
                         Main.notifyError('Proxy not turned on',
@@ -511,17 +521,25 @@ export class ProxyController {
                 this.#busy = command;
                 this.#updateUi();
             }
-            await runHelper(command, payload);
+            await runHelper(command, payload, cancellable);
+            if (!this.#alive || cancellable.is_cancelled())
+                return;
             this.#lastApplied = payload ? JSON.stringify(payload) : null;
         } catch (e) {
+            const cancelled = e?.cancelled ||
+                e?.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.CANCELLED) ||
+                cancellable.is_cancelled();
             const quiet = this.#busy === 'refresh';
-            if (!e.cancelled && this.#alive && !quiet) {
+            if (!cancelled && this.#alive && !quiet) {
                 const what = {start: 'Cannot turn the proxy on', stop: 'Cannot turn the proxy off',
                     apply: 'Cannot apply proxy settings'}[command];
                 Main.notifyError(what, e.detail ? `${e.message}: ${e.detail}` : e.message);
             }
-            if (!e.cancelled)
+            if (!cancelled)
                 logError(e, `[proxy] helper ${command}`);
+        } finally {
+            if (this.#runCancel === cancellable)
+                this.#runCancel = null;
         }
     }
 }

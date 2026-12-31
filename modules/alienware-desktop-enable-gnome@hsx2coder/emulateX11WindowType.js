@@ -384,6 +384,7 @@ export class EmulateX11WindowType {
         this._isX11 = Meta.is_wayland_compositor !== undefined &&
                       !Meta.is_wayland_compositor();
         this._windowList = [];
+        this._pendingTitleCleanups = new Set();
         this._enableRefresh = true;
         this._waylandClient = null;
         this._monitorData = [];
@@ -437,6 +438,7 @@ export class EmulateX11WindowType {
                 let tid = 0;
                 let uid = 0;
                 const cleanup = () => {
+                    this._pendingTitleCleanups.delete(cleanup);
                     if (tid) {
                         try { window.disconnect(tid); } catch {}
                         tid = 0;
@@ -451,6 +453,7 @@ export class EmulateX11WindowType {
                         cleanup();
                 });
                 uid = window.connect('unmanaged', cleanup);
+                this._pendingTitleCleanups.add(cleanup);
             }
         });
         this._idMap = global.window_manager.connect_after('map', (obj, windowActor) => {
@@ -504,6 +507,11 @@ export class EmulateX11WindowType {
             this._activate_window_ID = null;
         }
         this._pendingCheckWorkspace = false;
+        // Pre-map windows are not in _windowList yet, but their title watchers
+        // still capture this instance across a lock/disable cycle.
+        for (const cleanup of this._pendingTitleCleanups)
+            cleanup();
+        this._pendingTitleCleanups.clear();
         for (let window of this._windowList) {
             this._clearWindow(window);
         }

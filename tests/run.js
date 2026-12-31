@@ -1,7 +1,8 @@
 #!/usr/bin/env gjs
 // Minimal GJS headless test runner for Alienware Suite.
-// Usage: gjs -m tests/run.js [test-file...]
-// Each test file exports function run(ctx) or array of [name, fn].
+// Usage: gjs -m tests/run.js [--] [test-file...]
+// Export a case list from run(ctx), a tests factory, or directly as a named
+// tests export or default export. Each case is [name, fn].
 // Exit 0 all pass, 1 any fail.
 import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
@@ -9,14 +10,6 @@ import GLib from 'gi://GLib';
 const GREEN = '\x1b[32m';
 const RED = '\x1b[31m';
 const RESET = '\x1b[0m';
-
-// No test may reach the real ~/.local/share. GLib reads this once, so it is set
-// before any test runs.
-GLib.setenv('XDG_DATA_HOME', GLib.dir_make_tmp('alienware-tests-XXXXXX'), true);
-
-let pass = 0;
-let fail = 0;
-const failures = [];
 
 export function assert(cond, msg) {
     if (!cond)
@@ -28,59 +21,88 @@ export function assertEqual(a, b, msg) {
         throw new Error(`${msg || 'not equal'}: ${JSON.stringify(a)} !== ${JSON.stringify(b)}`);
 }
 
-async function runFile(path) {
-    const mod = await import(`file://${path}`);
-    const cases = typeof mod.run === 'function' ? await mod.run({ assert, assertEqual }) : mod.default;
-    if (Array.isArray(cases)) {
-        for (const [name, fn] of cases) {
-            try {
-                await fn();
-                pass++;
-                print(`${GREEN}PASS${RESET} ${path} :: ${name}`);
-            } catch (e) {
-                fail++;
-                failures.push(`${path} :: ${name}: ${e.message}`);
-                print(`${RED}FAIL${RESET} ${path} :: ${name}: ${e.message}`);
-            }
-        }
+async function runFile(file, load, log, result) {
+    const mod = await load(file.get_uri());
+    const path = file.get_path();
+    const ctx = {assert, assertEqual};
+    let cases;
+    if ('run' in mod) {
+        if (typeof mod.run !== 'function')
+            throw new Error('run must be a function');
+        cases = await mod.run(ctx);
+    } else if ('tests' in mod) {
+        cases = typeof mod.tests === 'function' ? await mod.tests(ctx) : mod.tests;
+    } else if ('default' in mod) {
+        cases = mod.default;
     } else {
-        // run() already asserted internally
-        pass++;
-        print(`${GREEN}PASS${RESET} ${path}`);
+        throw new Error('expected a run, tests, or default export');
+    }
+    if (!Array.isArray(cases) || !cases.length)
+        throw new Error('expected a nonempty array of [name, fn] cases');
+
+    for (const test of cases) {
+        const [name, fn] = Array.isArray(test) ? test : [];
+        const validName = typeof name === 'string' && name.length > 0;
+        const label = validName ? name : '(invalid case)';
+        try {
+            if (!validName || test.length !== 2 || typeof fn !== 'function')
+                throw new Error('expected a [name, fn] case');
+            await fn();
+            result.pass++;
+            log(`${GREEN}PASS${RESET} ${path} :: ${label}`);
+        } catch (e) {
+            const message = e?.message ?? String(e);
+            result.failures.push(`${path} :: ${label}: ${message}`);
+            log(`${RED}FAIL${RESET} ${path} :: ${label}: ${message}`);
+        }
     }
 }
 
-export async function main(argv) {
-    const dir = Gio.File.new_for_path('tests').get_path()
-        || GLib.get_current_dir() + '/tests';
-    let files = argv.slice(1);
-    if (!files.length) {
-        const d = Gio.File.new_for_path('tests');
-        const e = d.enumerate_children('standard::name', Gio.FileQueryInfoFlags.NONE, null);
-        let info;
-        files = [];
-        while ((info = e.next_file(null)))
-            if (info.get_name().startsWith('test-') && info.get_name().endsWith('.js'))
-                files.push('tests/' + info.get_name());
+function discover() {
+    const files = [];
+    const d = Gio.File.new_for_path('tests');
+    const e = d.enumerate_children('standard::name', Gio.FileQueryInfoFlags.NONE, null);
+    let info;
+    while ((info = e.next_file(null)))
+        if (info.get_name().startsWith('test-') && info.get_name().endsWith('.js'))
+            files.push('tests/' + info.get_name());
+    return files;
+}
+
+export async function main(argv, load = uri => import(uri), log = print, list = discover) {
+    const result = {pass: 0, failures: []};
+    let files = argv[0] === '--' ? argv.slice(1) : argv;
+    try {
+        if (!files.length)
+            files = list();
+        if (!files.length)
+            throw new Error('no test files found');
+    } catch (e) {
+        const message = e?.message ?? String(e);
+        result.failures.push(`discovery: ${message}`);
+        log(`${RED}FAIL${RESET} discovery: ${message}`);
     }
     for (const f of files) {
         try {
-            await runFile(GLib.get_current_dir() + '/' + f);
+            await runFile(Gio.File.new_for_path(f), load, log, result);
         } catch (e) {
-            fail++;
-            failures.push(`${f}: load error: ${e.message}`);
-            print(`${RED}FAIL${RESET} ${f}: load error: ${e.message}`);
+            const message = e?.message ?? String(e);
+            result.failures.push(`${f}: ${message}`);
+            log(`${RED}FAIL${RESET} ${f}: ${message}`);
         }
     }
-    print(`\n${pass} passed, ${fail} failed`);
+    const {pass, failures} = result;
+    log(`\n${pass} passed, ${failures.length} failed`);
     if (failures.length) {
-        print('Failures:');
+        log('Failures:');
         for (const f of failures)
-            print('  ' + f);
+            log('  ' + f);
     }
-    return fail ? 1 : 0;
+    return failures.length ? 1 : 0;
 }
 
-// gjs -m entry: top-level await supported
-const status = await main(ARGV);
-imports.system.exit(status);
+// GJS does not set import.meta.main. Importing this file must not run or exit.
+if (imports.system.programPath && Gio.File.new_for_path(imports.system.programPath).get_uri() === import.meta.url) {
+    GLib.setenv('XDG_DATA_HOME', GLib.dir_make_tmp('alienware-tests-XXXXXX'), true);
+    imports.system.exit(await main(ARGV));
+}

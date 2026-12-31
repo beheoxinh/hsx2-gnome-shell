@@ -195,6 +195,24 @@ export class GlassSubsystem {
         });
     }
 
+    #restoreSurface(box, before, destroyed = false) {
+        const {style, applied, redirects, menu} = before;
+        menu?.disconnectObject(this);
+        this.#repaint.forget(box, destroyed);
+        for (const [widget, redirect] of redirects)
+            widget.offscreen_redirect = redirect;
+        if (!destroyed) {
+            box.remove_effect_by_name(EFFECT);
+            if (box.get_style() === applied)
+                box.set_style(style);
+        }
+        // back to GNOME's own method, on the prototype
+        if (menu && Object.hasOwn(menu, '_setDimmed')) {
+            delete menu._setDimmed;
+            menu._grid.opacity = 255;
+        }
+    }
+
     #prepare(actor, {box, menu}) {
         // style: what the popup had by itself; applied: that plus the glass
         const before = {style: box.get_style(), applied: null, busy: false, redirects: [], menu,
@@ -204,10 +222,13 @@ export class GlassSubsystem {
         box.connectObject('destroy', () => {
             // a menu is no actor: nothing drops its handlers when it goes, and
             // they would keep this instance alive through it
-            menu?.disconnectObject(this);
+            const surface = this.#surfaces.get(box);
             this.#surfaces.delete(box);
             this.#stale.delete(box);
-            this.#repaint.forget(box, true);
+            if (surface)
+                this.#restoreSurface(box, surface, true);
+            else
+                this.#repaint.forget(box, true);
         }, this);
         this.#repaint.follow(box);
         box.connectObject('style-changed', () => this.#tint(box), this);
@@ -285,20 +306,9 @@ export class GlassSubsystem {
             dropChip(actor);
         }
         this.#chips.clear();
-        for (const [box, {style, applied, redirects, menu}] of this.#surfaces) {
-            menu?.disconnectObject(this);
+        for (const [box, before] of this.#surfaces) {
             box.disconnectObject(this);
-            this.#repaint.forget(box);
-            for (const [widget, redirect] of redirects)
-                widget.offscreen_redirect = redirect;
-            box.remove_effect_by_name(EFFECT);
-            if (box.get_style() === applied)
-                box.set_style(style);
-            // back to GNOME's own method, on the prototype
-            if (menu && Object.hasOwn(menu, '_setDimmed')) {
-                delete menu._setDimmed;
-                menu._grid.opacity = 255;
-            }
+            this.#restoreSurface(box, before);
         }
         this.#surfaces.clear();
     }

@@ -160,12 +160,16 @@ export class AppScreenFx {
     }
 
     _onDestroyed() {
+        if (this._destroyed)
+            return;
         this._destroyed = true;
         this._reopenApps = false;
         this._token++;
         this._disarm(this._run);
         this._run = null;
-        this._desktopActor = this._backdrop = this._screen = null;
+        this._dropDesktop();
+        this._screen?.destroy();
+        this._screen = null;
         global.stage.disconnectObject(this);
         global.window_group.disconnectObject(this);
     }
@@ -177,7 +181,7 @@ export class AppScreenFx {
         const stock = controls[name];
         const self = this;
         const wrapper = function (...args) {
-            if (!self._started || this !== controls)
+            if (!self._started || self._destroyed || this !== controls)
                 return stock.apply(this, args);
             const call = (...given) => stock.apply(this, given);
             try {
@@ -240,6 +244,8 @@ export class AppScreenFx {
 
     _close(stock, callback) {
         const running = this._take();
+        if (running)
+            this._tell(running);
         // the grid is on screen and at rest, or a screen on its way in
         const onGrid = running ||
             this._adj.value === ControlsState.APP_GRID && !this._adj.gestureInProgress &&
@@ -549,9 +555,13 @@ export class AppScreenFx {
 
     _reset() {
         global.stage.disconnectObject(this);
-        const group = Main.layoutManager.overviewGroup;
-        group.set({...REST, opacity: 255});
-        group.set_pivot_point(0, 0);
+        if (!this._destroyed) {
+            const group = Main.layoutManager.overviewGroup;
+            if (group) {
+                group.set({...REST, opacity: 255});
+                group.set_pivot_point(0, 0);
+            }
+        }
         this._dropDesktop();
         this._screen?.destroy();
         this._screen = null;

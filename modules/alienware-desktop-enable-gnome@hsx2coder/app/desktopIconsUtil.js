@@ -366,8 +366,16 @@ function writeTextFileToDesktop(text, filename, dropCoordinates) {
     for (let n = 1; n <= 100 && !file; n++) {
         const candidate = Gio.File.new_for_path(GLib.build_filenamev([desktopDir,
             n === 1 ? filename : `${stem} (${n})${ext}`]));
+        let stream;
+        let createdId;
         try {
-            const stream = candidate.create(Gio.FileCreateFlags.NONE, null);
+            stream = candidate.create(Gio.FileCreateFlags.NONE, null);
+            // Only the open stream identifies what create() actually opened.
+            // An unsupported ID must not prevent a successful write.
+            try {
+                createdId = stream.query_info(Gio.FILE_ATTRIBUTE_ID_FILE, null)
+                    .get_attribute_string(Gio.FILE_ATTRIBUTE_ID_FILE);
+            } catch {}
             try {
                 stream.write_all(new TextEncoder().encode(text), null);
             } finally {
@@ -375,10 +383,22 @@ function writeTextFileToDesktop(text, filename, dropCoordinates) {
             }
             file = candidate;
         } catch (e) {
-            if (!e.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.EXISTS)) {
-                print(`Failed to write ${candidate.get_path()}: ${e.message}`);
-                return;
+            // Only a create collision should try a suffixed name.
+            if (!stream && e.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.EXISTS))
+                continue;
+            if (createdId) {
+                try {
+                    // Never follow a replacement symlink to the original file.
+                    const info = candidate.query_info(Gio.FILE_ATTRIBUTE_ID_FILE,
+                        Gio.FileQueryInfoFlags.NOFOLLOW_SYMLINKS, null);
+                    if (info.get_attribute_string(Gio.FILE_ATTRIBUTE_ID_FILE) === createdId)
+                        candidate.delete(null);
+                } catch (cleanupError) {
+                    print(`Failed to clean up ${candidate.get_path()}: ${cleanupError.message}`);
+                }
             }
+            print(`Failed to write ${candidate.get_path()}: ${e.message}`);
+            return;
         }
     }
     if (!file) {
@@ -406,25 +426,23 @@ function windowHidePagerTaskbarModal(window, modal) {
         window.set_skip_taskbar_hint(true);
         window.set_skip_pager_hint(true);
     } else {
-        let title = window.get_title();
-        if (title == null) {
-            title = '';
-        }
-        if (modal) {
-            title += '  ';
-        } else {
-            title += ' ';
-        }
-        window.set_title(title);
+        // The Wayland title suffix encodes the mode, not the number of calls.
+        const title = (window.get_title() ?? '').trimEnd();
+        window.set_title(title + (modal ? '  ' : ' '));
     }
-    if (modal) {
-        window.connect('focus-out-event', () => {
+    if (window._dingModalFocusOutId && !modal) {
+        window.disconnect(window._dingModalFocusOutId);
+        window._dingModalFocusOutId = 0;
+    }
+    if (modal && !window._dingModalFocusOutId) {
+        window._dingModalFocusOutId = window.connect('focus-out-event', () => {
             window.set_keep_above(true);
             window.stick();
             window.grab_focus();
         });
-        window.grab_focus();
     }
+    if (modal)
+        window.grab_focus();
 }
 
 /**

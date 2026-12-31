@@ -55,8 +55,123 @@ const choices = key => key.get_range().recursiveUnpack()[1];
 
 const bandHz = (spectrum, i) => spectrum.bands[i].centre * SAMPLE_RATE / 2048;
 
+// Exercise the real controller without importing Shell or starting a recorder.
+function unitController() {
+    const file = Gio.File.new_for_path('modules/alienware-dash-to-panel@hsx2coder/visualizer/controller.js');
+    const source = new TextDecoder().decode(file.load_contents(null)[1]);
+    const pending = new Map();
+    const signals = {};
+    let id = 0;
+    const laters = {
+        add(_phase, callback) { pending.set(++id, callback); return id; },
+        remove(key) { ok(pending.delete(key), 'cancel only a live redraw'); },
+    };
+    const emitter = {
+        connectObject(...args) {
+            for (let i = 0; i + 1 < args.length; i += 2)
+                signals[args[i]] = args[i + 1];
+        },
+        disconnectObject() {},
+        get_int: () => 0,
+    };
+    const shell = {
+        compositor: {get_laters: () => laters},
+        display: {...emitter, get_n_monitors: () => 2, get_monitor_in_fullscreen: () => false},
+        workspace_manager: emitter, window_manager: emitter,
+    };
+    const main = {overview: emitter, layoutManager: emitter};
+    const Controller = new Function('global', 'Main', 'GLib', 'Meta', 'St', 'missingPrograms',
+        'AudioCapture', 'OutputWatch', 'isShellClosing', 'clearPipelines', 'peakOf', 'touches', 'isCovered',
+        `${source.slice(source.indexOf('const PREFIX =')).replace('export class', 'class')}\nreturn AudioVisualizer;`)(
+        shell, main, {get_monotonic_time: () => 1e6, SOURCE_REMOVE: false},
+        {WindowType: {}, LaterType: {BEFORE_REDRAW: 1}}, {ThemeContext: {get_for_stage: () => emitter}},
+        () => [], class {start() {} stop() {}}, class {audible = true; destroy() {}},
+        () => false, () => {}, peakOf, touches, isCovered);
+    const controller = new Controller(emitter);
+    controller._watchPower = controller._rebuild = controller._fade = controller._wake = () => {};
+    controller.enable();
+    controller._options = {above: false, pauseCovered: true};
+    controller._spectrum = {push() {}};
+    const flush = () => {
+        const callbacks = [...pending.values()];
+        pending.clear();
+        for (const callback of callbacks) callback();
+    };
+    return {controller, signals, pending, flush};
+}
+
 export function run() {
     return [
+        ['unit: one visualizer coverage scan per redraw across window bursts, samples and monitors', () => {
+            const {controller, signals, pending, flush} = unitController();
+            let scans = 0;
+            controller._shownWindows = () => {
+                scans++;
+                return scans === 1 ? [] : [{
+                    get_compositor_private: () => ({opacity: 255}),
+                    get_frame_rect: () => ({x: 0, y: 0, width: 100, height: 100}),
+                }];
+            };
+            controller._views = [0, 1].map(index => ({index, view: {
+                x: index * 100, y: 0, width: 100, height: 100, translation_y: 0, visible: false,
+            }}));
+            for (const name of ['restacked', 'minimize', 'unminimize', 'size-changed', 'map', 'destroy'])
+                signals[name]();
+            controller._onSamples(Int16Array.of(400));
+            same(scans, 0, 'burst deferred');
+            same(pending.size, 1, 'one pending redraw');
+            flush();
+            same(scans, 1, 'same window snapshot on two outputs');
+            ok(controller._views.every(e => e.view.visible), 'uncovered views resume');
+            signals.restacked();
+            flush();
+            same(scans, 2, 'new frame reads new snapshot');
+            same(controller._views.map(e => e.view.visible), [false, true], 'coverage is per monitor');
+            controller._options.pauseCovered = false;
+            controller._coverAt = 0;
+            controller._onSamples(Int16Array.of(400));
+            same(pending.size, 0, 'no resampling when coverage cannot change visibility');
+        }],
+        ['unit: samples alone resume a covered visualizer without a restack', () => {
+            const {controller, pending, flush} = unitController();
+            let wakes = 0;
+            controller._wake = () => {
+                if (controller._views.some(e => e.view.visible)) wakes++;
+            };
+            controller._shownWindows = () => [];
+            controller._views = [{index: 0, view: {
+                x: 0, y: 0, width: 100, height: 100, translation_y: 0, visible: false,
+            }}];
+            controller._onSamples(Int16Array.of(1));
+            same(pending.size, 0, 'quiet input');
+            controller._onSamples(Int16Array.of(400));
+            same(pending.size, 1, 'audible input requests a coverage check');
+            flush();
+            same(wakes, 1, 'uncovered view wakes after the deferred check');
+            controller._onSamples(Int16Array.of(400));
+            same(pending.size, 0, 'same timestamp is still within the resample interval');
+        }],
+        ['unit: visualizer immediate sync, clear and disable retire queued redraws', () => {
+            const {controller, signals, pending, flush} = unitController();
+            controller._options = {above: true, menuOpacity: 100};
+            let scans = 0;
+            controller._menuFrames = () => { scans++; return []; };
+            signals.map();
+            signals.restacked();
+            controller._onOutputChanged();
+            same(scans, 1, 'output sync is immediate');
+            same(pending.size, 0, 'no redundant redraw');
+            signals.destroy();
+            same(pending.size, 1, 'next burst queued');
+            controller._clearViews();
+            same(pending.size, 0, 'rebuild cancels pending callback');
+            signals.map();
+            controller.disable();
+            same(pending.size, 0, 'disable removes callback');
+            signals.restacked();
+            flush();
+            same(scans, 1, 'no scan after disable');
+        }],
         ['FFT agrees with a plain DFT', () => {
             const size = 64;
             const input = Float64Array.from({length: size},

@@ -251,6 +251,71 @@ def autofs_folders():
     return {path for path, fs_type in last.items() if fs_type == 'autofs'}
 
 
+def normalize_autofs_path(path):
+    if not path:
+        return None
+    return os.path.normpath(path)
+
+
+def matches_autofs_path(path, folders):
+    normalized = normalize_autofs_path(path)
+    if not normalized:
+        return False
+    for folder in folders:
+        mount = normalize_autofs_path(folder)
+        if not mount:
+            continue
+        if mount == '/':
+            if normalized.startswith('/'):
+                return True
+        elif normalized == mount or normalized.startswith(mount + '/'):
+            return True
+    return False
+
+
+def autofs_path_touches(path, folders, readlink=None):
+    """Whether path or a symlink ancestor lands in an autofs mount.
+
+    Symlinks are resolved with readlink() one component at a time. stat() or
+    realpath() on an autofs path would trigger the mount being guarded against.
+    """
+    if readlink is None:
+        def readlink(target):
+            try:
+                return os.readlink(target)
+            except OSError:
+                return None
+    current = normalize_autofs_path(path)
+    if not current:
+        return False
+    seen = set()
+    for _ in range(40):
+        if matches_autofs_path(current, folders):
+            return True
+        if current in seen:
+            return False
+        seen.add(current)
+        parts = [part for part in current.split('/') if part]
+        prefix = ''
+        expanded = False
+        for index, part in enumerate(parts):
+            prefix += '/' + part
+            if matches_autofs_path(prefix, folders):
+                return True
+            target = readlink(prefix)
+            if not target:
+                continue
+            base = target if target.startswith('/') else os.path.join(os.path.dirname(prefix), target)
+            rest = parts[index + 1:]
+            combined = os.path.join(base, *rest) if rest else base
+            current = normalize_autofs_path(combined)
+            expanded = True
+            break
+        if not expanded or not current:
+            return False
+    return matches_autofs_path(current, folders)
+
+
 def matters(repo, path):
     """Whether `path` can change the state of a file shown. In a repository
     around many folders, such as one of the home folder, most changes cannot."""
@@ -391,7 +456,7 @@ class AlienwareGitStatusEmblems(GObject.GObject, Nautilus.InfoProvider):
         if read_at is None or now - read_at > FOLDER_CACHE_TTL:
             folders = autofs_folders()
             self._autofs = (now, folders)
-        return path in folders
+        return autofs_path_touches(path, folders)
 
     def _resolve_folder(self, folder):
         """All files of a folder are asked for one after another."""
@@ -410,7 +475,7 @@ class AlienwareGitStatusEmblems(GObject.GObject, Nautilus.InfoProvider):
         for folder in (os.path.dirname(path), path):
             entry = self._waiting.pop(folder, None)
             if entry is None:
-                if not os.path.isdir(folder):
+                if self._is_autofs(folder) or not os.path.isdir(folder):
                     continue
                 monitor = self._monitor(folder, self._on_waiting_event, folder)
                 if monitor is None:
@@ -451,6 +516,7 @@ class AlienwareGitStatusEmblems(GObject.GObject, Nautilus.InfoProvider):
 
         repo.new_folders = {path for path in repo.new_folders
                             if not (repo.status and repo.status.is_ignored(path)) and
+                            not self._is_autofs(absolute(path)) and
                             os.path.isdir(absolute(path))}
         folders = repo.new_folders | (repo.status.folders() if repo.status else set())
         git_dir = git_directory(repo.root)
@@ -462,7 +528,7 @@ class AlienwareGitStatusEmblems(GObject.GObject, Nautilus.InfoProvider):
                 break
             # A deleted folder cannot be watched: GIO would look for it every
             # few seconds.
-            if path and os.path.isdir(path):
+            if path and not self._is_autofs(path) and os.path.isdir(path):
                 wanted[path] = True
         for path in [path for path in repo.monitors if path not in wanted]:
             repo.monitors.pop(path).cancel()
@@ -493,7 +559,8 @@ class AlienwareGitStatusEmblems(GObject.GObject, Nautilus.InfoProvider):
             if repo.status and repo.status.is_ignored(in_repo) or not matters(repo, in_repo):
                 return
             if (event == Gio.FileMonitorEvent.CREATED and len(repo.new_folders) < MAX_WATCHED
-                    and in_repo != '.git' and os.path.isdir(path)):
+                    and in_repo != '.git' and not self._is_autofs(path)
+                    and os.path.isdir(path)):
                 repo.new_folders.add(in_repo)
         self._schedule(repo)
 

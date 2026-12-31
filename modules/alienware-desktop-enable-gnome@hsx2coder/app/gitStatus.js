@@ -19,7 +19,7 @@
 const Gio = imports.gi.Gio;
 const GLib = imports.gi.GLib;
 
-const {call, mayRead} = imports.asyncFiles;
+const {call, mayRead, isAutofsPath} = imports.asyncFiles;
 const {findGitPlace, gitDirectory} = imports.gitPaths;
 
 /* What git says about a file. A folder shows the highest state found in it.
@@ -255,10 +255,16 @@ var GitStatus = class {
         const wanted = new Map(items.map(item => [item.uri, item]));
         const folders = new Map();
         for (const [uri, item] of this._items) {
-            if (!wanted.has(uri))
+            if (!wanted.has(uri)) {
                 this._drop(item);
-            else if (item.path !== null)
-                this._place(item, folders); // a link can point elsewhere by now
+            } else if (item.path !== null) {
+                if (isAutofsPath(item.path)) {
+                    this._drop(item);
+                    this._follow(uri, item.file);
+                } else {
+                    this._place(item, folders); // a link can point elsewhere by now
+                }
+            }
         }
         for (const [uri, {file}] of wanted) {
             if (!this._items.has(uri))
@@ -296,6 +302,9 @@ var GitStatus = class {
     // Slow and autofs folders are left alone. A plain file is where its folder
     // is, so one look does for all of them.
     async _mayRead(file, cancellable) {
+        const path = file.get_path();
+        if (path !== null && isAutofsPath(path))
+            return false;
         const parent = file.get_parent();
         if (!parent || file.query_file_type(Gio.FileQueryInfoFlags.NOFOLLOW_SYMLINKS, null) !== Gio.FileType.REGULAR)
             return mayRead(file, false, cancellable);
@@ -460,7 +469,7 @@ var GitStatus = class {
         const absolute = path => path ? GLib.build_filenamev([repo.root, path]) : repo.root;
         // The folder of a deleted one cannot be watched: GIO would look for it
         // every few seconds.
-        const isFolder = path => GLib.file_test(path, GLib.FileTest.IS_DIR);
+        const isFolder = path => path && !isAutofsPath(path) && GLib.file_test(path, GLib.FileTest.IS_DIR);
         const newFolders = [...repo.newFolders].filter(path =>
             !repo.status?.isIgnored(path) && isFolder(absolute(path)));
         repo.newFolders = new Set(newFolders);
@@ -532,8 +541,10 @@ var GitStatus = class {
         if (path !== null) {
             if (repo.status?.isIgnored(path) || !GitStatus._matters(repo, path))
                 return;
+            const createdPath = file.get_path();
             if (event === Gio.FileMonitorEvent.CREATED && repo.newFolders.size < MAX_WATCHED &&
-                GLib.file_test(file.get_path(), GLib.FileTest.IS_DIR))
+                createdPath && !isAutofsPath(createdPath) &&
+                GLib.file_test(createdPath, GLib.FileTest.IS_DIR))
                 repo.newFolders.add(path);
         }
         this._schedule(repo);

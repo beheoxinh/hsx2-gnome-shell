@@ -951,6 +951,7 @@ var DesktopManager = class {
         let atom = Gdk.Atom.intern('CLIPBOARD', false);
         let atom2 = Gdk.Atom.intern('x-special/gnome-copied-files', false);
         let clipboard = Gtk.Clipboard.get(atom);
+        const serial = this._clipboardSerial = (this._clipboardSerial ?? 0) + 1;
         this._isCut = false;
         this._clipboardFiles = null;
         /*
@@ -981,6 +982,8 @@ var DesktopManager = class {
          * the desktop context menu take ages to appear.
          */
         clipboard.request_contents(atom2, (clip, data) => {
+            if (serial !== this._clipboardSerial)
+                return;
             let contents = (data && data.get_data()) || null;
             if (contents && contents.length) {
                 this._setClipboardContent(
@@ -991,6 +994,8 @@ var DesktopManager = class {
             }
             // no binary nautilus data on the clipboard: fall back to text
             clip.request_text((clip2, text) => {
+                if (serial !== this._clipboardSerial)
+                    return;
                 if (text && !text.endsWith('\n')) {
                     text += '\n';
                 }
@@ -1763,7 +1768,10 @@ var DesktopManager = class {
     async _doPaste(files = this._clipboardFiles, isCut = this._isCut, folder = this._desktopDir) {
         if (!files?.length)
             return;
-
+        if (this._pasteInFlight)
+            return;
+        this._pasteInFlight = true;
+        try {
         const folderUri = folder.get_uri();
 
         if (Prefs.desktopSettings.get_boolean('use-native-progress')) {
@@ -1836,9 +1844,16 @@ var DesktopManager = class {
                 });
             }
         } catch (e) {
-            if (progressItem)
-                progressItem.setError(e.message);
+            if (progressItem) {
+                if (progressItem._endState === 'cancelled')
+                    progressItem.setCancelled();
+                else
+                    progressItem.setError(e.message);
+            }
             print(`Error during paste operation: ${e.message}\n${e.stack}`);
+        }
+        } finally {
+            this._pasteInFlight = false;
         }
     }
 
@@ -2547,8 +2562,9 @@ var DesktopManager = class {
             })
             .catch(e => {
                 if (progressItem._endState === 'cancelled')
-                    return;
-                progressItem.setError(e.message || String(e));
+                    progressItem.setCancelled();
+                else
+                    progressItem.setError(e.message || String(e));
                 this._refreshAfterOp(mode === 'trash' ? 'trash' : 'delete');
             });
     }
@@ -2694,6 +2710,10 @@ var DesktopManager = class {
     }
 
     async _emptyTrashWithCard() {
+        if (this._emptyTrashInFlight)
+            return;
+        this._emptyTrashInFlight = true;
+        try {
         /* Enumerate trash dirs (one per mount) asynchronously so a large trash
          * or slow GVFS mount never freezes the desktop UI, then remove each
          * entry with honest per-entry progress. Explicit Promise wrappers are
@@ -2770,7 +2790,7 @@ var DesktopManager = class {
         const progressItem = this.fileProgress.addOperation(
             `emptytrash_${Date.now()}`, 'EMPTY_TRASH', itemUris.length,
             _('Emptying Trash…'));
-        LocalFileOps.removeItemsWithProgress(itemUris, 'delete', progressItem, true)
+        await LocalFileOps.removeItemsWithProgress(itemUris, 'delete', progressItem, true)
             .then(success => {
                 /* false = helper already setCancelled(); never overwrite. */
                 if (success)
@@ -2779,10 +2799,14 @@ var DesktopManager = class {
             })
             .catch(e => {
                 if (progressItem._endState === 'cancelled')
-                    return;
-                progressItem.setError(e.message || String(e));
+                    progressItem.setCancelled();
+                else
+                    progressItem.setError(e.message || String(e));
                 this._refreshAfterOp('empty-trash');
             });
+        } finally {
+            this._emptyTrashInFlight = false;
+        }
     }
 
     _refreshAfterOp(_kind) {

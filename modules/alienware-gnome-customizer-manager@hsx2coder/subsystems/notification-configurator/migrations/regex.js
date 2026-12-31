@@ -1,3 +1,4 @@
+import Gio from 'gi://Gio';
 import { DEFAULT_THEME } from "../utils/constants.js";
 import { normalizeAction, normalizePosition, normalizeTheme, } from "../utils/normalize.js";
 import { NOTIFICATIONS_PER_SOURCE_DEFAULT, SettingsManager, } from "../utils/settings.js";
@@ -14,20 +15,34 @@ const OLD_KEYS = [
     "ignore-idle",
     "always-normal-urgency",
 ];
-export function migrateRegexSchema(currentSettings) {
+export function migrateRegexSchema(currentSettings, newSettings = Gio.Settings.new_full) {
     if (!shouldMigrate(currentSettings)) {
         return;
     }
-    const global = createGlobalConfiguration(currentSettings);
-    const patterns = createPatternConfigurations(currentSettings);
-    currentSettings.set_string("global", JSON.stringify(global));
-    currentSettings.set_string("patterns", JSON.stringify(patterns));
+    const values = [
+        ["global", JSON.stringify(createGlobalConfiguration(currentSettings))],
+        ["patterns", JSON.stringify(createPatternConfigurations(currentSettings))],
+    ];
+    // Delay is permanent on a settings instance. Use a separate instance so
+    // subsequent edits by the callers still write immediately.
+    const batch = newSettings(currentSettings.settings_schema, currentSettings.backend, currentSettings.path);
+    batch.delay();
+    try {
+        for (const [key, value] of values) {
+            if (!batch.set_string(key, value))
+                throw new Error(`Could not migrate notification configuration: ${key} is not writable`);
+        }
+        batch.apply();
+    } catch (error) {
+        batch.revert();
+        throw error;
+    }
 }
 function shouldMigrate(currentSettings) {
-    const globalConfig = safeParseObject(currentSettings.get_string("global"));
-    const patterns = safeParseArray(currentSettings.get_string("patterns"));
-    if ((globalConfig !== null && Object.keys(globalConfig).length > 0) ||
-        patterns.length > 0) {
+    // Effective values include non-empty V2 schema defaults. Any explicit V2
+    // value, even an empty list or one equal to the default, belongs to the user.
+    if (currentSettings.get_user_value("global") !== null ||
+        currentSettings.get_user_value("patterns") !== null) {
         return false;
     }
     for (const key of OLD_KEYS) {
@@ -87,6 +102,8 @@ function createPatternConfigurations(oldSettings) {
     const appThemes = safeParseObject(oldSettings.get_string("app-themes"));
     if (appThemes) {
         for (const [appName, legacyTheme] of Object.entries(appThemes)) {
+            if (!appName.trim() || !isRecord(legacyTheme))
+                continue;
             const matcher = { title: "", body: "", appName };
             const pattern = getOrCreatePattern(patternsByMatcher, matcher);
             pattern.overrides.colors = true;
@@ -99,11 +116,16 @@ function createPatternConfigurations(oldSettings) {
     }
     const blockList = safeParseArray(oldSettings.get_string("block-list"));
     for (const candidate of blockList) {
+        if (!isRecord(candidate))
+            continue;
         const matcher = {
             title: asString(candidate.title),
             body: asString(candidate.body),
             appName: asString(candidate.appName),
         };
+        // An empty matcher would turn malformed legacy data into a global filter.
+        if (!matcher.title.trim() && !matcher.body.trim() && !matcher.appName.trim())
+            continue;
         const pattern = getOrCreatePattern(patternsByMatcher, matcher);
         pattern.filtering.enabled = filteringEnabled;
         pattern.filtering.action = normalizeAction(candidate.action);
@@ -145,10 +167,13 @@ function buildMatcherKey(matcher) {
 function asString(value) {
     return typeof value === "string" ? value : "";
 }
+function isRecord(value) {
+    return value !== null && typeof value === "object" && !Array.isArray(value);
+}
 function safeParseObject(value) {
     try {
         const parsed = JSON.parse(value);
-        if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+        if (isRecord(parsed)) {
             return parsed;
         }
         return null;

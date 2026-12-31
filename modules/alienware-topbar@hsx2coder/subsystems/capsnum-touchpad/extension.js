@@ -362,9 +362,7 @@ const TouchpadToggle = GObject.registerClass({
     updateState(state) {
         switch (state) {
             case TouchpadState.Disabled:
-                this.lastDisabledState === TouchpadState.MouseOnly
-                    ? this.switchTo(TouchpadState.MouseOnly, true)
-                    : this.switchTo(TouchpadState.Disabled);
+                this.switchTo(TouchpadState.Disabled);
                 break;
             case TouchpadState.MouseOnly:
                 this.switchTo(TouchpadState.MouseOnly);

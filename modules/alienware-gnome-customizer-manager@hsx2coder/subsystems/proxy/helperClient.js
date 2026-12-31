@@ -46,7 +46,24 @@ async function run(argv, input = null, cancellable = null) {
     const proc = Gio.Subprocess.new(argv,
         Gio.SubprocessFlags.STDIN_PIPE | Gio.SubprocessFlags.STDOUT_PIPE |
         Gio.SubprocessFlags.STDERR_PIPE);
-    const [stdout, stderr] = await proc.communicate_utf8_async(input ?? '', cancellable);
+    const cancelId = cancellable?.connect(() => {
+        if (!proc.get_if_exited())
+            proc.force_exit();
+    });
+    let stdout, stderr;
+    try {
+        [stdout, stderr] = await proc.communicate_utf8_async(input ?? '', cancellable);
+    } catch (e) {
+        if (cancellable?.is_cancelled() ||
+            e?.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.CANCELLED))
+            throw new HelperError('Operation cancelled', {cancelled: true});
+        throw e;
+    } finally {
+        if (cancelId)
+            cancellable.disconnect(cancelId);
+    }
+    if (cancellable?.is_cancelled())
+        throw new HelperError('Operation cancelled', {cancelled: true});
     const status = proc.get_if_exited() ? proc.get_exit_status() : -1;
     if (status === 0)
         return stdout ?? '';
@@ -130,6 +147,8 @@ export async function testProfile(profile, password, cancellable = null) {
         const [ip, secs] = out.trim().split('\n');
         return {ip: ip.trim(), ms: Math.round(Number(secs) * 1000)};
     } catch (e) {
+        if (e.cancelled)
+            throw e;
         // curl: "curl: (7) Failed to connect ..." is the useful part
         const msg = e.detail?.replace(/^curl: \(\d+\)\s*/, '') || e.message;
         throw new HelperError(msg, {status: e.status, detail: e.detail});
@@ -158,6 +177,8 @@ export async function checkServer(profile, password, cancellable = null) {
         await testProfile(profile, password, cancellable);
         return null;
     } catch (e) {
+        if (e.cancelled)
+            throw e;
         if (e.status === CURL_MISSING)
             return null;  // cannot test: do not block
         // an HTTP proxy refusing the login answers CONNECT with 407 (exit 56)

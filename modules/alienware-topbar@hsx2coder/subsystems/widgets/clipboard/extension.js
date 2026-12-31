@@ -156,6 +156,8 @@ const ClipboardIndicator = GObject.registerClass({
     __imagePreviewOverlay = null;
     // Goes up with every clipboard change, whoever made it.
     _clipboardSerial = 0;
+    // Invalidates async image previews when the topbar content changes again.
+    _indicatorContentSerial = 0;
     // The file list an app (Nautilus) has on the clipboard, see _trackCopiedFiles().
     _copiedFiles = null;
     // While the paste button uses the clipboard: what to put back, see _pasteItem().
@@ -170,6 +172,11 @@ const ClipboardIndicator = GObject.registerClass({
         if (this._destroyed)
             return;
         this._destroyed = true;
+        if (this._abandonRead) {
+            const abandonRead = this._abandonRead;
+            this._abandonRead = null;
+            abandonRead(null);
+        }
         this._disconnectSettings();
         this._unbindShortcuts();
         this._returnClipboard();
@@ -290,6 +297,8 @@ const ClipboardIndicator = GObject.registerClass({
     }
 
     _updateIndicatorContent(entry) {
+        this._indicatorContentSerial = (this._indicatorContentSerial || 0) + 1;
+        const serial = this._indicatorContentSerial;
         if (this._destroyed || this.preventIndicatorUpdate || (TOPBAR_DISPLAY_MODE !== 1 && TOPBAR_DISPLAY_MODE !== 2)) {
             return;
         }
@@ -307,8 +316,9 @@ const ClipboardIndicator = GObject.registerClass({
                 this._buttonImgPreview.destroy_all_children();
                 this.registry.getEntryAsImage(entry).then(img => {
                     // The load can finish after a lock cycle destroyed the
-                    // button: set_child() on it hits a disposed actor.
-                    if (this._destroyed) {
+                    // button: set_child() on it hits a disposed actor. It can
+                    // also finish after newer topbar content replaced this one.
+                    if (this._destroyed || serial !== this._indicatorContentSerial) {
                         img.destroy();
                         return;
                     }
@@ -319,7 +329,7 @@ const ClipboardIndicator = GObject.registerClass({
                     if (this._imagePreviewTimeout) clearTimeout(this._imagePreviewTimeout);
                     this._imagePreviewTimeout = setTimeout(() => {
                         this._imagePreviewTimeout = null;
-                        if (this._destroyed) {
+                        if (this._destroyed || serial !== this._indicatorContentSerial) {
                             img.destroy();
                             return;
                         }
@@ -704,6 +714,7 @@ const ClipboardIndicator = GObject.registerClass({
     }
 
     _setEntryLabel (menuItem) {
+        const serial = (menuItem._labelLoadSerial = (menuItem._labelLoadSerial || 0) + 1);
         const { entry } = menuItem;
         if (entry.isText()) {
             menuItem.label.set_text(this._truncate(entry.getStringValue(), MAX_ENTRY_LENGTH));
@@ -712,7 +723,8 @@ const ClipboardIndicator = GObject.registerClass({
             this.registry.getEntryAsImage(entry).then(img => {
                 if (!img)
                     return;
-                if (this._destroyed || !this.clipItemsRadioGroup.includes(menuItem)) {
+                if (this._destroyed || !this.clipItemsRadioGroup.includes(menuItem) ||
+                    serial !== menuItem._labelLoadSerial) {
                     img.destroy();
                     return;
                 }
@@ -1746,13 +1758,17 @@ const ClipboardIndicator = GObject.registerClass({
 
             //update topbar
             this._updateTopbarLayout();
+            const serial = this._clipboardSerial;
             const content = await this._getClipboardContent(false);
             if (this._destroyed)
                 return;
             // Only what the history knows: a copy made in private mode or in an
-            // excluded app must not show up in the top bar.
-            this._updateIndicatorContent(content &&
-                this.clipItemsRadioGroup.find(item => item.entry.equals(content))?.entry);
+            // excluded app must not show up in the top bar. A newer clipboard
+            // selection while this read was pending owns the top bar now.
+            if (serial === this._clipboardSerial) {
+                this._updateIndicatorContent(content &&
+                    this.clipItemsRadioGroup.find(item => item.entry.equals(content))?.entry);
+            }
 
             // Bind or unbind shortcuts
             if (ENABLE_KEYBINDING)

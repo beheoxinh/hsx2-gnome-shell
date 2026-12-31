@@ -84,6 +84,9 @@ class DesktopEditor {
         this._actionRows = [];
         this._closePrompt = false;
         this._destroyed = false;
+        this._pendingAsks = new Set();
+        // Live validation is superseded by every edit; save validation is not.
+        this._saveCancel = new Gio.Cancellable();
         // What was on disk at the target when the editor opened, to notice
         // a save made elsewhere (prefs Hide, another editor) in between.
         this._targetTag = this._target ? D.fileTag(this._target) : null;
@@ -828,7 +831,7 @@ class DesktopEditor {
             title: 'Choose Icon',
             current: row.text.startsWith('/') ? row.text : '',
         });
-        if (path)
+        if (path && !this._destroyed)
             row.text = path;
     }
 
@@ -902,14 +905,26 @@ class DesktopEditor {
         }
         alert.default_response = defaultResponse;
         alert.close_response = responses[0][0];
+        // A destroyed parent may never deliver a dialog response.
+        let cancel;
         return new Promise(resolve => {
-            alert.choose(this.window, null, (a, res) => resolve(a.choose_finish(res)));
-        });
+            cancel = () => resolve('cancel');
+            this._pendingAsks.add(cancel);
+            alert.choose(this.window, null, (a, res) => {
+                if (this._destroyed)
+                    return;
+                try {
+                    resolve(a.choose_finish(res));
+                } catch {
+                    cancel();
+                }
+            });
+        }).finally(() => this._pendingAsks.delete(cancel));
     }
 
     /** Validate and write; resolves to the written path, or null. */
     async _save({close = true} = {}) {
-        if (this._saving)
+        if (this._saving || this._destroyed)
             return null;
         this._saving = true;
         this._saveBtn.sensitive = false;
@@ -928,13 +943,18 @@ class DesktopEditor {
                 throw new Error(`${missing.join(' and ')} cannot be empty`);
             const final = D.toText(kf);
 
-            const errors = await D.validate(final, id);
+            // Validation and either confirmation can outlive the input they
+            // refer to. Never overwrite or close over a newer draft.
+            const stale = () => this._destroyed || this._currentId() !== id || this._currentText() !== text;
+            const errors = await D.validate(final, id, this._saveCancel);
+            if (stale())
+                return null;
             if (errors.length) {
                 const r = await this._ask('The file has errors',
                     `${errors.slice(0, 8).join('\n')}\n\nGNOME may not show this launcher.`,
                     [['cancel', 'Keep Editing'], ['save', 'Save Anyway', Adw.ResponseAppearance.DESTRUCTIVE]],
                     'cancel');
-                if (r !== 'save')
+                if (r !== 'save' || stale())
                     return null;
             }
 
@@ -943,11 +963,13 @@ class DesktopEditor {
                     `${this._target} was changed or created by something else after this editor opened. Saving replaces that version.`,
                     [['cancel', 'Cancel'], ['save', 'Replace', Adw.ResponseAppearance.DESTRUCTIVE]],
                     'cancel');
-                if (r !== 'save')
+                if (r !== 'save' || stale())
                     return null;
             }
 
             const path = this._isNew ? D.create(id, final) : D.write(this._target, final);
+            if (this._destroyed)
+                return null;
             this._targetTag = D.fileTag(path);
             if (this._isNew) {
                 this._isNew = false;
@@ -959,11 +981,15 @@ class DesktopEditor {
             this._onSaved?.(path);
             saved = path;
         } catch (e) {
-            this._toast(e.message);
+            if (!this._destroyed)
+                this._toast(e.message);
         } finally {
             this._saving = false;
-            this._saveBtn.sensitive = true;
+            if (!this._destroyed)
+                this._saveBtn.sensitive = true;
         }
+        if (this._destroyed || this._dirty)
+            return null;
         // Only after _saving is cleared: _confirmClose() refuses to close
         // while a save is running, which kept the window open after Save.
         if (saved && close)
@@ -974,6 +1000,8 @@ class DesktopEditor {
     }
 
     async _openExternal(app) {
+        if (this._destroyed)
+            return;
         let target;
         if (this._dirty || this._isNew) {
             target = await this._save({close: false});
@@ -989,13 +1017,17 @@ class DesktopEditor {
             if (target !== this._srcPath)
                 this._onSaved?.(target);
         }
+        if (this._destroyed)
+            return;
         try {
             app.launch([Gio.File.new_for_path(target)], this.window.get_display().get_app_launch_context());
         } catch (e) {
-            this._toast(`Cannot start ${app.get_display_name()}: ${e.message}`);
+            if (!this._destroyed)
+                this._toast(`Cannot start ${app.get_display_name()}: ${e.message}`);
             return;
         }
-        this.window.close();
+        if (!this._destroyed)
+            this.window.close();
     }
 
     _confirmClose() {
@@ -1025,6 +1057,10 @@ class DesktopEditor {
 
     _cleanup() {
         this._destroyed = true;
+        this._saveCancel?.cancel();
+        for (const cancel of this._pendingAsks)
+            cancel();
+        this._pendingAsks.clear();
         if (this._validateId) {
             GLib.source_remove(this._validateId);
             this._validateId = 0;

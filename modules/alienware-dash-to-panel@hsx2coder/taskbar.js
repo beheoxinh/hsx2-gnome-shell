@@ -90,7 +90,7 @@ export function resetHotkeyAppNumbers() {
 }
 
 export const DASH_ANIMATION_TIME = 0.2 // Dash.DASH_ANIMATION_TIME is now private
-const DASH_ITEM_HOVER_TIMEOUT = 0.3 // Dash.DASH_ITEM_HOVER_TIMEOUT is now private
+const DASH_ITEM_HOVER_TIMEOUT = 300 // Dash.DASH_ITEM_HOVER_TIMEOUT is now private
 export const MIN_ICON_SIZE = 4
 const PINNED_DIVIDER_SIZE = 10
 const MIN_STACK_TRIGGER_SIZE = 40
@@ -700,6 +700,9 @@ export const Taskbar = class extends EventEmitter {
     this._timeoutsHandler = new Utils.TimeoutsHandler()
 
     this._labelShowing = false
+    this._labelShowingItem = null
+    this._labelTimeoutItem = null
+    this._resetHoverTimeoutItem = null
     this.fullScrollView = 0
 
     let isVertical = panel.geom.vertical
@@ -1536,6 +1539,21 @@ export const Taskbar = class extends EventEmitter {
     syncHandler.connect('sync-tooltip', () => {
       this._syncLabel(item, syncHandler)
     })
+
+    item.connect('destroy', () => {
+      if (this._labelTimeoutItem === item) {
+        this._labelTimeoutItem = null
+        this._timeoutsHandler.remove(T2)
+      }
+      if (this._resetHoverTimeoutItem === item) {
+        this._resetHoverTimeoutItem = null
+        this._timeoutsHandler.remove(T3)
+      }
+      if (this._labelShowingItem === item) {
+        this._labelShowingItem = null
+        this._labelShowing = false
+      }
+    })
   }
 
   _createAppItem(app, window, isLauncher, isDraggable = !SETTINGS.get_boolean('taskbar-locked')) {
@@ -1672,9 +1690,17 @@ export const Taskbar = class extends EventEmitter {
 
   _getTaskbarIcons(includeAnimated) {
     return this._box.get_children().filter(function (actor) {
-      // Watch each icon once: a C-side destroy then flips actor._isDestroyed,
-      // which is what _isSafeActor() reads.
-      if (actor) _watchDestroy(actor)
+      // Watch each icon and its delegate once: a C-side destroy then flips
+      // _isDestroyed, which is what _isSafeActor() reads.
+      if (actor) {
+        _watchDestroy(actor)
+        if (
+          actor._isDestroyed !== true &&
+          actor._destroyed !== true &&
+          actor.child
+        )
+          _watchDestroy(actor.child._delegate)
+      }
       return (
         actor &&
         actor._isDestroyed !== true &&
@@ -1701,6 +1727,7 @@ export const Taskbar = class extends EventEmitter {
     // When the menu closes, it calls sync_hover, which means
     // that the notify::hover handler does everything we need to.
     if (opened) {
+      this._labelTimeoutItem = null
       this._timeoutsHandler.remove(T2)
 
       item.hideLabel()
@@ -1731,26 +1758,38 @@ export const Taskbar = class extends EventEmitter {
       if (!this._timeoutsHandler.getId(T2)) {
         let timeout = this._labelShowing ? 0 : DASH_ITEM_HOVER_TIMEOUT
 
+        this._labelTimeoutItem = item
         this._timeoutsHandler.add([
           T2,
           timeout,
           () => {
+            if (this._labelTimeoutItem === item) this._labelTimeoutItem = null
+            if (!_isSafeActor(item)) return
             this._labelShowing = true
+            this._labelShowingItem = item
             item.showLabel()
           },
         ])
 
+        if (this._resetHoverTimeoutItem) this._resetHoverTimeoutItem = null
         this._timeoutsHandler.remove(T3)
       }
     } else {
+      this._labelTimeoutItem = null
       this._timeoutsHandler.remove(T2)
 
       item.hideLabel()
       if (this._labelShowing) {
+        this._resetHoverTimeoutItem = item
         this._timeoutsHandler.add([
           T3,
           DASH_ITEM_HOVER_TIMEOUT,
-          () => (this._labelShowing = false),
+          () => {
+            if (this._resetHoverTimeoutItem === item) this._resetHoverTimeoutItem = null
+            if (!_isSafeActor(item)) return
+            if (this._labelShowingItem === item) this._labelShowingItem = null
+            this._labelShowing = false
+          },
         ])
       }
     }
@@ -3127,7 +3166,13 @@ export const Taskbar = class extends EventEmitter {
     const miniIconSize = this._sizeStackTile(pill)
     const preview = hiddenDescriptors.slice(0, 4)
     const key =
-      preview.map((d) => d.app?.get_id?.() || d.id).join('|') +
+      preview
+        .map((d) => {
+          const appId = d.app?.get_id?.() || d.id
+          const windowId = d.window?.get_id?.() ?? d.id
+          return `${appId}:${windowId}`
+        })
+        .join('|') +
       ':' +
       miniIconSize
     pill._items = hiddenDescriptors.map((d) => ({
@@ -3193,6 +3238,8 @@ export const Taskbar = class extends EventEmitter {
     } else {
       pill.visible = false
       pill._items = []
+      pill._previewKey = ''
+      pill._grid.destroy_all_children()
       if (ownsFan) fan.close(false)
     }
   }

@@ -336,7 +336,7 @@ export class Registry {
                     if (!/^\d+$/.test(name) || referenced.has(name))
                         continue;
                     const mtime = info.get_modification_date_time();
-                    if (mtime && mtime.to_unix() * 1000000 >= startedAt)
+                    if (mtime && mtime.to_unix() >= Math.floor(startedAt / 1000000))
                         continue;
 
                     Gio.file_new_for_path(`${this.REGISTRY_DIR}/${name}`).delete_async(

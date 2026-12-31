@@ -166,6 +166,7 @@ var FileProgressManager = class {
 
     removeOperation() {
         if (this._item) {
+            this._clearOpHideTimer(this._item);
             this._item._destroy();
             this._item = null;
         }
@@ -189,8 +190,11 @@ var FileProgressManager = class {
          * as internal items so every card paints terminal state on click. */
         if (op && typeof op.requestCancel !== 'function') {
             op.requestCancel = () => {
-                if (op._finished)
+                if (op._finished || op._cancelling)
                     return;
+                const mgr = this;
+                mgr._stopPulse();
+                op._cancelling = true;
                 op._cancelledByUser = true;
                 try {
                     if (op._cancellable)
@@ -205,14 +209,12 @@ var FileProgressManager = class {
                 }
                 if (typeof op._fraction !== 'number')
                     op._fraction = 0;
-                op._finished = true;
                 op._endState = 'cancelled';
                 try {
                     op._primaryText = _('Cancelling…');
                 } catch (e) {
                 }
-                this._syncUI();
-                this._armHideTimerIfDone();
+                mgr._syncUI();
             };
         }
         if (!this._queue.includes(op))
@@ -222,6 +224,7 @@ var FileProgressManager = class {
     }
 
     unregisterExternal(op) {
+        this._clearOpHideTimer(op);
         const i = this._queue.indexOf(op);
         if (i >= 0)
             this._queue.splice(i, 1);
@@ -234,6 +237,7 @@ var FileProgressManager = class {
     _dismissOp(op) {
         if (!op || !op._finished)
             return;
+        this._clearOpHideTimer(op);
         try {
             if (typeof op._destroy === 'function' && !op._destroyed)
                 op._destroy();
@@ -430,11 +434,25 @@ var FileProgressManager = class {
         return cfg;
     }
 
+    _clearOpHideTimer(op) {
+        if (!op)
+            return;
+        const id = op._hideTimerId;
+        op._hideTimerId = 0;
+        if (id) {
+            try {
+                GLib.source_remove(id);
+            } catch (e) {
+            }
+        }
+    }
+
     /* Hide one finished op now: drop its card widgets, then the queue entry.
      * Running siblings are untouched — each card hides on its own delay. */
     _hideOpNow(op) {
         if (!op || !op._finished)
             return;
+        this._clearOpHideTimer(op);
         try {
             for (let b of this._bubbles) {
                 for (let child of b.list.get_children()) {
@@ -463,7 +481,10 @@ var FileProgressManager = class {
             const delay = this._hideDelayFor(op);
             if (!delay)
                 continue;
-            GLib.timeout_add(GLib.PRIORITY_DEFAULT, delay, () => {
+            let timerId = 0;
+            timerId = GLib.timeout_add(GLib.PRIORITY_DEFAULT, delay, () => {
+                if (op._hideTimerId === timerId)
+                    op._hideTimerId = 0;
                 try {
                     if (!op._hoverIn)
                         this._hideOpNow(op);
@@ -475,6 +496,7 @@ var FileProgressManager = class {
                 } catch (e) {}
                 return false;
             });
+            op._hideTimerId = timerId;
         }
         /* ponytail: no blanket timer. Each finished op already got its own
          * hide timer above; running ops never hide. Nothing left to arm. */
@@ -609,11 +631,11 @@ var FileProgressManager = class {
         const detailParts = [];
         if (op._secondaryText)
             detailParts.push(op._secondaryText);
-        const autoDetail = (typeof op._detailText === 'function' && op._detailText()) || '';
-        if (autoDetail && autoDetail !== op._secondaryText)
-            detailParts.push(autoDetail);
         const _cfgCard = this._bubbleConfig();
         const showRate = _cfgCard.showDetail && _cfgCard.showRate;
+        const autoDetail = (typeof op._detailText === 'function' && op._detailText(showRate)) || '';
+        if (autoDetail && autoDetail !== op._secondaryText)
+            detailParts.push(autoDetail);
         const detailText = _cfgCard.showDetail ? detailParts.join(' — ') : '';
         const detail = new Gtk.Label({
             label: detailText,
@@ -859,7 +881,9 @@ var FileProgressItem = class {
         this._secondaryText = null;
         this._fraction = null;
         this._finished = false;
+        this._cancelling = false;
         this._endState = null;
+        this._hideTimerId = 0;
         /* Detail tracking (Nautilus file-operations parity): byte counters +
          * monotonic start so each row can show "x / y — T left (R/s)". */
         this._doneBytes = 0;
@@ -883,7 +907,7 @@ var FileProgressItem = class {
         if (this._totalBytes > 0 && this._doneBytes >= 0) {
             const done = GLib.format_size(this._doneBytes);
             const total = GLib.format_size(this._totalBytes);
-            const extra = this._etaText();
+            const extra = this._etaText(showRate);
             return extra ? '%s / %s \u2014 %s'.replace('%s', done).replace('%s', total).replace('%s', extra) : '%s / %s'.replace('%s', done).replace('%s', total);
         }
         if (this._totalItems > 1 && this._completedItems >= 0)
@@ -891,7 +915,7 @@ var FileProgressItem = class {
         return this._secondaryText || '';
     }
 
-    _etaText() {
+    _etaText(showRate = true) {
         try {
             const now = GLib.get_monotonic_time();
             const elapsed = Math.max((now - this._startMono) / 1000000, 0.001);
@@ -902,8 +926,9 @@ var FileProgressItem = class {
             const left = this._totalBytes > this._doneBytes
                 ? (this._totalBytes - this._doneBytes) / Math.max(rate, 1)
                 : 0;
-            return _('%s left').replace('%s', this._formatDuration(left)) +
-                showRate ? ' (%s/s)'.replace('%s', GLib.format_size(Math.round(rate))) : '';
+            const base = _('%s left').replace('%s', this._formatDuration(left));
+            return base +
+                (showRate ? ' (%s/s)'.replace('%s', GLib.format_size(Math.round(rate))) : '');
         } catch (e) {
             return null;
         }
@@ -959,6 +984,7 @@ var FileProgressItem = class {
         const mgr = this._manager;
         mgr._stopPulse();
         this._fraction = 1.0;
+        this._cancelling = false;
         this._finished = true;
         this._endState = 'done';
         mgr._syncUI();
@@ -970,6 +996,7 @@ var FileProgressItem = class {
         const mgr = this._manager;
         mgr._stopPulse();
         this._fraction = 0;
+        this._cancelling = false;
         this._finished = true;
         this._endState = 'error';
         this._primaryText = message || _('Error');
@@ -978,14 +1005,15 @@ var FileProgressItem = class {
     }
 
     /* Immediate cancel feedback (Nautilus parity): freeze the bar and flip
-     * the row/pill to a terminal "Cancelling…" state the moment the user hits
-     * cancel — never spin until the async op happens to unwind. Idempotent:
-     * the caller's later setCancelled()/setError() finalizes it. */
+     * the row/pill to an in-progress "Cancelling…" state the moment the user
+     * hits cancel — never spin until the async op happens to unwind. The
+     * caller's later setCancelled()/setError() finalizes it. */
     requestCancel() {
-        if (this._finished)
+        if (this._finished || this._cancelling)
             return;
         const mgr = this._manager;
         mgr._stopPulse();
+        this._cancelling = true;
         this._cancelledByUser = true;
         try {
             this._cancellable.cancel();
@@ -998,11 +1026,9 @@ var FileProgressItem = class {
             }
         }
         this._fraction = typeof this._fraction === 'number' ? this._fraction : 0;
-        this._finished = true;
         this._endState = 'cancelled';
         this._primaryText = _('Cancelling…');
         mgr._syncUI();
-        mgr._armHideTimerIfDone();
     }
 
     setCancelled(message) {
@@ -1023,6 +1049,7 @@ var FileProgressItem = class {
             return;
         }
         this._fraction = 0;
+        this._cancelling = false;
         this._finished = true;
         this._endState = 'cancelled';
         this._primaryText = message || _('Cancelled');
@@ -1048,6 +1075,8 @@ var FileProgressItem = class {
     _destroy() {
         if (this._destroyed) return;
         this._destroyed = true;
+        if (this._manager && typeof this._manager._clearOpHideTimer === 'function')
+            this._manager._clearOpHideTimer(this);
         const q = this._manager._queue;
         const i = q.indexOf(this);
         if (i >= 0)

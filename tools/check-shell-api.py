@@ -40,7 +40,7 @@ def typelib_dirs():
 
 
 def load_known():
-    """class name -> set of method names, for the namespaces we use from gi://"""
+    """Map each GI namespace and type to its directly callable static members."""
     dirs = typelib_dirs()
     if not dirs:
         return None
@@ -71,15 +71,14 @@ def load_known():
                     name = elem.get('name')
                     if not name:
                         continue
-                    methods = set()
-                    # direct children only, so a nested FooClass does not leak
-                    for child in elem:
-                        ctag = child.tag.rsplit('}', 1)[-1]
-                        if ctag in ('method', 'function', 'property',
-                                    'signal', 'field'):
-                            methods.add(child.get('name'))
-                    methods.update(('new', 'copy'))
-                    classes[name] = methods
+                    # CALL matches Namespace.Type.member(), not instance.member().
+                    # Only direct GIR functions and constructors are static;
+                    # e.g. a nested FooClass must not donate members to Foo.
+                    classes[name] = {
+                        child.get('name') for child in elem
+                        if child.tag.rsplit('}', 1)[-1] in ('constructor', 'function')
+                        and child.get('name')
+                    }
             known[ns] = classes
             break
     return known or None
@@ -211,7 +210,7 @@ def main():
                 classes = known.get(NS.get(ns))
                 if not classes or cls not in classes:
                     continue
-                if meth not in classes[cls] and meth not in ('get', 'set', 'vfunc'):
+                if meth not in classes[cls]:
                     line = text[:m.start()].count('\n') + 1
                     problems.append(f'{path}:{line}: {ns}.{cls}.{meth}() '
                                     f'is not in the {ns} typelib')

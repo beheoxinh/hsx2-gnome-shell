@@ -1355,9 +1355,9 @@ export class TrayFanController {
 
         // a pinned icon put into the fan is not pinned any more
         if (intoFan && this._planItems([icon])[0].pinned) {
-            const {id, title} = icon.matchTarget;
             this._settings.set_strv('tray-fan-pinned', this._settings
-                .get_strv('tray-fan-pinned').filter(p => p !== id && p !== title));
+                .get_strv('tray-fan-pinned')
+                .filter(p => !isHiddenIndicator([p], icon.matchTarget)));
         }
         this._settings.set_strv('tray-icon-order', mergeOrder(
             this._keys(moveItem(icons, from, to)),

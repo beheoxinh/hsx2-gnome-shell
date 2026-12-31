@@ -5,6 +5,7 @@ import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
 
 import {isHelperCmdline, METRICS_HEADER, parseStatusFields} from '../lib/metrics.js';
+import {Thumbnails} from '../lib/filePicker/thumbnails.js';
 import {getGuardStats, logWarn} from '../lib/guard.js';
 
 function assert(cond, msg) {
@@ -23,6 +24,107 @@ const ROOT = GLib.path_get_dirname(GLib.path_get_dirname(
 function readText(rel) {
     const [, bytes] = GLib.file_get_contents(GLib.build_filenamev([ROOT, rel]));
     return new TextDecoder().decode(bytes);
+}
+
+// Shell imports are unavailable headlessly. Exercise the actual disable method
+// with independent panel actors, not just the primary panelBox.
+function checkPanelRecovery(source) {
+    const method = source.match(/^    disable\(\) \{[\s\S]*?^    \}/m)?.[0];
+    assert(method, 'missing suite disable()');
+    const noop = () => {};
+    const immediate = fn => fn();
+    const panelBox = {opacity: 0, remove_transition: noop};
+    const deps = {
+        Main: {layoutManager: {panelBox}}, isLockAnimating: () => true,
+        setLoginBuilding: noop, setSuiteActive: noop, setRebuildPending: noop,
+        withChromeUnmapped: immediate, withBatchedUiClasses: immediate,
+        LockChromeFade: class { start() {} },
+    };
+    const disable = new Function(...Object.keys(deps), `return {${method}}.disable;`)(...Object.values(deps));
+    for (const building of [true, false]) {
+        const otherPanel = {opacity: 0, remove_transition: noop};
+        panelBox.opacity = 0;
+        const suite = {
+            _building: building, _loginPanelHidden: true, _loaded: new Map([['panel', {}]]),
+            _inFlightModules: new Map(), _signalIds: [], _isLockedState: () => true,
+            _collectPanelActors: () => [panelBox, otherPanel],
+            _stopWaitingForSession: noop, _stopWaitingForOverview: noop, _removeLoginHideWatcher: noop,
+            _endBuild: noop, _releaseUiBatch: noop, _teardown: noop,
+        };
+        disable.call(suite);
+        assert(!suite._loginPanelHidden, 'disable must release the cold-login hide');
+        for (const actor of [panelBox, otherPanel])
+            assertEqual(actor.opacity, building ? 255 : 0,
+                building ? 'cancelled login must restore every panel' : 'parked fade owns the reveal');
+    }
+}
+
+// Leave all workers busy; no real thumbnailer or files are involved.
+async function checkThumbnailCleanup() {
+    const queue = new Thumbnails();
+    const running = new Set();
+    queue._make = ({uri}) => {
+        running.add(uri);
+        return new Promise(() => {});
+    };
+    const uriOf = id => `file:///mock/${id}`;
+    const info = id => ({
+        get_attribute_object: () => ({get_uri: () => uriOf(id), get_path: () => null}),
+        get_modification_date_time: () => null,
+        has_attribute: () => false,
+    });
+    const requests = Array.from({length: 1001}, (_, i) => queue.request(info(i)));
+    const last = requests.at(-1);
+    assert(queue._known.size > 0 && queue._known.size <= 1000, 'thumbnail cache must stay bounded');
+    assertEqual(queue.request(info(1000)), last, 'duplicate requests share the cached promise');
+    const waiting = requests.filter((_, i) => !running.has(uriOf(i)));
+    assert(waiting.length > 1, 'fixture must have waiting jobs');
+    queue.destroy();
+    assertEqual(queue._known.size, 0, 'destroy drops cached promises');
+    assertEqual(queue._queue.length, 0, 'destroy drains the queue');
+    // Race against an already settled promise so a broken destroy fails instead of hanging.
+    for (const request of waiting)
+        assertEqual(await Promise.race([request, Promise.resolve('pending')]), null, 'queued request settles on destroy');
+}
+
+function checkGcmCleanup(source) {
+    // Keep the full class so close() and the private originals table are real.
+    const display = {};
+    const API = new Function('global', 'logError',
+        `${source.slice(source.indexOf('const XY_POSITION')).replace('export class API', 'class API')}\nreturn API;`)(
+        {display}, error => { throw error; });
+    const styles = new Set();
+    const uiGroup = {
+        add_style_class_name: name => styles.add(name),
+        remove_style_class_name: name => styles.delete(name),
+        has_style_class_name: name => styles.has(name),
+    };
+    class ThumbnailsBox { _updateShouldShow() {} }
+    const original = ThumbnailsBox.prototype._updateShouldShow;
+    const signals = [];
+    const api = new API({
+        Main: {layoutManager: {uiGroup}}, WorkspaceThumbnail: {ThumbnailsBox},
+        GObject: {
+            signal_handler_find: (target, {signalId}) => target === display && signalId === 'overlay-key' ? 17 : 0,
+            signal_handler_block: (target, id) => signals.push(['block', target, id]),
+            signal_handler_unblock: (target, id) => signals.push(['unblock', target, id]),
+        },
+    }, 50);
+    api.open();
+    api.workspaceSwitcherHide();
+    assert(!api.isWorkspaceSwitcherVisible(), 'switcher must be hidden before close');
+    assert(ThumbnailsBox.prototype._updateShouldShow !== original, 'hide must install an override');
+    api.blockOverlayKey();
+    api.blockOverlayKey();
+    assertEqual(signals.length, 1, 'overlay-key must be blocked only once');
+    api.close();
+    assertEqual(ThumbnailsBox.prototype._updateShouldShow, original, 'close restores the hidden switcher');
+    assertEqual(signals.length, 2, 'close must unblock exactly once');
+    for (const [i, action] of ['block', 'unblock'].entries()) {
+        assertEqual(signals[i][0], action);
+        assertEqual(signals[i][1], display);
+        assertEqual(signals[i][2], 17);
+    }
 }
 
 export function tests() {
@@ -66,10 +168,9 @@ export function tests() {
             assertEqual(after, before + 1, 'totalErrors increments by 1');
         }],
 
-        ['core & filePicker: iterator FD cleanup, destroyed guards, and cold-login opacity recovery', () => {
+        ['core & filePicker: iterator FD cleanup, destroyed guards, and cold-login opacity recovery', async () => {
             const extSrc = readText('extension.js');
-            assert(extSrc.includes('if (willParkFade) {\n                Main.layoutManager.panelBox.opacity = 255;'),
-                'extension.js restores panelBox.opacity if cold-login build is cancelled');
+            checkPanelRecovery(extSrc);
             assert(extSrc.includes('delete this.DesktopIconsUsableArea;'),
                 'extension.js deletes DesktopIconsUsableArea when DING fails to enable');
 
@@ -77,9 +178,7 @@ export function tests() {
             assert(filesSrc.includes('finally {') && filesSrc.includes('iterator.close_async'),
                 'filePicker/files.js closes directory enumerator in finally block');
 
-            const thumbSrc = readText('lib/filePicker/thumbnails.js');
-            assert(thumbSrc.includes('MAX_KNOWN') && thumbSrc.includes('job.resolve(null)'),
-                'filePicker/thumbnails.js caps _known cache and resolves queued jobs on destroy');
+            await checkThumbnailCleanup();
 
             const metaSrc = readText('lib/filePicker/metadata.js');
             assert(metaSrc.includes('job.resolve(null)'),
@@ -99,13 +198,7 @@ export function tests() {
 
         ['GCM: API prototype/overlay-key cleanup, ProxyToggle item reuse, ThemesManager & QuickSettings safety', () => {
             const apiSrc = readText('modules/alienware-gnome-customizer-manager@hsx2coder/lib/API.js');
-            assert(apiSrc.includes('this.workspaceSwitcherShouldShowSetDefault();') &&
-                apiSrc.includes('this.unblockOverlayKey();'),
-                'GCM API.close() restores ThumbnailsBox and overlay-key');
-            assert(apiSrc.includes('if (this._overlayKeyOldSignalId) {\n            return;\n        }'),
-                'blockOverlayKey() is idempotent and never double-blocks');
-            assert(!apiSrc.includes('!this.isWorkspaceSwitcherVisible()) {\n            return;\n        }\n\n        let ThumbnailsBoxProto'),
-                'workspaceSwitcherShouldShowSetDefault() restores even while workspace switcher is hidden');
+            checkGcmCleanup(apiSrc);
 
             const proxySrc = readText('modules/alienware-gnome-customizer-manager@hsx2coder/subsystems/proxy/indicator.js');
             assert(proxySrc.includes('this._profileItems') && proxySrc.includes('if (sameOrder)'),
