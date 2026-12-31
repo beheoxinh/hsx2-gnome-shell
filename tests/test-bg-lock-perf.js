@@ -16,6 +16,8 @@ import {
     isHardwareDecoderName,
     isSoftwareDecoderName,
     rendererGpuEnv,
+    selectHomeMonitor,
+    unionArea,
 } from '../lib/liveWallpaper/media.js';
 
 function readText(relPath) {
@@ -225,6 +227,70 @@ export function run({assert, assertEqual}) {
             assert(missing.issues.some(i => i.id === 'gtk4_sink' && i.severity === 'error'), 'missing sink flagged');
             assert(isMissingDepError('GStreamer is missing gtk4paintablesink or playbin'), 'missing dep detector matches');
         }],
+        ['media: unionArea computes exact clipped rectangle union for tiled and overlapping windows', () => {
+            const bounds = {x: 3840, y: 28, width: 1920, height: 1124};
+            assertEqual(unionArea([], bounds), 0, 'empty rects');
+            // Two side-by-side half-tiled windows cover 100% of the monitor work area
+            const tiled = [
+                {x: 3840, y: 28, width: 960, height: 1124},
+                {x: 4800, y: 28, width: 960, height: 1124},
+            ];
+            assertEqual(unionArea(tiled, bounds), 1920 * 1124, 'two tiled halves = 100%');
+            // Three overlapping floating windows stacked in the center do NOT double-count
+            const stacked = [
+                {x: 4000, y: 100, width: 600, height: 400},
+                {x: 4000, y: 100, width: 600, height: 400},
+                {x: 4100, y: 150, width: 600, height: 400},
+            ];
+            const area = unionArea(stacked, bounds);
+            assert(area > 600 * 400 && area < 2 * 600 * 400, `stacked union bounded (${area})`);
+        }],
+        ['media: selectHomeMonitor keeps each monitor entry on its own monitor and re-seats shared entries away from covered monitors', () => {
+            const monitors = [
+                {index: 0, width: 1920, height: 1080, scale: 1.0},   // middle HDMI-1
+                {index: 1, width: 1920, height: 1200, scale: 1.333}, // right eDP-1 (high DPI)
+                {index: 2, width: 1920, height: 1200, scale: 1.0},   // left DP-1 (same logical size!)
+            ];
+            // 1) Left monitor's own wallpaper MUST stay on left monitor (2), NEVER stolen by higher-scale right monitor (1)
+            const leftOnly = selectHomeMonitor(monitors, 1920, 1200, {
+                layerMonitors: new Set([2]),
+                coverage: ['none', 'none', 'none'],
+                overlap: [0, 0, 0],
+            });
+            assertEqual(leftOnly.index, 2, 'left monitor entry stays on left monitor 2');
+
+            // 2) Right monitor's own wallpaper stays on right monitor (1)
+            const rightOnly = selectHomeMonitor(monitors, 1920, 1200, {
+                layerMonitors: new Set([1]),
+                coverage: ['none', 'none', 'none'],
+                overlap: [0, 0, 0],
+            });
+            assertEqual(rightOnly.index, 1, 'right monitor entry stays on right monitor 1');
+
+            // 3) Shared wallpaper across right (1) + left (2): both clear -> picks sharper right monitor (1)
+            const sharedClear = selectHomeMonitor(monitors, 1920, 1200, {
+                layerMonitors: new Set([1, 2]),
+                coverage: ['none', 'none', 'none'],
+                overlap: [0, 0, 0],
+            });
+            assertEqual(sharedClear.index, 1, 'shared uncovered prefers higher scale monitor 1');
+
+            // 4) Shared wallpaper when right (1) is maximized -> re-seats to uncovered left monitor (2)
+            const sharedRightMax = selectHomeMonitor(monitors, 1920, 1200, {
+                layerMonitors: new Set([1, 2]),
+                coverage: ['none', 'maximized', 'none'],
+                overlap: [0, 1.0, 0],
+            });
+            assertEqual(sharedRightMax.index, 2, 'shared entry moves to uncovered left monitor 2 when right is maximized');
+
+            // 5) Shared wallpaper when right (1) is 100% covered by tiled non-maximized windows -> re-seats to left (2)
+            const sharedRightTiled = selectHomeMonitor(monitors, 1920, 1200, {
+                layerMonitors: new Set([1, 2]),
+                coverage: ['none', 'none', 'none'],
+                overlap: [0, 0.99, 0.2],
+            });
+            assertEqual(sharedRightTiled.index, 2, 'shared entry moves to uncovered left monitor 2 when right is occluded by tiled windows');
+        }],
         ['hub: connects window monitor-crossing and destroy signals, checks borderless fullscreen, applies GPU env, and notifies on missing deps', () => {
             assert(hubSrc.includes("this._connect(global.display, 'window-entered-monitor', sync)"), 'window-entered-monitor connected');
             assert(hubSrc.includes("this._connect(global.display, 'window-left-monitor', sync)"), 'window-left-monitor connected');
@@ -235,6 +301,8 @@ export function run({assert, assertEqual}) {
             assert(hubSrc.includes("launcher.unsetenv('OBS_VKCAPTURE')"), 'OBS_VKCAPTURE unset on renderer');
             assert(hubSrc.includes('isMissingDepError(message)') && hubSrc.includes('Main.notify('),
                 'hub shows one-shot notification on missing dependency');
+            assert(hubSrc.includes('selectHomeMonitor(') && hubSrc.includes('move_to_monitor(monitor.index)'),
+                'hub uses selectHomeMonitor and explicit move_to_monitor to prevent cross-monitor occlusion freezes');
         }],
         ['renderer & transcode: pauses GIF decode when paused, triggers GC, runs Gtk.init before Gst.init, and auto-caches SW-decoded videos as VP9', () => {
             assert(rendererSrc.includes('this._pauseGif()') && rendererSrc.includes('this._resumeGif()'),
