@@ -8,6 +8,7 @@ import {QuickMenuToggle, SystemIndicator} from 'resource:///org/gnome/shell/ui/q
 import {DisplayController} from './controller.js';
 import {DisplaySwitcher} from './switcher.js';
 import {DisplayConfigTransport} from './transport.js';
+import {watchDisplayConfirmation} from './confirmation.js';
 
 const DisplayToggle = GObject.registerClass(
 class AlienwareDisplayToggle extends QuickMenuToggle {
@@ -21,6 +22,12 @@ class AlienwareDisplayToggle extends QuickMenuToggle {
         this._modeIds = [];
         this.menu.addMenuItem(this._modes);
         this.menu.addMenuItem(new PopupMenu.PopupSeparatorMenuItem());
+        this._outputs = new PopupMenu.PopupMenuSection();
+        this._outputItems = new Map();
+        this._outputIds = [];
+        this._syncingOutputs = false;
+        this.menu.addMenuItem(this._outputs);
+        this.menu.addMenuItem(new PopupMenu.PopupSeparatorMenuItem());
         this.menu.addSettingsAction('Display Settings…', 'gnome-display-panel.desktop');
         this.connect('destroy', () => {
             // QuickSettingsMenu reparents this actor into its overlay.
@@ -28,11 +35,13 @@ class AlienwareDisplayToggle extends QuickMenuToggle {
             this.menu = null;
             this._modeItems.clear();
             this._modeIds = [];
+            this._outputItems.clear();
+            this._outputIds = [];
             this._select = null;
         });
     }
 
-    setState({modes, current, available, busy = false}) {
+    setState({modes, current, available, busy = false, displays = [], modeAvailable = available}) {
         this.subtitle = current?.title ?? (available ? 'Custom Layout' : 'Single Display');
         this.icon_name = current?.icon ?? 'video-display-symbolic';
         this.checked = current !== null;
@@ -70,7 +79,35 @@ class AlienwareDisplayToggle extends QuickMenuToggle {
                 item.add_style_class_name('hsx2-display-mode-current');
             else
                 item.remove_style_class_name?.('hsx2-display-mode-current');
-            item.setSensitive(available);
+            item.setSensitive(available && modeAvailable && !busy);
+        }
+        const ids = displays.map(d => d.connector);
+        if (ids.length !== this._outputIds.length || ids.some((id,i) => id !== this._outputIds[i])) {
+            this._outputs.removeAll();
+            this._outputItems.clear();
+            this._outputIds = ids;
+            for (const output of displays) {
+                const item = new PopupMenu.PopupSwitchMenuItem(output.title, output.enabled);
+                item.connect('toggled', (_item, enabled) => {
+                    if (!this._syncingOutputs && this._outputItems.get(output.connector) === item)
+                        this._select?.({connector: output.connector, enabled});
+                });
+                this._outputs.addMenuItem(item);
+                this._outputItems.set(output.connector, item);
+            }
+        }
+        this._syncingOutputs = true;
+        try {
+            for (const output of displays) {
+                const item = this._outputItems.get(output.connector);
+                const title = `${output.title}${output.primary ? ' — Primary' : ''}${output.enabled && !output.sensitive ? ' — Keep one display enabled' : ''}`;
+                if (item.label.text !== title)
+                    item.label.text = title;
+                item.setToggleState(output.enabled);
+                item.setSensitive(available && !busy && output.sensitive);
+            }
+        } finally {
+            this._syncingOutputs = false;
         }
     }
 });
@@ -97,5 +134,8 @@ export function createDisplayController(settings) {
             createView: createDisplayView,
             closeMenu: () => Main.panel.closeQuickSettings(),
             notifyError: e => Main.notifyError('Cannot switch display mode', e.message),
-        }, new DisplaySwitcher(settings, new DisplayConfigTransport()));
+        }, new DisplaySwitcher(settings, new DisplayConfigTransport(undefined, {
+            watchConfirmation: () => watchDisplayConfirmation(global.window_manager, Main.layoutManager.modalDialogGroup),
+            isSessionActive: () => !Main.sessionMode.isLocked && !Main.screenShield.active,
+        })));
 }

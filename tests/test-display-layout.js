@@ -40,7 +40,7 @@ export function run({assert, assertEqual}) {
             assertEqual(plan.logicals.length, 1);
             equal(plan.logicals[0].slice(0, 5), [0, 0, 4 / 3, 0, true]);
             equal(plan.logicals[0][5].map(m => m.slice(0, 2)),
-                [['eDP-1', '1080-240'], ['HDMI-1', '1080-60']]);
+                [['eDP-1', '1080-60'], ['HDMI-1', '1080-60']]);
             assertEqual(plan.logicals[0][5][1][2]['color-mode'], 2);
             assertEqual(plan.logicals[0][5][0][2].underscanning, false);
             assertEqual(plan.properties['layout-mode'], 1);

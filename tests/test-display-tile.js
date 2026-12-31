@@ -14,7 +14,7 @@ class Actor {
     }
 
     connect(signal, callback) { this.signals.set(signal, callback); }
-    emit(signal) { this.signals.get(signal)?.(); }
+    emit(signal, ...args) { this.signals.get(signal)?.(this, ...args); }
     destroy() {
         this.emit('destroy');
         this.destroyed = true;
@@ -56,6 +56,10 @@ function fixture() {
         PopupSeparatorMenuItem: Actor,
         PopupMenuItem: class extends Actor {
             constructor(title) { super({title}); }
+        },
+        PopupSwitchMenuItem: class extends Actor {
+            constructor(title, state) { super({title, state}); this.label={text:title}; }
+            setToggleState(value) { if(this.state!==value){this.state=value;this.emit('toggled',value);} }
         },
         Ornament: {CHECK: 'check', NONE: 'none'},
     };
@@ -182,6 +186,32 @@ export function run({assert, assertEqual}) {
             assertEqual(f.tile.menu.items[0].items[0], mirrorItem, 'mirror item still reused on selection update');
             assert(mirrorItem.styleClasses.has('hsx2-display-mode-current'), 'new current gets green class');
             assert(!extendItem.styleClasses.has('hsx2-display-mode-current'), 'previous current loses green class');
+        }],
+        ['unit: output switches show actual state, guard last output, suppress sync callbacks and reuse rows', () => {
+            const f=fixture();const displays=[
+                {connector:'eDP-1',title:'Built-in · eDP-1',enabled:false,sensitive:true,primary:false},
+                {connector:'HDMI-1',title:'Acer · HDMI-1',enabled:true,sensitive:false,primary:true},
+                {connector:'DP-1',title:'RTK · DP-1',enabled:false,sensitive:true,primary:false}];
+            f.view.setState({...state,displays,modeAvailable:false});
+            const section=f.tile.menu.items[2];assertEqual(section.items.length,3);
+            assertEqual(section.items[1].state,true);assertEqual(section.items[1].sensitive,false);
+            assert(section.items[1].label.text.includes('Primary'));
+            section.items[0].setToggleState(true);
+            assertEqual(f.selected[0].connector,'eDP-1');assertEqual(f.selected[0].enabled,true);
+            const row=section.items[0];
+            f.view.setState({...state,displays,busy:true,available:false,modeAvailable:false});
+            assertEqual(section.items[0],row);assertEqual(row.state,false);
+            assertEqual(f.selected.length,1,'programmatic update must not trigger switch');
+            assert(section.items.every(i=>!i.sensitive));
+        }],
+        ['unit: hotplug replaces output rows but stale disposed switch callbacks cannot change displays', () => {
+            const f=fixture();
+            const outputs=[{connector:'DP-1',title:'RTK',enabled:true,sensitive:true}];
+            f.view.setState({...state,displays:outputs});
+            const stale=f.tile.menu.items[2].items[0];
+            f.view.setState({...state,displays:[]});
+            stale.emit('toggled',false);
+            assertEqual(f.selected.length,0);
         }],
         ['unit: destroying a view destroys its detached submenu, tile and indicator', () => {
             const f = fixture();

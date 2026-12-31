@@ -1,3 +1,5 @@
+import {controlsState} from './controls.js';
+
 function modeFromTopology(manager) {
     const logicals = manager.get_logical_monitors?.();
     if (!logicals?.length)
@@ -61,6 +63,7 @@ export class DisplayController {
     #switcher;
     #request = null;
     #generation = 0;
+    #connectors = '';
 
     constructor(settings, manager, types, ui, switcher) {
         this.#settings = settings;
@@ -75,10 +78,26 @@ export class DisplayController {
             return;
         this.#settingsId = this.#settings.connect('changed::quick-settings-displays',
             () => this.#sync());
+        this.#monitorId = this.#manager.connect('monitors-changed', () => {
+            const connectors = this.#manager.get_monitors?.().map(m => m.get_connector()).sort().join('|') ?? '';
+            if (connectors !== this.#connectors) {
+                this.#connectors = connectors;
+                this.#switcher.cancel();
+                this.#request = null;
+            }
+            this.refresh();
+            this.#rememberLayout();
+            this.#reconcile();
+        });
+        this.#connectors = this.#manager.get_monitors?.().map(m => m.get_connector()).sort().join('|') ?? '';
         this.#sync();
+        this.#reconcile();
     }
 
     stop() {
+        if (this.#monitorId)
+            this.#manager.disconnect(this.#monitorId);
+        this.#monitorId = 0;
         if (this.#settingsId)
             this.#settings.disconnect(this.#settingsId);
         this.#settingsId = 0;
@@ -88,6 +107,7 @@ export class DisplayController {
     #sync() {
         if (!this.#settings.get_boolean('quick-settings-displays')) {
             this.#destroyView();
+            this.#reconcile();
             return;
         }
         if (!this.#view) {
@@ -96,10 +116,6 @@ export class DisplayController {
                 if (generation === this.#generation)
                     return this.select(id);
                 return undefined;
-            });
-            this.#monitorId = this.#manager.connect('monitors-changed', () => {
-                this.refresh();
-                this.#rememberLayout();
             });
             this.#rememberLayout();
         }
@@ -116,20 +132,32 @@ export class DisplayController {
         });
     }
 
+    #reconcile() {
+        if (!this.#settingsId || this.#request)
+            return;
+        const generation = this.#generation;
+        this.#switcher.reconcile().catch(e => {
+            if (this.#settingsId && generation === this.#generation)
+                this.#ui.notifyError(e);
+        });
+    }
+
     #destroyView() {
         this.#generation++;
         this.#switcher.cancel();
         this.#request = null;
-        if (this.#monitorId)
-            this.#manager.disconnect(this.#monitorId);
-        this.#monitorId = 0;
         this.#view?.destroy();
         this.#view = null;
     }
 
+    #state() {
+        const native = displayState(this.#manager, this.#types);
+        return this.#manager.get_monitors ? controlsState(this.#manager, native) : native;
+    }
+
     refresh() {
         if (this.#view) {
-            const state = displayState(this.#manager, this.#types);
+            const state = this.#state();
             this.#view.setState({...state, busy: this.#request !== null,
                 available: state.available && this.#request === null});
         }
@@ -139,10 +167,18 @@ export class DisplayController {
         if (!this.#view || !this.#settingsId || this.#request)
             return;
         // Re-read capabilities: a connector can disappear while the menu is open.
-        const state = displayState(this.#manager, this.#types);
-        const mode = state.modes.find(candidate => candidate.id === id);
-        if (!state.available || !mode || mode === state.current)
-            return;
+        const state = this.#state();
+        if (typeof id === 'object' && id !== null) {
+            const output = state.displays?.find(d => d.connector === id.connector);
+            if (!state.available || !output?.sensitive || typeof id.enabled !== 'boolean' || output.enabled === id.enabled) {
+                this.refresh();
+                return;
+            }
+        } else {
+            const mode = state.modes.find(candidate => candidate.id === id);
+            if (!state.available || state.modeAvailable === false || !mode || mode === state.current)
+                return;
+        }
         const request = {};
         this.#request = request;
         this.refresh();

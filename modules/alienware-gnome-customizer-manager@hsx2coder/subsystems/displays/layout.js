@@ -45,7 +45,7 @@ export function captureExtend(state) {
         layoutMode: state[3]['layout-mode'] ?? 1, logicals};
 }
 
-function validProfile(state, profile) {
+export function validProfile(state, profile) {
     const monitors = available(state);
     if (profile?.version !== 1 || profile.identities !== identity(monitors) ||
         profile.layoutMode !== (state[3]['layout-mode'] ?? 1) ||
@@ -112,14 +112,19 @@ function mirrorLayout(state, monitors, profile, primary) {
             const chosen = groups.map((group, index) => {
                 const reference = preferredMode(state, ordered[index]);
                 return group.filter(m => supports(m, scale)).sort((a, b) =>
-                    Number(b[0] === reference[0]) - Number(a[0] === reference[0]) ||
-                    Math.abs(a[3] - reference[3]) - Math.abs(b[3] - reference[3]))[0];
+                    Number(Boolean(a[6]['is-interlaced'])) - Number(Boolean(b[6]['is-interlaced'])) ||
+                    Number(a[6]['refresh-rate-mode'] === 'variable') - Number(b[6]['refresh-rate-mode'] === 'variable') ||
+                    Math.abs(a[3] - 60) - Math.abs(b[3] - 60) ||
+                    Number(b[0] === reference[0]) - Number(a[0] === reference[0]))[0];
             });
             candidates.push({scale, chosen, area: mode[1] * mode[2],
+                unsafe: chosen.filter(m => m[6]['is-interlaced'] || m[6]['refresh-rate-mode'] === 'variable').length,
+                near60: chosen.every(m => Math.abs(m[3] - 60) < 1),
                 native: mode[1] === wantedMode[1] && mode[2] === wantedMode[2]});
         }
     }
-    candidates.sort((a, b) => Math.abs(a.scale - wantedScale) - Math.abs(b.scale - wantedScale) ||
+    candidates.sort((a, b) => a.unsafe - b.unsafe || Number(b.near60) - Number(a.near60) ||
+        Math.abs(a.scale - wantedScale) - Math.abs(b.scale - wantedScale) ||
         Number(b.native) - Number(a.native) || b.area - a.area);
     const best = candidates[0];
     if (!best)

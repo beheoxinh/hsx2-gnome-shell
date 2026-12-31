@@ -4,8 +4,8 @@ import Gio from 'gi://Gio';
 export function buildDisplayGroup(settings) {
     const group = new Adw.PreferencesGroup({
         title: 'Display Modes',
-        description: 'Mirror the same desktop on every display, extend it across displays, ' +
-            'or use only the built-in or external displays. ' +
+        description: 'Choose which connected displays are enabled, then mirror or extend the active displays. ' +
+            'At least one display stays enabled; the built-in panel is recovered if all external displays are unplugged. ' +
             'Quick Settings is provided by Gnome Customizer Manager; keep that module enabled.',
     });
     const row = new Adw.SwitchRow({

@@ -53,6 +53,7 @@ function fixture(enabled = true) {
         select: id => manager.switch_config({mirror: 0, extend: 1, external: 2, builtin: 3}[id]),
         cancel() {},
         async rememberLayout() {},
+        async reconcile() {},
     };
     const views = [];
     const errors = [];
@@ -220,7 +221,7 @@ export function run({assert, assertEqual}) {
             const f = fixture(false);
             f.controller.start();
             assertEqual(f.views.length, 0);
-            assertEqual(f.manager.handlers.size, 0);
+            assertEqual(f.manager.handlers.size, 1, 'visibility hides UI but retains hotplug safety');
             assertEqual(f.manager.calls.length, 0);
             f.controller.stop();
             assertEqual(f.settings.handlers.size, 0);
@@ -246,6 +247,47 @@ export function run({assert, assertEqual}) {
             f.manager.emit('monitors-changed');
             assertEqual(f.views[0].states.at(-1).available, false);
             f.controller.stop();
+        }],
+        ['unit: hotplug aborts an in-flight selection and last-output/unknown toggles cannot submit', async () => {
+            const f=fixture();let outputs=[];
+            const make=c=>({get_connector:()=>c,get_display_name:()=>c,is_active:()=>true,is_primary:()=>true,is_builtin:()=>true});
+            outputs=[make('eDP-1'),make('HDMI-1')];
+            f.manager.get_monitors=()=>outputs;f.manager.get_logical_monitors=()=>outputs.map(o=>({get_monitors:()=>[o]}));
+            let finish;let requests=0;
+            f.switcher.select=()=>{requests++;return new Promise(resolve=>{finish=resolve;});};
+            f.controller.start();const pending=f.views[0].select({connector:'HDMI-1',enabled:false});
+            outputs=[outputs[0]];f.manager.emit('monitors-changed');finish();await pending;
+            assertEqual(f.closes,0);
+            await f.views[0].select({connector:'eDP-1',enabled:false});
+            await f.views[0].select({connector:'missing',enabled:true});
+            assertEqual(requests,1);assertEqual(f.views[0].states.at(-1).busy,false);
+            f.controller.stop();
+        }],
+        ['unit: reconciliation errors report once while active, never after stop', async () => {
+            const f=fixture();const pending=[];
+            f.switcher.reconcile=()=>new Promise((resolve,reject)=>pending.push({resolve,reject}));
+            f.controller.start();pending[0].reject(Error('recovery failed'));await Promise.resolve();
+            assertEqual(f.errors[0],'recovery failed');
+            f.manager.emit('monitors-changed');f.controller.stop();pending[1].reject(Error('stale'));await Promise.resolve();
+            assertEqual(f.errors.length,1);
+        }],
+        ['unit: monitor toggles use connector identity, guard last screen and reconcile hotplug while tile is hidden', async () => {
+            const f=fixture();
+            const outputs=[['eDP-1',false,true],['HDMI-1',true,false],['DP-1',true,false]].map(([c,a,b])=>({
+                get_connector:()=>c,get_display_name:()=>c,is_active:()=>a,is_builtin:()=>b,is_primary:()=>c==='HDMI-1'}));
+            f.manager.get_monitors=()=>outputs;
+            f.manager.get_logical_monitors=()=>outputs.filter(o=>o.is_active()).map(o=>({get_monitors:()=>[o]}));
+            let reconciles=0;const changes=[];
+            f.switcher.reconcile=async()=>{reconciles++;};f.switcher.select=async action=>changes.push(action);
+            f.controller.start();
+            assertEqual(f.views[0].states.at(-1).modes.map(m=>m.id).join(','),'mirror,extend');
+            assertEqual(f.views[0].states.at(-1).displays.length,3);
+            await f.views[0].select({connector:'DP-1',enabled:false});
+            assertEqual(changes[0].connector,'DP-1');
+            const before=reconciles;
+            f.toggle(false);f.manager.emit('monitors-changed');
+            assert(reconciles>before,'safety listener survives visibility switch');
+            f.controller.stop();assertEqual(f.manager.handlers.size,0);
         }],
         ['unit: startup and monitor changes remember the current arrangement but own switch refreshes do not', async () => {
             const f = fixture();
@@ -372,7 +414,7 @@ export function run({assert, assertEqual}) {
             f.controller.start();
             f.toggle(false);
             assertEqual(f.views[0].destroyed, true);
-            assertEqual(f.manager.handlers.size, 0);
+            assertEqual(f.manager.handlers.size, 1, 'visibility hides UI but retains hotplug safety');
             assertEqual(f.manager.calls.length, 0);
             await f.views[0].select('mirror');
             assertEqual(f.manager.calls.length, 0);

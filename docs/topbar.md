@@ -94,11 +94,13 @@ Gnome Customizer Manager, không nằm trong Topbar & Indicators; module GCM ph�
 
 Bấm ô hoặc mũi tên để mở danh sách:
 
-- **Mirror**: cùng một desktop trên các màn hình (nhân bản nội dung, không phải
-  chỉ clone thanh top bar).
-- **Extend**: nối các màn hình thành vùng desktop mở rộng.
-- **External Only** / **Built-in Only**: chỉ dùng màn hình ngoài / màn hình tích
-  hợp; hai lựa chọn này chỉ có trên máy có màn hình tích hợp.
+- **Mirror / Extend** chỉ áp dụng cho các màn đang bật, không tự bật mọi màn.
+- Danh sách **toggle từng màn** có tên và connector (ví dụ `RTK 16″ · DP-1`),
+  phản ánh output thực tế. Màn chính có nhãn **Primary**. Màn cuối đang bật
+  không cho tắt, có chú thích **Keep one display enabled**.
+- Chỉ còn một màn bật: nhãn **Single Display**, Mirror/Extend tạm khóa nhưng
+  vẫn bật lại được những màn khác qua toggle. Không còn hai preset nhóm
+  External Only / Built-in Only; dùng toggle để chọn chính xác từng màn.
 - **Display Settings…**: mở trang Displays của GNOME để sắp xếp vị trí màn hình,
   chọn màn hình chính, độ phân giải, scale và các cấu hình chi tiết khác.
 
@@ -114,55 +116,63 @@ Bấm ô hoặc mũi tên để mở danh sách:
   Snapshot nằm trong key nội bộ `quick-settings-displays-extend-profile`, tồn
   tại qua relog; khởi động extension chỉ ghi nhận, không tự apply cấu hình.
 - Quay lại Extend giữ nguyên tọa độ đã lưu nếu cùng bộ màn hình/connector và
-  layout mode. Nếu mode ID hoặc scale không còn khả dụng, chỉ chọn lại thông
-  số đang được hỗ trợ, không bỏ tọa độ rồi tự xếp ngang. GNOME VERIFY vẫn kiểm
-  tra hình học: nếu thông số mới gây chồng lấn hoặc khoảng trống không hợp lệ,
-  báo lỗi và giữ cấu hình hiện tại thay vì âm thầm đổi cách sắp xếp.
-- Mirror ưu tiên primary đã dùng trước đó, đặt màn đó đầu nhóm mirror để
-  Mutter giữ đúng physical primary, chọn độ phân giải chung và scale gần nhất
-  với scale của primary. Refresh rate được chọn riêng cho mỗi màn hình, ưu tiên
-  giữ mode hiện tại khi tương thích. Mirror chỉ có **một scale chung** nên không
-  thể giữ đồng thời scale riêng của từng màn như Extend.
-- External/Built-in Only giữ vị trí tương đối giữa các màn còn bật, chỉ dịch
-  chung gốc tọa độ về (0,0); không ép thành hàng ngang. Primary được giữ nếu
-  màn đó vẫn thuộc nhóm được bật. Nếu bỏ màn nằm giữa khiến nhóm còn lại rời
-  nhau, VERIFY có thể từ chối thay vì tự sửa bố cục. Nếu đổi bộ màn hình,
-  snapshot cũ không được áp dụng mù; Extend dựng lại bố cục liên tiếp từ các
-  mode hiện có (ưu tiên mode độc lập hiện tại hoặc preferred/native).
+  layout mode. Nếu mode ID hoặc scale không còn khả dụng, chọn lại thông số
+  đang được hỗ trợ. Tắt màn nằm giữa có thể tạo khoảng trống không hợp lệ;
+  planner giữ nguyên bố cục nếu còn liên thông, nếu không thì đưa các màn
+  còn bật sát nhau theo khoảng dịch nhỏ nhất, không mặc định ép thành hàng
+  ngang. Không sửa profile đầy đủ bằng bố cục subset tạm thời.
+- Mirror ưu tiên primary thực tế, đặt màn đó đầu nhóm để Mutter giữ đúng
+  physical primary, chọn độ phân giải chung và scale gần nhất. Ưu tiên timing
+  không interlaced, fixed refresh gần **60 Hz** trên từng output thay vì giữ
+  100/240 Hz bằng mọi giá. Chỉ dùng mode được từng màn quảng bá hỗ trợ;
+  không tạo custom timing hay bỏ màn không tương thích. Mirror có một scale
+  chung, không thể giữ scale độc lập như Extend.
+- Toggle giữ primary nếu còn bật; tắt primary sẽ chọn một màn còn lại. Màn đã
+  tắt không được ràng buộc mode/scale của nhóm đang dùng. Bật lại ưu tiên mode,
+  scale, transform và vị trí trong profile hợp lệ; profile bộ màn khác không
+  được áp dụng mù.
 - Luôn đọc serial mới và gọi **VERIFY** trước khi apply **PERSISTENT**.
   GNOME hiện **Keep Changes / Revert Settings**; không xác nhận kịp thì Mutter
   tự hoàn tác. Không retry cấu hình stale và không fallback sang Super+P nếu
-  phần cứng từ chối. Lỗi được thông báo, không đánh dấu chế độ chưa áp dụng.
+  phần cứng từ chối. Sau apply đọc lại nhóm output, mode, primary, scale và
+  tọa độ. Thiếu output hoặc sai cấu hình sẽ yêu cầu **đúng dialog native của
+  giao dịch đó** hoàn tác; không chạm vào confirmation của giao dịch mới hơn.
+  Output active không chứng minh panel có hình: nếu đen màn do driver/cáp,
+  không bấm Keep, GNOME tự rollback khi hết hạn.
 
-Tile không tự đổi chế độ khi bật/tắt công tắc hiển thị, khóa/mở khóa hoặc disable
-extension. Các lựa chọn tạm khóa khi có request đang chạy để tránh bấm chồng;
-ẩn tile/disable hủy request chưa gửi, còn confirmation đã gửi vẫn do Mutter
-quản lý rollback. Khi GNOME không cho chuyển (ví dụ chỉ có một màn hình), các
-chế độ bị vô hiệu hóa nhưng **Display Settings…** vẫn truy cập được. Trạng thái
-theo `monitors-changed`, không polling. Khi `get_switch_config()` trả `UNKNOWN`
-(kể cả sau khi chọn Extend hoặc khôi phục cấu hình từ GNOME Settings), tile đọc
-topology thực tế:
+Hotplug có một lần chờ 500 ms có thể hủy để Mutter xử lý trước, không polling.
+Rút hết màn ngoài mà không còn output active: nếu panel có mode khả dụng,
+phiên đang mở khóa, `PowerSaveMode = 0` và UPower báo nắp mở, VERIFY rồi bật
+panel bằng **TEMPORARY** (không bắt bấm dialog trên màn đã rút, không ghi đè
+chính sách dock lâu dài). Thiếu dữ liệu lid/power thì không cưỡng ép bật.
+Không retry vô hạn với cùng serial/topology; lỗi được thông báo. Cắm lại màn
+ngoài không tự tắt panel. Listener an toàn còn hoạt động khi chỉ ẩn tile; tắt
+module GCM/extension thì gỡ toàn bộ signal/timer và trả quyền cho Mutter.
+
+Các lựa chọn tạm khóa khi có request đang chạy để tránh bấm chồng. Hotplug
+đổi danh sách connector hủy request cũ; callback tile cũ không được apply sau
+khi tile mới đã tạo. Ẩn tile/disable hủy request, và giao dịch đã gửi nhưng
+chưa hậu kiểm xong sẽ bị từ chối confirmation của chính nó khi có thể.
+**Display Settings…** luôn truy cập được. Nhãn và switch lấy từ topology thực:
 
 - Nhiều logical monitor, mỗi logical có một màn hình: **Extend**, kể cả sắp
   xếp dọc hoặc không thẳng hàng.
 - Một logical monitor chứa nhiều màn hình vật lý: **Mirror**.
-- Máy có panel tích hợp nhưng chỉ panel đang hoạt động: **Built-in Only**;
-  chỉ các màn hình ngoài hoạt động: **External Only**.
+- Một output active: **Single Display**; bật/tắt từng output độc lập với chế độ.
 
-Nhãn tile hiển thị chế độ nhận diện được, menu có dấu tick xanh ở đúng một
-chế độ hiện tại. **Custom Layout** chỉ dành cho topology không khớp bốn chế
-độ (ví dụ vừa mirror vừa extend), hoặc không đọc được topology; không dựa
-vào lần bấm cuối để báo một chế độ chưa được áp dụng.
+Nhãn tile và menu phản ánh trạng thái thực, có tick xanh cho Mirror/Extend.
+**Custom Layout** dành cho topology hỗn hợp (vừa mirror vừa extend), không dựa
+vào lần bấm cuối để báo chế độ chưa áp dụng.
 
 Runtime và key `quick-settings-displays` nằm trong module GCM tại
-`subsystems/displays/{controller,indicator,layout,switcher,transport,prefs}.js`.
+`subsystems/displays/{controller,controls,indicator,layout,switcher,transport,confirmation,prefs}.js`.
 Khi disable, controller gỡ signal, hủy request đang chờ và hủy cả tile lẫn
 submenu đã được Quick Settings reparent, không tự apply cấu hình khác.
 
 Unit tests (monitor manager và UI dùng in-process fakes, không đổi màn hình thật):
 
 ```bash
-gjs -m tests/run.js -- tests/test-display-modes.js tests/test-display-tile.js tests/test-display-settings.js tests/test-display-layout.js tests/test-display-switcher.js tests/test-display-transport.js
+gjs -m tests/run.js -- tests/test-display-modes.js tests/test-display-tile.js tests/test-display-settings.js tests/test-display-layout.js tests/test-display-switcher.js tests/test-display-transport.js tests/test-display-controls.js tests/test-display-transaction.js tests/test-display-confirmation.js
 ```
 
 ## Giữ Wired (LAN) luôn hiện trong Quick Settings

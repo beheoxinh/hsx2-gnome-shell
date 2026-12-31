@@ -1,5 +1,6 @@
 import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
+import GObject from 'gi://GObject';
 
 const NAME = 'org.gnome.Mutter.DisplayConfig';
 const PATH = '/org/gnome/Mutter/DisplayConfig';
@@ -14,17 +15,66 @@ function properties(values) {
 }
 
 export class DisplayConfigTransport {
-    constructor(bus = Gio.DBus.session) {
+    constructor(bus = Gio.DBus.session, options = {}) {
         this._bus = bus;
+        this._options = options;
+    }
+
+    watchConfirmation() {
+        return this._options.watchConfirmation();
+    }
+
+    settle(cancellable) {
+        const clock = this._options.clock ?? {
+            add: fn => GLib.timeout_add(GLib.PRIORITY_DEFAULT, 500, () => { fn(); return GLib.SOURCE_REMOVE; }),
+            remove: id => GLib.source_remove(id),
+        };
+        return new Promise(resolve => {
+            if (cancellable.is_cancelled()) {
+                resolve();
+                return;
+            }
+            let signal = 0;
+            let source = 0;
+            const done = () => {
+                if (source)
+                    clock.remove(source);
+                if (signal)
+                    GObject.Object.prototype.disconnect.call(cancellable, signal);
+                source = 0; signal = 0;
+                resolve();
+            };
+            source = clock.add(() => { source = 0; done(); });
+            // Generic GObject signals permit disconnect inside the handler;
+            // Gio.Cancellable's dedicated connect/disconnect API would deadlock.
+            signal = GObject.Object.prototype.connect.call(cancellable, 'cancelled', done);
+        });
+    }
+
+    async canRecover(cancellable) {
+        if (!this._options.isSessionActive?.())
+            return false;
+        try {
+            const [power] = await this._call('Get', new GLib.Variant('(ss)',
+                [NAME, 'PowerSaveMode']), '(v)', cancellable, this._bus,
+            'org.freedesktop.DBus.Properties');
+            const [closed] = await this._call('Get', new GLib.Variant('(ss)',
+                ['org.freedesktop.UPower', 'LidIsClosed']), '(v)', cancellable,
+            this._options.systemBus ?? Gio.DBus.system, 'org.freedesktop.DBus.Properties',
+            'org.freedesktop.UPower', '/org/freedesktop/UPower');
+            return power === 0 && closed === false && this._options.isSessionActive();
+        } catch (_e) {
+            return false;
+        }
     }
 
     createCancellable() {
         return new Gio.Cancellable();
     }
 
-    _call(method, params, replyType, cancellable) {
+    _call(method, params, replyType, cancellable, bus = this._bus, iface = NAME, name = NAME, path = PATH) {
         return new Promise((resolve, reject) => {
-            this._bus.call(NAME, PATH, NAME, method, params, new GLib.VariantType(replyType),
+            bus.call(name, path, iface, method, params, new GLib.VariantType(replyType),
                 Gio.DBusCallFlags.NONE, 10000, cancellable, (bus, result) => {
                     try {
                         resolve(bus.call_finish(result).recursiveUnpack());

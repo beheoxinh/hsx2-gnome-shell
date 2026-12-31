@@ -57,6 +57,33 @@ export function run({assert, assertEqual}) {
             await new DisplayConfigTransport(bus).apply(9, 2, plan, null);
             assertEqual(calls, 1);
         }],
+        ['unit: recovery guard reads power on session bus and lid on system bus and fails closed', async () => {
+            for (const [power,lid,active,expected] of [[0,false,true,true],[1,false,true,false],[0,true,true,false],[0,false,false,false]]) {
+                let calls=0;
+                const bus={call(...args){calls++;assertEqual(args[3],'Get');args.at(-1)(bus,{});},
+                    call_finish:()=>new GLib.Variant('(v)',[new GLib.Variant('i',power)])};
+                const system={call(...args){calls++;assertEqual(args[0],'org.freedesktop.UPower');
+                    assertEqual(args[1],'/org/freedesktop/UPower');
+                    assertEqual(args[4].recursiveUnpack()[1],'LidIsClosed');args.at(-1)(system,{});},
+                call_finish:()=>new GLib.Variant('(v)',[new GLib.Variant('b',lid)])};
+                const t=new DisplayConfigTransport(bus,{systemBus:system,isSessionActive:()=>active});
+                assertEqual(await t.canRecover(null),expected);
+                assertEqual(calls,active?2:0);
+            }
+            const bus={call(...args){args.at(-1)(bus,{});},call_finish(){throw Error('denied');}};
+            assertEqual(await new DisplayConfigTransport(bus,{isSessionActive:()=>true}).canRecover(null),false);
+        }],
+        ['unit: hotplug settle delay and cancellation remove all scheduled callbacks', async () => {
+            const scheduled=new Map();let id=0;
+            const clock={add(fn){scheduled.set(++id,fn);return id;},remove(source){scheduled.delete(source);}};
+            const t=new DisplayConfigTransport({}, {clock});
+            const token=t.createCancellable();const waiting=t.settle(token);
+            const callback=scheduled.values().next().value;scheduled.clear();callback();await waiting;
+            assertEqual(scheduled.size,0);
+            const cancel=t.createCancellable();const pending=t.settle(cancel);cancel.cancel();await pending;
+            assertEqual(scheduled.size,0);
+            await t.settle(cancel);assertEqual(scheduled.size,0);
+        }],
         ['unit: D-Bus finish errors propagate without retry or hidden native switching', async () => {
             const bus = {
                 call(...args) { args.at(-1)(bus, {}); },
