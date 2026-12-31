@@ -6,6 +6,7 @@ import {guardClass} from './lib/guard.js';
 import {installPanelKeeper, uninstallPanelKeeper} from './lib/panelKeeper.js';
 import {Metrics} from './lib/metrics.js';
 import {watchWMClassHelper} from './lib/wmClassHelper.js';
+import {startNotePlacement} from './lib/hsx2noteWindows.js';
 import {ExtensionState} from 'resource:///org/gnome/shell/misc/extensionUtils.js';
 
 import Clutter from 'gi://Clutter';
@@ -234,6 +235,11 @@ export default class AlienwareSuiteExtension extends Extension {
         this._toggleDirty = false;
     }
 
+    // The standalone extension yields only when this session loaded the integration.
+    get supportsHsx2NotePlacement() {
+        return !!this._stopNotePlacement;
+    }
+
     enable() {
         this.initTranslations();
         this._metrics ??= new Metrics();
@@ -280,6 +286,12 @@ export default class AlienwareSuiteExtension extends Extension {
 
         const validKeys = this._suiteSettings.settings_schema.list_keys();
         this._validEnableKeys = new Set(validKeys);
+        // This integration belongs to the suite, not an optional switcher module.
+        try {
+            this._stopNotePlacement ??= startNotePlacement(Main.extensionManager, ExtensionState);
+        } catch (e) {
+            console.warn(`[alienware-suite] Hsx2Note placement: ${e.message}`);
+        }
         if (this._validEnableKeys.has('wm-class-helper')) {
             this._stopWMClassHelper = watchWMClassHelper(this._suiteSettings,
                 Main.extensionManager, ExtensionState, Main.overview, global.display);
@@ -900,6 +912,8 @@ export default class AlienwareSuiteExtension extends Extension {
     }
 
     disable() {
+        this._stopNotePlacement?.();
+        this._stopNotePlacement = null;
         this._stopWMClassHelper?.();
         this._stopWMClassHelper = null;
         this._metrics?.stop();
