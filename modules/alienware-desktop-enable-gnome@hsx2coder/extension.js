@@ -718,8 +718,13 @@ export default class DING extends Extension {
         Clipboard.get_content(CLIPBOARD_TYPE, mimetype, (_clipboard, bytes) => {
             if (serial !== this.data.cutSerial)
                 return;
+            const desktopPath = GLib.get_user_special_dir(GLib.UserDirectory.DIRECTORY_DESKTOP);
+            if (!desktopPath) {
+                publish([]);
+                return;
+            }
             const text = bytes?.get_size() ? new TextDecoder().decode(bytes.get_data()) : null;
-            const desktop = Gio.File.new_for_path(GLib.get_user_special_dir(GLib.UserDirectory.DIRECTORY_DESKTOP));
+            const desktop = Gio.File.new_for_path(desktopPath);
             publish(cutUris(text)
                 .map(uri => Gio.File.new_for_uri(uri))
                 .filter(file => file.has_parent(desktop))
@@ -1142,8 +1147,13 @@ class LaunchSubprocess {
             this.read_output();
             this.subprocess.wait_async(this.cancellable, () => {
                 this.process_running = false;
+                const stream = this._dataInputStream;
                 this._dataInputStream = null;
+                try { this.cancellable?.cancel(); } catch {}
                 this.cancellable = null;
+                if (stream) {
+                    try { stream.close_async(GLib.PRIORITY_LOW, null, null); } catch {}
+                }
                 if (this._launch_timer != 0) {
                     GLib.source_remove(this._launch_timer);
                     this._launch_timer = 0;
@@ -1181,12 +1191,20 @@ class LaunchSubprocess {
     }
 
     read_output() {
-        if (!this._dataInputStream) {
+        const stream = this._dataInputStream;
+        const cancellable = this.cancellable;
+        if (!stream) {
             return;
         }
-        this._dataInputStream.read_line_async(GLib.PRIORITY_LOW, this.cancellable, (object, res) => {
+        stream.read_line_async(GLib.PRIORITY_LOW, cancellable, (object, res) => {
             try {
                 const [output, length] = object.read_line_finish_utf8(res);
+                if (output === null) {
+                    if (this._dataInputStream === object)
+                        this._dataInputStream = null;
+                    try { object.close_async(GLib.PRIORITY_LOW, null, null); } catch {}
+                    return;
+                }
                 if (length) {
                     print(`${this._process_id}: ${output}`);
                 }
@@ -1195,9 +1213,14 @@ class LaunchSubprocess {
                     return;
                 }
                 console.error(e, `${this._process_id}_Error`);
+                if (this._dataInputStream === object)
+                    this._dataInputStream = null;
+                try { object.close_async(GLib.PRIORITY_LOW, null, null); } catch {}
+                return;
             }
 
-            this.read_output();
+            if (!cancellable?.is_cancelled() && this._dataInputStream === object)
+                this.read_output();
         });
     }
 

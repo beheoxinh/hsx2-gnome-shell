@@ -56,6 +56,9 @@ function hookPanels() {
 
   const panels = global.dashToPanel?.panels ?? []
   const pm = panels[0]?.panelManager
+  // Prune wrapped PanelManagers from prior disable/enable cycles so they
+  // aren't retained across lock/unlock while tracing.
+  state.wrapped = state.wrapped.filter(([w]) => !w._disabled)
   if (pm && !pm.__flkWrapped) {
     const orig = pm._reset
     pm._reset = function (...args) {
@@ -63,10 +66,15 @@ function hookPanels() {
       log(`DTP _reset begin (${monitorsSummary()})`)
       const ret = orig.apply(this, args)
       log(`DTP _reset end ${((GLib.get_monotonic_time() - t0) / 1000).toFixed(0)}ms`)
-      GLib.idle_add(GLib.PRIORITY_LOW, () => {
-        if (state) hookPanels()
-        return GLib.SOURCE_REMOVE
-      })
+      if (state && !state.rehookIdleId) {
+        state.rehookIdleId = GLib.idle_add(GLib.PRIORITY_LOW, () => {
+          if (state) {
+            state.rehookIdleId = 0
+            hookPanels()
+          }
+          return GLib.SOURCE_REMOVE
+        })
+      }
       return ret
     }
     pm.__flkWrapped = true
@@ -90,7 +98,7 @@ export function start() {
     log('already running')
     return 'already running'
   }
-  state = { handlers: [], panelHandlers: [], wrapped: [], stallId: 0, rehookTimeoutId: 0, lastTick: 0 }
+  state = { handlers: [], panelHandlers: [], wrapped: [], stallId: 0, rehookTimeoutId: 0, rehookIdleId: 0, lastTick: 0 }
 
   const mm = global.backend.get_monitor_manager()
   connect(mm, 'monitors-changed', () =>
@@ -160,6 +168,7 @@ export function stop() {
   }
   if (state.stallId) GLib.source_remove(state.stallId)
   if (state.rehookTimeoutId) GLib.source_remove(state.rehookTimeoutId)
+  if (state.rehookIdleId) GLib.source_remove(state.rehookIdleId)
   state = null
   log('stopped')
   return 'stopped'

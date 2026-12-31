@@ -307,8 +307,8 @@ export const WeatherStatus = GObject.registerClass(
       _session_().send_and_read_async(
         msg, GLib.PRIORITY_DEFAULT, cancellable,
         (s, res) => {
-          this._geoPending = false
           if (cancellable.is_cancelled()) return
+          this._geoPending = false
           try {
             let bytes = s.send_and_read_finish(res)
             if (!bytes) { this._fallbackCoords(); return }
@@ -356,8 +356,8 @@ export const WeatherStatus = GObject.registerClass(
       _session_().send_and_read_async(
         msg, GLib.PRIORITY_DEFAULT, cancellable,
         (s, res) => {
-          this._wxPending = false
           if (cancellable.is_cancelled()) return
+          this._wxPending = false
           try {
             let bytes = s.send_and_read_finish(res)
             if (!bytes) throw new Error('empty response body')

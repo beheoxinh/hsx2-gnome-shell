@@ -313,8 +313,10 @@ class Stage {
         return this._until(onDone => {
             const pick = chosenEffect(this._settings, name);
             // an id written by hand that does not exist: nothing to show
-            if (!pick)
+            if (!pick) {
+                onDone();
                 return;
+            }
             effect(this._window, pick, {
                 settings: this._settings,
                 lampTarget: () => [this._icon, this._monitor],
@@ -573,8 +575,10 @@ export class EffectPreview {
         this._clear();
         const stage = new Stage(this._settings, actor, area, component);
         stage.root.connect('destroy', () => {
-            if (this._stage === stage)
+            if (this._stage === stage) {
                 this._stage = null;
+                this._shown = null;
+            }
         });
         this._stage = stage;
         this._shown = shown;

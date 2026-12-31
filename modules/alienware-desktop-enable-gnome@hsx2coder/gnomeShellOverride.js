@@ -112,7 +112,7 @@ function removeDesktopWindowFromList(windowList) {
         if (window.get_meta_window) { // it is a MetaWindowActor
             window = window.get_meta_window();
         }
-        if (!window.customJS_ding || !window.customJS_ding.hideFromWindowList) {
+        if (!window?.customJS_ding || !window.customJS_ding.hideFromWindowList) {
             returnVal.push(element);
         }
     }

@@ -625,8 +625,14 @@ class IndicatorTrayIcon extends BaseStatusIcon {
     _onDestroy() {
         Util.Logger.debug(`Destroying legacy tray icon ${this.uniqueId}`);
 
-        if (this._waitDoubleClickPromise)
+        if (this._waitDoubleClickPromise) {
             this._waitDoubleClickPromise.cancel();
+            delete this._waitDoubleClickPromise;
+        }
+        if (this._touchDelayPromise) {
+            this._touchDelayPromise.cancel();
+            delete this._touchDelayPromise;
+        }
 
         super._onDestroy();
     }
@@ -686,6 +692,9 @@ class IndicatorTrayIcon extends BaseStatusIcon {
                 this._touchButtonEvent.set_button(3);
                 this._icon.click(this._touchButtonEvent);
                 this.remove_style_pseudo_class('active');
+            }).catch(e => {
+                if (!e?.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.CANCELLED))
+                    Util.Logger.warn(`Touch delay error: ${e}`);
             });
         } else if (event.get_type() === Clutter.EventType.TOUCH_END &&
                    this._touchPressSlot === slot) {

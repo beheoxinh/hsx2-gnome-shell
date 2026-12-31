@@ -2247,16 +2247,11 @@ export class TaskbarSecondaryMenu extends AppMenu.AppMenu {
     let hiddenApps = settings.get_strv('hidden-apps')
 
     if (!hiddenApps.includes(appId)) {
-      hiddenApps.push(appId);
-      settings.set_strv('hidden-apps', hiddenApps);
-      if (
-        this.sourceActor &&
-        !this.sourceActor._confirmDialogOwner &&
-        !this.sourceActor._isDestroyed &&
-        !this.sourceActor._destroyed
-      ) {
-        this.sourceActor.destroy();
-      }
+      hiddenApps.push(appId)
+      // Updating hidden-apps triggers Taskbar._redisplay() which cleanly
+      // removes and destroys the TaskbarItemContainer; destroying sourceActor
+      // directly left an empty TaskbarItemContainer shell behind.
+      settings.set_strv('hidden-apps', hiddenApps)
     }
   }
 
@@ -2722,6 +2717,7 @@ export const ShowAppsIconWrapper = class extends EventEmitter {
   }
 
   destroy() {
+    this._removeMenuTimeout()
     SETTINGS.disconnect(this._changedShowAppsIconId)
     SETTINGS.disconnect(this._changedAppIconSidePaddingId)
     SETTINGS.disconnect(this._changedAppIconPaddingId)

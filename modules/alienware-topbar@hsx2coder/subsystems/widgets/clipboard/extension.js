@@ -162,6 +162,11 @@ const ClipboardIndicator = GObject.registerClass({
     _borrowed = null;
 
     destroy () {
+        this._teardown();
+        super.destroy();
+    }
+
+    _teardown () {
         if (this._destroyed)
             return;
         this._destroyed = true;
@@ -173,12 +178,18 @@ const ClipboardIndicator = GObject.registerClass({
         this._clearDelayedSelectionTimeout();
         this._clearTimeouts();
         this._closeImagePreview();
+        if (this._openDialogs) {
+            for (const dlg of [...this._openDialogs]) {
+                try { dlg.close(); } catch (_) {}
+            }
+            this._openDialogs.clear();
+        }
         this._removeHistoryLabel();
         this._destroyNotifSource();
-        this.dialogManager.destroy();
-        this.keyboard?.destroy();
+        try { this.dialogManager?.destroy(); } catch (_) {}
+        try { this.keyboard?.destroy(); } catch (_) {}
         this.keyboard = null;
-        this._cursorActor.destroy();
+        try { this._cursorActor?.destroy(); } catch (_) {}
         this._cursorActor = null;
 
         // _hideElements()/_showElements() take these out of menu.box, and a
@@ -195,8 +206,6 @@ const ClipboardIndicator = GObject.registerClass({
         this._entryItem = this.searchEntry = null;
         this.favoritesSeparator = this.historySeparator = null;
         this.clearMenuItem = this.emptyStateSection = null;
-
-        super.destroy();
     }
 
     _init (extension) {
@@ -217,16 +226,12 @@ const ClipboardIndicator = GObject.registerClass({
 
         this.extension = extension;
         this._destroyed = false;
+        this._openDialogs = new Set();
         // C-side teardown (panel/stage destruction at logout) emits 'destroy'
-        // without calling the JS destroy() override; stop listeners/timers here
-        // so async clipboard reads never touch already-disposed menu widgets.
+        // without calling the JS destroy() override; run full teardown here so
+        // shortcuts, settings, detached actors, and timers are all released.
         this.connect('destroy', () => {
-            if (this._destroyed)
-                return;
-            this._destroyed = true;
-            this._disconnectSelectionListener();
-            this._clearDelayedSelectionTimeout();
-            this._clearTimeouts();
+            this._teardown();
         });
         this.registry = new Registry(extension);
         this.keyboard = null;
@@ -326,8 +331,13 @@ const ClipboardIndicator = GObject.registerClass({
     }
 
     _blinkIcon () {
-        if (!BLINK_ICON_ON_COPY || !this.icon) {
+        if (!BLINK_ICON_ON_COPY || !this.icon || this._destroyed) {
             return;
+        }
+
+        if (this._blinkAnimationTimeout) {
+            clearTimeout(this._blinkAnimationTimeout);
+            this._blinkAnimationTimeout = null;
         }
 
         // Set inverted colors
@@ -337,8 +347,10 @@ const ClipboardIndicator = GObject.registerClass({
         // Revert back to normal after delay
         this._blinkAnimationTimeout = setTimeout(() => {
             this._blinkAnimationTimeout = null;
+            if (this._destroyed)
+                return;
             this.set_style(null);
-            this.icon.set_style(null);
+            this.icon?.set_style(null);
         }, 200);
     }
 
@@ -1415,10 +1427,14 @@ const ClipboardIndicator = GObject.registerClass({
                 this._timerIntervalId = null;
             }
             
-            const timeoutMs = (NEXT_HISTORY_CLEAR - currentTime) * 1000;
+            const timeoutMs = Math.min(Math.max(1000, (NEXT_HISTORY_CLEAR - currentTime) * 1000), 0x7fffffff);
             this._historyClearTimeoutId = setTimeout(() => {
                 this._historyClearTimeoutId = null;
                 if (this._destroyed) return;
+                if (Math.ceil(Date.now() / 1000) < NEXT_HISTORY_CLEAR) {
+                    this._setupHistoryIntervalClearing(true);
+                    return;
+                }
                 this._clearHistory(true);
                 this._scheduleNextHistoryClear();
             }, timeoutMs);
@@ -1457,7 +1473,7 @@ const ClipboardIndicator = GObject.registerClass({
 
         const currentTime = Math.ceil(new Date().getTime() / 1000);
         NEXT_HISTORY_CLEAR = currentTime + CLEAR_HISTORY_INTERVAL * 60;
-        const timeoutMs = (NEXT_HISTORY_CLEAR - currentTime) * 1000;
+        const timeoutMs = Math.min(Math.max(1000, (NEXT_HISTORY_CLEAR - currentTime) * 1000), 0x7fffffff);
 
         this.extension.settings.set_int(PrefsFields.NEXT_HISTORY_CLEAR, NEXT_HISTORY_CLEAR);
 
@@ -1467,6 +1483,10 @@ const ClipboardIndicator = GObject.registerClass({
         this._historyClearTimeoutId = setTimeout(() => {
             this._historyClearTimeoutId = null;
             if (this._destroyed) return;
+            if (Math.ceil(Date.now() / 1000) < NEXT_HISTORY_CLEAR) {
+                this._setupHistoryIntervalClearing(true);
+                return;
+            }
             this._clearHistory(true);
             this._scheduleNextHistoryClear();
         }, timeoutMs);
@@ -2043,7 +2063,10 @@ const ClipboardIndicator = GObject.registerClass({
         overlay.add_child(bin);
 
         this.registry.getEntryAsTexture(entry).then(actor => {
-            if (this.__imagePreviewOverlay !== overlay) return;
+            if (this._destroyed || this.__imagePreviewOverlay !== overlay) {
+                try { actor?.destroy(); } catch (_) {}
+                return;
+            }
             if (!actor) return;
 
             let contentHandlerId = actor.connect('notify::content', () => {
@@ -2073,9 +2096,13 @@ const ClipboardIndicator = GObject.registerClass({
     }
 
     _showTagDialog (menuItem, reopenOnClose = false) {
+        if (this._destroyed) return;
         const dialog = new ModalDialog.ModalDialog({ destroyOnClose: true });
+        this._openDialogs?.add(dialog);
+        dialog.connect('closed', () => this._openDialogs?.delete(dialog));
 
         const onDialogClose = () => {
+            if (this._destroyed) return;
             if (reopenOnClose) {
                 this._focusItemOnOpen = menuItem;
                 this.menu.open();
@@ -2104,6 +2131,10 @@ const ClipboardIndicator = GObject.registerClass({
         dialog.addButton({
             label: _('Save'),
             action: () => {
+                if (this._destroyed) {
+                    dialog.close();
+                    return;
+                }
                 const tag = textEntry.get_text().trim() || null;
                 menuItem.entry.setTag(tag);
                 this._updateTagLabel(menuItem);
@@ -2137,9 +2168,13 @@ const ClipboardIndicator = GObject.registerClass({
     }
 
     _showEditDialog (menuItem, reopenOnClose = false) {
+        if (this._destroyed) return;
         const dialog = new ModalDialog.ModalDialog({ destroyOnClose: true });
+        this._openDialogs?.add(dialog);
+        dialog.connect('closed', () => this._openDialogs?.delete(dialog));
 
         const onDialogClose = () => {
+            if (this._destroyed) return;
             if (reopenOnClose) {
                 this._focusItemOnOpen = menuItem;
                 this.menu.open();
@@ -2196,6 +2231,10 @@ const ClipboardIndicator = GObject.registerClass({
         dialog.addButton({
             label: _('Save'),
             action: () => {
+                if (this._destroyed) {
+                    dialog.close();
+                    return;
+                }
                 const newText = clutterText.get_text();
                 // compares with the text from before the edit
                 if (menuItem.currentlySelected)
@@ -2254,8 +2293,10 @@ const ClipboardIndicator = GObject.registerClass({
 
     async _getClipboardContent (cacheImage = true) {
         for (let type of CLIPBOARD_MIMETYPES) {
+            if (this._destroyed)
+                return null;
             let result = await new Promise(resolve => this.extension.clipboard.get_content(CLIPBOARD_TYPE, type, (clipBoard, bytes) => {
-                if (bytes === null || bytes.get_size() === 0) {
+                if (this._destroyed || bytes === null || bytes.get_size() === 0) {
                     resolve(null);
                     return;
                 }

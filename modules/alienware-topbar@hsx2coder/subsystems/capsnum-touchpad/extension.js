@@ -51,9 +51,14 @@ const NotificationWidget = GObject.registerClass(
             this.add_child(this._label);
             Main.uiGroup.add_child(this);
             this._timeoutId = 0;
+            this._idleId = 0;
+            this._isDestroyed = false;
+            this.connect('destroy', () => this._cleanup());
         }
 
         showNotification(iconName, text) {
+            if (this._isDestroyed)
+                return;
             this._icon.icon_name = iconName;
             this._label.text = text;
 
@@ -72,6 +77,8 @@ const NotificationWidget = GObject.registerClass(
 
             this._idleId = GLib.idle_add(GLib.PRIORITY_DEFAULT, () => {
                 this._idleId = 0;
+                if (this._isDestroyed)
+                    return GLib.SOURCE_REMOVE;
                 const mon = Main.layoutManager.primaryMonitor;
                 if (!mon) {
                     this.hide();
@@ -86,17 +93,24 @@ const NotificationWidget = GObject.registerClass(
                     duration: 200,
                     mode: Clutter.AnimationMode.EASE_OUT_QUAD,
                     onComplete: () => {
+                        if (this._isDestroyed)
+                            return;
                         if (this._timeoutId) {
                             GLib.source_remove(this._timeoutId);
                             this._timeoutId = 0;
                         }
                         this._timeoutId = GLib.timeout_add(GLib.PRIORITY_DEFAULT, 1500, () => {
                             this._timeoutId = 0;
+                            if (this._isDestroyed)
+                                return GLib.SOURCE_REMOVE;
                             this.ease({
                                 opacity: 0,
                                 duration: 300,
                                 mode: Clutter.AnimationMode.EASE_IN_QUAD,
-                                onComplete: () => this.hide(),
+                                onComplete: () => {
+                                    if (!this._isDestroyed)
+                                        this.hide();
+                                },
                             });
                             return GLib.SOURCE_REMOVE;
                         });
@@ -106,7 +120,10 @@ const NotificationWidget = GObject.registerClass(
             });
         }
 
-        destroy() {
+        _cleanup() {
+            if (this._isDestroyed)
+                return;
+            this._isDestroyed = true;
             if (this._timeoutId) {
                 GLib.source_remove(this._timeoutId);
                 this._timeoutId = 0;
@@ -115,7 +132,11 @@ const NotificationWidget = GObject.registerClass(
                 GLib.source_remove(this._idleId);
                 this._idleId = 0;
             }
-            this.remove_all_transitions();
+            try { this.remove_all_transitions(); } catch (_) {}
+        }
+
+        destroy() {
+            this._cleanup();
             super.destroy();
         }
     });
@@ -139,6 +160,8 @@ const CapsNumIndicator = GObject.registerClass(
 
             this._keymapStateChangedId = this._keymap.connect('state-changed', () => this._syncState(true));
             this._settingsChangedId = this._settings.connect('changed', this._onSettingsChanged.bind(this));
+            this._isDestroyed = false;
+            this.connect('destroy', () => this._cleanup());
             this._syncState(false);
         }
 
@@ -166,6 +189,8 @@ const CapsNumIndicator = GObject.registerClass(
         }
 
         _syncState(animate = true) {
+            if (this._isDestroyed)
+                return;
             const capsState = this._keymap.get_caps_lock_state();
             const numState = this._keymap.get_num_lock_state();
             const showCaps = this._settings.get_boolean('show-caps-lock');
@@ -248,19 +273,26 @@ const CapsNumIndicator = GObject.registerClass(
             this._initialized = true;
         }
 
-        destroy() {
+        _cleanup() {
+            if (this._isDestroyed)
+                return;
+            this._isDestroyed = true;
             if (this._keymapStateChangedId) {
-                this._keymap.disconnect(this._keymapStateChangedId);
+                try { this._keymap?.disconnect(this._keymapStateChangedId); } catch (_) {}
                 this._keymapStateChangedId = null;
             }
             if (this._settingsChangedId) {
-                this._settings.disconnect(this._settingsChangedId);
+                try { this._settings?.disconnect(this._settingsChangedId); } catch (_) {}
                 this._settingsChangedId = null;
             }
             if (this._notification) {
-                this._notification.destroy();
+                try { this._notification.destroy(); } catch (_) {}
                 this._notification = null;
             }
+        }
+
+        destroy() {
+            this._cleanup();
             super.destroy();
         }
     });

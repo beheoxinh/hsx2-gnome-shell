@@ -107,6 +107,8 @@ export class NotificationsManager {
                 duration: ANIMATION_TIME,
                 mode: Clutter.AnimationMode.EASE_OUT_QUAD,
                 onComplete: () => {
+                    if (!self._isBannerAlive())
+                        return;
                     this._notificationState = MessageTray.State.SHOWN;
                     this._showNotificationCompleted();
                     this._updateState();
@@ -133,6 +135,8 @@ export class NotificationsManager {
                 duration,
                 mode: Clutter.AnimationMode.EASE_OUT_QUAD,
                 onStopped: () => {
+                    if (!self._isBannerAlive())
+                        return;
                     this._notificationState = MessageTray.State.HIDDEN;
                     this._hideNotificationCompleted();
                     this._updateState();
@@ -197,6 +201,8 @@ export class NotificationsManager {
             // banner actors that a disable may already have destroyed.
             this.hideTitleIdleId = GLib.idle_add(GLib.PRIORITY_DEFAULT_IDLE, () => {
                 this.hideTitleIdleId = 0;
+                if (!this._isBannerAlive())
+                    return GLib.SOURCE_REMOVE;
                 try {
                     hideBannerAppTitleRow();
                 } catch (e) {

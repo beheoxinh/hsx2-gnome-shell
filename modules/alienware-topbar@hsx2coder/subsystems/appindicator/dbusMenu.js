@@ -761,6 +761,8 @@ const MenuItemFactory = {
     },
 
     _updateLabel() {
+        if (!this._dbusItem)
+            return;
         const label = this._dbusItem.propertyGet('label').replace(/_([^_])/, '$1');
 
         if (this.label) // especially on GS3.8, the separator item might not even have a hidden label
@@ -768,7 +770,7 @@ const MenuItemFactory = {
     },
 
     _updateOrnament() {
-        if (!this.setOrnament)
+        if (!this.setOrnament || !this._dbusItem)
             return; // separators and alike might not have gotten the polyfill
 
         if (this._dbusItem.propertyGet('toggle-type') === 'checkmark' &&
@@ -782,7 +784,7 @@ const MenuItemFactory = {
     },
 
     async _updateImage() {
-        if (!this._icon)
+        if (!this._icon || !this._dbusItem)
             return; // might be missing on submenus / separators
 
         const iconName = this._dbusItem.propertyGet('icon-name');
@@ -808,10 +810,14 @@ const MenuItemFactory = {
     },
 
     _updateVisible() {
+        if (!this._dbusItem)
+            return;
         this.visible = this._dbusItem.propertyGetBool('visible');
     },
 
     _updateSensitive() {
+        if (!this._dbusItem)
+            return;
         this.setSensitive(this._dbusItem.propertyGetBool('enabled'));
     },
 
@@ -1016,9 +1022,13 @@ export class Client extends Signals.EventEmitter {
         // (_updateMenu) kept its pending item idles and D-Bus calls alive.
         this.cancellable?.cancel();
 
+        if (this._rootMenu && NEED_NESTED_SUBMENU_FIX)
+            delete this._rootMenu._setOpenedSubMenu;
+
         if (this._client)
             this._client.destroy();
 
+        this._openedSubMenu = null;
         this._client   = null;
         this._rootItem = null;
         this._rootMenu = null;

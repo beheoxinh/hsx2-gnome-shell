@@ -878,10 +878,15 @@ export default class AlienwareSuiteExtension extends Extension {
             this._heldStartupOverview = false;
         }
         const lockingNow = isLockAnimating() && this._isLockedState();
+        const hadInFlightBuild = this._building || this._inFlightModules.size > 0;
+        const willParkFade = !hadInFlightBuild && lockingNow && this._loaded.size > 0;
         if (this._loginPanelHidden) {
             for (const actor of this._collectPanelActors()) {
                 actor.remove_transition('opacity');
-                if (!lockingNow)
+                // If LockChromeFade won't own reviving chrome (e.g. lock interrupted
+                // a cold login build before modules loaded), restore opacity now so
+                // panelBox never stays invisible after the subsequent unlock.
+                if (!willParkFade)
                     actor.opacity = 255;
             }
             this._loginPanelHidden = false;
@@ -890,7 +895,6 @@ export default class AlienwareSuiteExtension extends Extension {
             GLib.source_remove(this._deferredEnableId);
             this._deferredEnableId = 0;
         }
-        const hadInFlightBuild = this._building || this._inFlightModules.size > 0;
         this._turns?.cancel();
         this._turns = null;
         this._endBuild();
@@ -911,7 +915,7 @@ export default class AlienwareSuiteExtension extends Extension {
         // the locked check keeps a user disable racing a lock out of it, and
         // an interrupted async build must tear down immediately so pending
         // promises/turns cannot add actors on top of the lock screen.
-        if (!hadInFlightBuild && lockingNow && this._loaded.size > 0) {
+        if (willParkFade) {
             withChromeUnmapped(() => this._releaseUiBatch());
             // Animated lock: the shell calls this inside pushMode, before the
             // lock dialog has drawn a single frame. Tearing down here is what
@@ -1258,6 +1262,8 @@ export default class AlienwareSuiteExtension extends Extension {
                             logError(cleanupError,
                                 `[alienware-suite] cleanup of ${def.uuid} also failed`);
                         }
+                        if (def.uuid === 'alienware-desktop-enable-gnome@hsx2coder')
+                            delete this.DesktopIconsUsableArea;
                         this._loaded.delete(def.uuid);
                     })
                     .finally(() => {
@@ -1276,6 +1282,8 @@ export default class AlienwareSuiteExtension extends Extension {
                     logError(cleanupError,
                         `[alienware-suite] cleanup of ${def.uuid} also failed`);
                 }
+                if (def.uuid === 'alienware-desktop-enable-gnome@hsx2coder')
+                    delete this.DesktopIconsUsableArea;
                 this._loaded.delete(def.uuid);
             }
         }

@@ -417,6 +417,15 @@ export const MediaIndicator = GObject.registerClass(
         this._menuStateChangedId = null;
       }
 
+      if (this._localMgr) {
+        if (this.menu) {
+          try {
+            this._localMgr.removeMenu(this.menu);
+          } catch (_e) {}
+        }
+        this._localMgr = null;
+      }
+
       if (this._state._settingsChangedId && this._settings) {
         try {
           this._settings.disconnect(this._state._settingsChangedId);

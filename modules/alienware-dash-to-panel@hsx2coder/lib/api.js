@@ -57,6 +57,9 @@ export class DashApi
             this.UIStyleClassRemove(classname);
         }
         this.dashShow();
+        this.dashSeparatorShow();
+        this.dashAppRunningDotShow();
+        this.dashIconSizeSetDefault();
 
         // dashShow() returns early without an overview dash; the prototype
         // patch must not outlive the module in that case either.

@@ -343,6 +343,7 @@ export class PanelApi
             // reset to default since GNOME Shell panel is top by default
             if (PanelMenuButtonProto._setMenuOld) {
                 PanelMenuButtonProto.setMenu = PanelMenuButtonProto._setMenuOld;
+                delete PanelMenuButtonProto._setMenuOld;
             }
             return;
         }
@@ -1034,7 +1035,7 @@ export class PanelApi
      */
     keyboardLayoutShow()
     {
-        this._main.panel.statusArea.keyboard.container.show();
+        this._main.panel.statusArea.keyboard?.container?.show();
     }
 
     /**
@@ -1050,7 +1051,7 @@ export class PanelApi
      */
     keyboardLayoutHide()
     {
-        this._main.panel.statusArea.keyboard.container.hide();
+        this._main.panel.statusArea.keyboard?.container?.hide();
     }
 
     /**

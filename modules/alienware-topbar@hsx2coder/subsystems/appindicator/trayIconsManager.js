@@ -65,8 +65,10 @@ export class TrayIconsManager extends Signals.EventEmitter {
             return;
 
         this._tray = new Shell.TrayManager({bgColor: this._getPanelBgColor()});
-        Util.connectSmart(this._tray, 'tray-icon-added', this, this.onTrayIconAdded);
-        Util.connectSmart(this._tray, 'tray-icon-removed', this, this.onTrayIconRemoved);
+        this._trayAddedId = this._tray.connect('tray-icon-added',
+            (_tray, icon) => this.onTrayIconAdded(_tray, icon));
+        this._trayRemovedId = this._tray.connect('tray-icon-removed',
+            (_tray, icon) => this.onTrayIconRemoved(_tray, icon));
 
         this._tray.manage_screen(Main.panel);
     }
@@ -75,6 +77,14 @@ export class TrayIconsManager extends Signals.EventEmitter {
         if (!this._tray)
             return;
 
+        if (this._trayAddedId) {
+            try { this._tray.disconnect(this._trayAddedId); } catch (_) {}
+            this._trayAddedId = 0;
+        }
+        if (this._trayRemovedId) {
+            try { this._tray.disconnect(this._trayRemovedId); } catch (_) {}
+            this._trayRemovedId = 0;
+        }
         IndicatorStatusIcon.getTrayIcons().forEach(i => i.destroy());
         this._tray.unmanage_screen();
         this._tray = null;

@@ -26,6 +26,7 @@ export class TopbarCloneSubsystem {
         this._syncGeometryIdle = 0;
         this._sessionModeId = 0;
         this._panelHeightId = 0;
+        this._panelDestroyId = 0;
         this._builtSignature = null;
     }
 
@@ -47,6 +48,10 @@ export class TopbarCloneSubsystem {
             if (Main.panel && !this._panelHeightId) {
                 this._panelHeightId = Main.panel.connect('notify::height',
                     () => this._syncGeometry());
+                this._panelDestroyId = Main.panel.connect('destroy', () => {
+                    this._panelHeightId = 0;
+                    this._panelDestroyId = 0;
+                });
             }
             if (Main.screenShield) {
                 Main.screenShield.connectObject('locked-changed', () => {
@@ -117,6 +122,10 @@ export class TopbarCloneSubsystem {
         if (this._panelHeightId) {
             try { Main.panel?.disconnect(this._panelHeightId); } catch (_e) {}
             this._panelHeightId = 0;
+        }
+        if (this._panelDestroyId) {
+            try { Main.panel?.disconnect(this._panelDestroyId); } catch (_e) {}
+            this._panelDestroyId = 0;
         }
         if (Main.screenShield) {
             Main.screenShield.disconnectObject(this);
@@ -239,6 +248,7 @@ class SizedClone extends Clutter.Clone {
         super._init(params);
         this._relayoutLaterId = 0;
         this._srcMappedId = 0;
+        this._srcDestroyId = 0;
         // The parent can destroy this clone from C (shell teardown, a parent
         // actor destroyed without going through our JS destroy()), so the
         // later and the source handler are released on the signal.
@@ -257,6 +267,12 @@ class SizedClone extends Clutter.Clone {
             // the size changed.
             this._srcNotifyId = src.connect('notify::size', () => this._queueRelayout());
             this._srcMappedId = src.connect('notify::mapped', () => this._queueRelayout());
+            this._srcDestroyId = src.connect('destroy', () => {
+                this._src = null;
+                this._srcNotifyId = 0;
+                this._srcMappedId = 0;
+                this._srcDestroyId = 0;
+            });
             // No notify::allocation handler: relayout from it caused an
             // allocation storm during lock/unlock, and the empty handler
             // that replaced it still crossed into JS on every allocation of
@@ -336,8 +352,12 @@ class SizedClone extends Clutter.Clone {
         if (this._src && this._srcMappedId) {
             try { this._src.disconnect(this._srcMappedId); } catch (_e) { /* already disconnected */ }
         }
+        if (this._src && this._srcDestroyId) {
+            try { this._src.disconnect(this._srcDestroyId); } catch (_e) { /* already disconnected */ }
+        }
         this._srcNotifyId = 0;
         this._srcMappedId = 0;
+        this._srcDestroyId = 0;
         this._src = null;
     }
 
@@ -365,6 +385,7 @@ class CloneTopBar extends St.Widget {
         this.monitorIndex = monitorIndex;
         this._menuCloseIds = new Map();
         this._settings = settings;
+        this.connect('destroy', () => this._cleanup());
 
         this.connect('button-press-event', (_a, event) => {
             const b = event.get_button();
@@ -475,14 +496,23 @@ class CloneTopBar extends St.Widget {
         else
             menu.open(true);
         if (!this._menuCloseIds.has(role)) {
+            let destroyId = 0;
             const id = menu.connect('open-state-changed', (m, isOpen) => {
                 if (!isOpen) {
                     m.sourceActor = originalSource;
-                    m.disconnect(id);
-                    this._menuCloseIds.delete(role);
+                    try { m.disconnect(id); } catch (_e) {}
+                    if (destroyId) {
+                        try { m.disconnect(destroyId); } catch (_e) {}
+                        destroyId = 0;
+                    }
+                    this._menuCloseIds?.delete(role);
                 }
             });
-            this._menuCloseIds.set(role, {id, menu, originalSource});
+            destroyId = menu.connect('destroy', () => {
+                destroyId = 0;
+                this._menuCloseIds?.delete(role);
+            });
+            this._menuCloseIds.set(role, {id, destroyId, menu, originalSource});
         }
     }
 
@@ -541,7 +571,7 @@ class CloneTopBar extends St.Widget {
         }
     }
 
-    destroy() {
+    _cleanup() {
         if (this._isDestroyed)
             return;
         this._isDestroyed = true;
@@ -553,13 +583,15 @@ class CloneTopBar extends St.Widget {
             this._settingIds = null;
         }
         if (this._menuCloseIds) {
-            for (const {id, menu, originalSource} of this._menuCloseIds.values()) {
+            for (const {id, destroyId, menu, originalSource} of this._menuCloseIds.values()) {
                 try {
                     // A menu destroyed without closing takes its handlers
                     // with it; disconnecting a dead id is glib's
                     // "has no handler with id" warning, not an exception.
                     if (GObject.signal_handler_is_connected(menu, id))
                         menu.disconnect(id);
+                    if (destroyId && GObject.signal_handler_is_connected(menu, destroyId))
+                        menu.disconnect(destroyId);
                     // Restore what the menu had before the clone borrowed it,
                     // the same as the close path does; the indicator itself is
                     // not necessarily the original source.
@@ -570,13 +602,17 @@ class CloneTopBar extends St.Widget {
             this._menuCloseIds.clear();
             this._menuCloseIds = null;
         }
+        this._settings = null;
+    }
+
+    destroy() {
+        this._cleanup();
         for (const a of [this._wsClone, this._centerClone, this._qsClone,
             this._wsButton, this._qsButton]) {
             try { a?.destroy(); } catch (_e) { /* already disconnected */ }
         }
         this._wsClone = this._centerClone = this._qsClone = null;
         this._wsButton = this._qsButton = null;
-        this._settings = null;
         super.destroy();
     }
 });
@@ -624,7 +660,8 @@ class ClonePanelBox {
                 'shell-focus-top-bar-symbolic', {sortGroup: CtrlAltTab.SortGroup.TOP});
             this._groupAdded = true;
 
-            Main.uiGroup.set_child_below_sibling(this.panelBox, Main.layoutManager.panelBox);
+            if (Main.layoutManager.panelBox?.get_parent() === Main.uiGroup)
+                Main.uiGroup.set_child_below_sibling(this.panelBox, Main.layoutManager.panelBox);
         } catch (e) {
             this.destroy();
             throw e;

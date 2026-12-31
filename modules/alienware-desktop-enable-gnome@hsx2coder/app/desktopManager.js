@@ -793,15 +793,25 @@ var DesktopManager = class {
         case Enums.DndTargetInfo.GNOME_ICON_LIST:
         case Enums.DndTargetInfo.URI_LIST:
             if (fileList.length != 0) {
-                this.clearFileCoordinates(fileList, [xDestination, yDestination]);
-                let data = Gio.File.new_for_uri(fileList[0]).query_info('id::filesystem', Gio.FileQueryInfoFlags.NONE, null);
-                let idFS = data.get_attribute_string('id::filesystem');
-                if ((this.desktopFsId == idFS) && !forceCopy) {
-                    DBusUtils.RemoteFileOperations.MoveURIsRemote(fileList, `file://${GLib.get_user_special_dir(GLib.UserDirectory.DIRECTORY_DESKTOP)}`);
-                    Gtk.drag_finish(context, true, true, Gtk.get_current_event_time());
-                } else {
-                    DBusUtils.RemoteFileOperations.CopyURIsRemote(fileList, `file://${GLib.get_user_special_dir(GLib.UserDirectory.DIRECTORY_DESKTOP)}`);
-                    Gtk.drag_finish(context, true, false, Gtk.get_current_event_time());
+                const desktopDir = GLib.get_user_special_dir(GLib.UserDirectory.DIRECTORY_DESKTOP);
+                if (!desktopDir) {
+                    Gtk.drag_finish(context, false, false, Gtk.get_current_event_time());
+                    break;
+                }
+                try {
+                    this.clearFileCoordinates(fileList, [xDestination, yDestination]);
+                    let data = Gio.File.new_for_uri(fileList[0]).query_info('id::filesystem', Gio.FileQueryInfoFlags.NONE, null);
+                    let idFS = data.get_attribute_string('id::filesystem');
+                    if ((this.desktopFsId == idFS) && !forceCopy) {
+                        DBusUtils.RemoteFileOperations.MoveURIsRemote(fileList, `file://${desktopDir}`);
+                        Gtk.drag_finish(context, true, true, Gtk.get_current_event_time());
+                    } else {
+                        DBusUtils.RemoteFileOperations.CopyURIsRemote(fileList, `file://${desktopDir}`);
+                        Gtk.drag_finish(context, true, false, Gtk.get_current_event_time());
+                    }
+                } catch (e) {
+                    console.error(e, 'DING DnD drop failed');
+                    Gtk.drag_finish(context, false, false, Gtk.get_current_event_time());
                 }
             } else {
                 Gtk.drag_finish(context, false, false, Gtk.get_current_event_time());
@@ -1428,6 +1438,10 @@ var DesktopManager = class {
         });
     }
     findFiles(window, text) {
+        if (this._findFileWindow) {
+            this._findFileWindow.present();
+            return;
+        }
         this._findFileWindow = new Gtk.Dialog({
             transientFor: window,
             use_header_bar: true,

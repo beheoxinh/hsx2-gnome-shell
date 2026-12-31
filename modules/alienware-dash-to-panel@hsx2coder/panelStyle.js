@@ -240,12 +240,18 @@ export const PanelStyle = class {
 
   _removeStyles() {
     /* disconnect signal */
-    if (this._rightBoxActorAddedID)
+    if (this._rightBoxActorAddedID) {
       this.panel._rightBox.disconnect(this._rightBoxActorAddedID)
-    if (this._centerBoxActorAddedID)
+      this._rightBoxActorAddedID = 0
+    }
+    if (this._centerBoxActorAddedID) {
       this.panel._centerBox.disconnect(this._centerBoxActorAddedID)
-    if (this._leftBoxActorAddedID)
+      this._centerBoxActorAddedID = 0
+    }
+    if (this._leftBoxActorAddedID) {
       this.panel._leftBox.disconnect(this._leftBoxActorAddedID)
+      this._leftBoxActorAddedID = 0
+    }
 
     this._restoreOriginalStyle(this.panel._rightBox)
     this._restoreOriginalStyle(this.panel._centerBox)

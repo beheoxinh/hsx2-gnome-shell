@@ -70,6 +70,7 @@ export class AudioCapture {
     this._onSamples = onSamples
     this._onStopped = onStopped
     this._process = null
+    this._stdout = null
     this._cancellable = null
   }
 
@@ -91,13 +92,21 @@ export class AudioCapture {
       return false
     }
     this._cancellable = new Gio.Cancellable()
-    this._read(this._process.get_stdout_pipe(), this._cancellable, null)
+    this._stdout = this._process.get_stdout_pipe()
+    this._read(this._stdout, this._cancellable, null)
     return true
   }
 
   stop() {
     this._cancellable?.cancel()
     this._cancellable = null
+    const stdout = this._stdout
+    this._stdout = null
+    if (stdout) {
+      try {
+        stdout.close_async(GLib.PRIORITY_DEFAULT, null, null)
+      } catch {}
+    }
     this._process?.force_exit()
     this._process = null
   }

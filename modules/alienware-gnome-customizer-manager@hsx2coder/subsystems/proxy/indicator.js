@@ -76,6 +76,8 @@ class AlienwareProxyToggle extends QuickMenuToggle {
 
         this.menu.setHeader(this.gicon, 'System Proxy');
         this._profiles = new PopupMenu.PopupMenuSection();
+        this._profileItems = new Map();
+        this._profileOrder = [];
         this.menu.addMenuItem(this._profiles);
         this.menu.addMenuItem(new PopupMenu.PopupSeparatorMenuItem());
         this.menu.addAction('Proxy Settings', () => controller.openPrefs('proxy'));
@@ -83,6 +85,9 @@ class AlienwareProxyToggle extends QuickMenuToggle {
         // QuickSettingsMenu parents item.menu.actor into its overlay and never
         // removes it; destroying the toggle alone would leak the menu per lock
         this.connect('destroy', () => {
+            this._profileItems.clear();
+            this._profileOrder = [];
+            this._profiles = null;
             this.menu?.destroy();
             this.menu = null;
             this._controller = null;
@@ -91,19 +96,40 @@ class AlienwareProxyToggle extends QuickMenuToggle {
 
     /** @param {{profiles: object[], active: object|null}} list */
     setProfiles({profiles, active}) {
-        this._profiles.removeAll();
+        if (!this._profiles)
+            return;
         if (profiles.length === 0) {
+            this._profileItems.clear();
+            this._profileOrder = [];
+            this._profiles.removeAll();
             const item = new PopupMenu.PopupMenuItem('No proxy server yet');
             item.sensitive = false;
             this._profiles.addMenuItem(item);
             return;
         }
+        const sameOrder = profiles.length === this._profileOrder.length &&
+            profiles.every((p, i) => p.id === this._profileOrder[i] && this._profileItems.has(p.id));
+        if (sameOrder) {
+            // Update in-place so clicking a profile inside its own 'activate'
+            // handler does not destroy the emitting PopupMenuItem mid-callback.
+            for (const p of profiles) {
+                const item = this._profileItems.get(p.id);
+                item.label.text = p.name ? `${p.name}  ·  ${describeProfile(p)}` : describeProfile(p);
+                item.setOrnament(p.id === active?.id ? PopupMenu.Ornament.CHECK : PopupMenu.Ornament.NONE);
+            }
+            return;
+        }
+        this._profileItems.clear();
+        this._profileOrder = [];
+        this._profiles.removeAll();
         for (const p of profiles) {
             const item = new PopupMenu.PopupMenuItem(
                 p.name ? `${p.name}  ·  ${describeProfile(p)}` : describeProfile(p));
             item.setOrnament(p.id === active?.id ? PopupMenu.Ornament.CHECK : PopupMenu.Ornament.NONE);
             item.connect('activate', () => this._controller?.selectProfile(p.id));
             this._profiles.addMenuItem(item);
+            this._profileItems.set(p.id, item);
+            this._profileOrder.push(p.id);
         }
     }
 

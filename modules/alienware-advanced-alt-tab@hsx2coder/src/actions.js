@@ -178,6 +178,8 @@ export const Actions = class {
 
     moveToCurrentWS() {
         let selected = this._getSelectedTarget();
+        if (!selected)
+            return;
 
         let winList;
         if (selected.cachedWindows)
@@ -194,6 +196,10 @@ export const Actions = class {
 
         this._wsp._showWindow();
         this._wsp._delayedUpdate(100);
+    }
+
+    moveWindowToCurrentWs(metaWindow, monitorIndex = -1) {
+        this._moveWindowToCurrentWs(metaWindow, monitorIndex);
     }
 
     _moveWindowToCurrentWs(metaWindow, monitorIndex = -1) {

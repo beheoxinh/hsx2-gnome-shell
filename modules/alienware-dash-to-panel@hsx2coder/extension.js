@@ -48,6 +48,7 @@ const UBUNTU_DOCK_UUID = 'ubuntu-dock@ubuntu.com'
 let panelManager
 let startupCompleteHandler
 let ubuntuDockDelayId = 0
+let cachedDtpSchemaObj = null
 
 export let DTP_EXTENSION = null
 export let SETTINGS = null
@@ -97,16 +98,17 @@ export default class DashToPanelExtension extends Extension {
     // main loop turn and awaits this promise: build the panels the same way.
     const staged = isUnlocking() || isSuiteBuilding()
     DTP_EXTENSION = this
-    // load settings manually so schema source is correct
-    const GioSSS = Gio.SettingsSchemaSource
-    const schemaDir = GLib.build_filenamev([this.path, 'schemas'])
-    let schemaSource
-    if (GLib.file_test(schemaDir, GLib.FileTest.IS_DIR))
-      schemaSource = GioSSS.new_from_directory(schemaDir, GioSSS.get_default(), false)
-    else
-      schemaSource = GioSSS.get_default()
-    const schemaObj = schemaSource.lookup('org.gnome.shell.extensions.dash-to-panel', true)
-    SETTINGS = new Gio.Settings({settings_schema: schemaObj})
+    // load settings manually so schema source is correct (cached across unlocks
+    // to avoid re-parsing gschemas.compiled from disk on every screen unlock)
+    if (!cachedDtpSchemaObj) {
+      const GioSSS = Gio.SettingsSchemaSource
+      const schemaDir = GLib.build_filenamev([this.path, 'schemas'])
+      const schemaSource = GLib.file_test(schemaDir, GLib.FileTest.IS_DIR)
+        ? GioSSS.new_from_directory(schemaDir, GioSSS.get_default(), false)
+        : GioSSS.get_default()
+      cachedDtpSchemaObj = schemaSource.lookup('org.gnome.shell.extensions.dash-to-panel', true)
+    }
+    SETTINGS = new Gio.Settings({settings_schema: cachedDtpSchemaObj})
     DESKTOPSETTINGS = new Gio.Settings({
       schema_id: 'org.gnome.desktop.interface',
     })

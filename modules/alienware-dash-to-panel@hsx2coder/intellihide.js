@@ -165,11 +165,15 @@ export const Intellihide = class {
 
     this._setTrackPanel(false)
     this._removeRevealMechanism()
-
-    if (!Main.sessionMode?.isLocked) this._revealPanel(!reset)
-
     this._signalsHandler.destroy()
     this._timeoutsHandler.destroy()
+    Utils.stopAnimations(this._panelBox)
+
+    if (!Main.sessionMode?.isLocked) this._revealPanel(!reset)
+    // Always restore Mutter fullscreen unredirect: if the panel was hidden at
+    // disable/lock time, notify::visible had disabled unredirect and we just
+    // disconnected that handler above.
+    Utils.setDisplayUnredirect(true)
   }
 
   destroy() {
@@ -581,15 +585,18 @@ export const Intellihide = class {
     Utils.stopAnimations(this._panelBox)
     this._animationDestination = destination
 
-    let update = () =>
+    let update = () => {
+      if (!this.enabled) return
       this._timeoutsHandler.add([
         T3,
         POST_ANIMATE_MS,
         () => {
+          if (!this.enabled) return
           Main.layoutManager._queueUpdateRegions()
           this._queueUpdatePanelPosition()
         },
       ])
+    }
 
     if (immediate) {
       this._panelBox[this._translationProp] = destination
@@ -612,6 +619,7 @@ export const Intellihide = class {
         delay,
         transition: 'easeOutQuad',
         onComplete: () => {
+          if (!this.enabled) return
           this._panelBox.visible = !destination
           onComplete ? onComplete() : null
           update()

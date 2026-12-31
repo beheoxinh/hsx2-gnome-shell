@@ -827,6 +827,15 @@ export const WindowSwitcherPopup = {
         this._removeCaptions();
         this._destroyWinPreview();
 
+        if (this._windowMenu) {
+            const menu = this._windowMenu;
+            this._windowMenu = null;
+            try {
+                menu.close(BoxPointer.PopupAnimation.NONE);
+                menu.destroy();
+            } catch (_) {}
+        }
+
         if (this._wsTmb) {
             // remove_child() alone orphaned the ThumbnailsBox with all its
             // workspace/window signal handlers still connected.
@@ -1097,7 +1106,7 @@ export const WindowSwitcherPopup = {
             break;
         case Enum.Position.BOTTOM:
             translationY = this._switcherList.height +
-                        (this.PANEL_TOP ? (Main.panel.height + this.MARGIN_BOTTOM) / this.SCALE_FACTOR : this.MARGIN_BOTTOM);
+                        (this.PANEL_BOTTOM ? (Main.panel.height + this.MARGIN_BOTTOM) / this.SCALE_FACTOR : this.MARGIN_BOTTOM);
             break;
         }
         this._switcherList.translation_y = translationY;
@@ -1115,6 +1124,9 @@ export const WindowSwitcherPopup = {
             translation_y: 0,
             duration: ANIMATION_TIME * opt.ANIMATION_TIME_FACTOR,
             mode: Clutter.AnimationMode.EASE_OUT_QUAD,
+            onStopped: () => {
+                this._inAnimation = false;
+            },
             onComplete: () => {
                 if (this._wsTmb) {
                     this._wsTmb.opacity = 0;
@@ -1183,8 +1195,9 @@ export const WindowSwitcherPopup = {
                 translation_y: translationY,
                 duration: ANIMATION_TIME / 2 * opt.ANIMATION_TIME_FACTOR,
                 mode: Clutter.AnimationMode.EASE_IN_QUAD,
-                onComplete: () => {
-                    this.destroy();
+                onStopped: () => {
+                    if (!this._destroyed)
+                        this.destroy();
                 },
             });
 
@@ -1202,6 +1215,9 @@ export const WindowSwitcherPopup = {
     },
 
     fadeAndDestroy() {
+        if (this._destroyed || this._closing)
+            return;
+        this._closing = true;
         this._popModal();
 
         if (this._itemCaption)
@@ -2092,12 +2108,22 @@ export const WindowSwitcherPopup = {
         const windowMenuManager = new WindowMenu.WindowMenuManager(this);
         const item = this._items[this._selectedIndex];
 
-        opt.cancelTimeout = true;
+        if (opt)
+            opt.cancelTimeout = true;
 
         windowMenuManager.showWindowMenuForWindow(selected, Meta.WindowMenuType.WM, item);
+        if (!windowMenuManager.menu) {
+            if (opt)
+                opt.cancelTimeout = false;
+            return;
+        }
+        this._windowMenu = windowMenuManager.menu;
         windowMenuManager.menu.connect('destroy',
             () => {
-                opt.cancelTimeout = false;
+                if (this._windowMenu === windowMenuManager.menu)
+                    this._windowMenu = null;
+                if (opt)
+                    opt.cancelTimeout = false;
             }
         );
     },

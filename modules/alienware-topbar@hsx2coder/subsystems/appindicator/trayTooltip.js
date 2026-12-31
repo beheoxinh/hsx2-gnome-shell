@@ -99,14 +99,23 @@ export class TrayTooltip {
         if (!text)
             return;
 
+        const monitor = Main.layoutManager.findMonitorForActor(button) ?? Main.layoutManager.primaryMonitor;
+        if (!monitor)
+            return;
+
         // the look of the names in the tray fan
-        this._label = new St.Label({style_class: 'appindicator-fan-label', text, opacity: 0});
-        Main.uiGroup.add_child(this._label);
-        offerGlass(this._label);
-        this._monitor = Main.layoutManager.findMonitorForActor(button);
-        sharpenText(this._label, this._monitor);
+        const label = new St.Label({style_class: 'appindicator-fan-label', text, opacity: 0});
+        this._label = label;
+        label.connect('destroy', () => {
+            if (this._label === label)
+                this._label = null;
+        });
+        Main.uiGroup.add_child(label);
+        offerGlass(label);
+        this._monitor = monitor;
+        sharpenText(label, this._monitor);
         this._place();
-        this._label.ease({
+        label.ease({
             opacity: 255,
             duration: FADE_MS,
             mode: Clutter.AnimationMode.EASE_OUT_QUAD,
@@ -117,6 +126,8 @@ export class TrayTooltip {
     _place() {
         const label = this._label;
         const monitor = this._monitor;
+        if (!label || !monitor)
+            return;
         const [x, y] = this._button.get_transformed_position();
         const [w, h] = this._button.get_transformed_size();
         const [, width] = label.get_preferred_width(-1);

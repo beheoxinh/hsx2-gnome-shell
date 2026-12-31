@@ -51,13 +51,28 @@ const _DEFAULT_TAB_ICON_SIZE    = 18;
 const _DEFAULT_SINGLE_ICON_SIZE = 28;
 
 
-function _isDarkTheme() {
+let _cachedThemeSettings = null;
+let _cachedThemeKey = null;
+
+function _isDarkTheme(settingsOverride = null) {
   try {
-    const s = new Gio.Settings({ schema_id: playerConstant.INTERFACE_SCHEMA });
-    const keys = s.list_keys();
-    if (keys.indexOf(playerConstant.INTERFACE_KEY) !== -1)
+    const s =
+      settingsOverride ||
+      (_cachedThemeSettings ??= new Gio.Settings({
+        schema_id: playerConstant.INTERFACE_SCHEMA,
+      }));
+    if (_cachedThemeKey === null) {
+      const keys = s.list_keys();
+      if (keys.indexOf(playerConstant.INTERFACE_KEY) !== -1)
+        _cachedThemeKey = playerConstant.INTERFACE_KEY;
+      else if (keys.indexOf(playerConstant.GTK_THEME_KEY) !== -1)
+        _cachedThemeKey = playerConstant.GTK_THEME_KEY;
+      else
+        _cachedThemeKey = "";
+    }
+    if (_cachedThemeKey === playerConstant.INTERFACE_KEY)
       return s.get_string(playerConstant.INTERFACE_KEY) === "prefer-dark";
-    if (keys.indexOf(playerConstant.GTK_THEME_KEY) !== -1)
+    if (_cachedThemeKey === playerConstant.GTK_THEME_KEY)
       return s
         .get_string(playerConstant.GTK_THEME_KEY)
         .toLowerCase()

@@ -197,8 +197,15 @@ export class Registry {
                     if (file_info.get_size() >= CACHE_FILE_SIZE * 1024 * 1024) {
                         let destination = Gio.file_new_for_path(this.BACKUP_REGISTRY_PATH);
 
-                        file.move(destination, FileCopyFlags.OVERWRITE, null, null);
-                        resolve(empty);
+                        file.move_async(destination, FileCopyFlags.OVERWRITE,
+                            GLib.PRIORITY_DEFAULT, null, null, (f, moveRes) => {
+                                try {
+                                    f.move_finish(moveRes);
+                                } catch (e) {
+                                    console.error(e);
+                                }
+                                resolve(empty);
+                            });
                         return;
                     }
                 } catch (e) {

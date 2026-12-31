@@ -1047,6 +1047,23 @@ export const Taskbar = class extends EventEmitter {
     this._signalsHandler.destroy()
     this._signalsHandler = 0
 
+    if (this._dragMonitor) {
+      if (
+        this._dragInfo &&
+        this._dragInfo[1]?._dashItemContainer instanceof DragPlaceholderItem
+      ) {
+        try {
+          this._dragInfo[1]._dashItemContainer.destroy()
+        } catch (_) {}
+        delete this._dragInfo[1]._dashItemContainer
+      }
+      this._dragInfo = null
+      try {
+        DND.removeDragMonitor(this._dragMonitor)
+      } catch (_) {}
+      this._dragMonitor = null
+    }
+
     if (this.overflowFan) {
       this.overflowFan.destroy()
       this.overflowFan = null
@@ -3728,10 +3745,32 @@ export const TaskbarItemContainer = GObject.registerClass(
     _init() {
       super._init()
       this.x_expand = this.y_expand = false
+      this._isDestroyed = false
+      this.connect('destroy', () => {
+        this._isDestroyed = true
+        if (this._raisedClone) {
+          const clone = this._raisedClone
+          const container = this._raisedCloneContainer
+          delete this._raisedClone
+          delete this._raisedCloneContainer
+          try {
+            Utils.stopAnimations(clone)
+            if (clone.source && _isSafeActor(clone.source))
+              clone.source.opacity = 255
+            if (_isSafeActor(clone)) clone.destroy()
+          } catch (_) {}
+          try {
+            if (container && _isSafeActor(container)) container.destroy()
+          } catch (_) {}
+        }
+      })
     }
 
     vfunc_allocate(box) {
-      if (this.child == null) return
+      if (this.child == null) {
+        this.set_allocation(box)
+        return
+      }
 
       Utils.sanitizeBox(box, 'taskbar-item')
       this.set_allocation(box)
@@ -3952,7 +3991,7 @@ export const TaskbarItemContainer = GObject.registerClass(
         time: time,
         transition: 'easeOutQuad',
         onComplete: () => {
-          if (!level && this._raisedClone && this._raisedClone.source) {
+          if (!level && !this._isDestroyed && this._raisedClone && this._raisedClone.source) {
             this._raisedClone.source.opacity = 255
             this._raisedClone.destroy()
             delete this._raisedClone

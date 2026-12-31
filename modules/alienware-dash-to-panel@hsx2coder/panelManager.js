@@ -380,7 +380,7 @@ export const PanelManager = class {
       () => (this._bannerBinDestroyId = 0),
     )
     Main.messageTray._bannerBin.ease = (params) => {
-      if (!this._bannerBinDestroyId) return
+      if (this._disabled || !this._bannerBinDestroyId || isShellClosing()) return
 
       if (params.y === 0) {
         let panelOnPrimary = this.allPanels.find(
@@ -396,10 +396,12 @@ export const PanelManager = class {
           params.y += panelOnPrimary.geom.outerSize
       }
 
-      Object.getPrototypeOf(Main.messageTray._bannerBin).ease.call(
-        Main.messageTray._bannerBin,
-        params,
-      )
+      try {
+        Object.getPrototypeOf(Main.messageTray._bannerBin).ease.call(
+          Main.messageTray._bannerBin,
+          params,
+        )
+      } catch {}
     }
 
     this._signalsHandler = new Utils.GlobalSignalsHandler()

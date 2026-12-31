@@ -221,7 +221,10 @@ export class PortalWindowManager {
         const watched = this._watchedParents.has(win);
         if (needed && !watched) {
             this._watchedParents.add(win);
-            win.connectObject('unmanaged', () => this._onWatchedParentUnmanaged(win), this._parentTag);
+            win.connectObject(
+                'unmanaging', () => this._onWatchedParentUnmanaged(win),
+                'unmanaged', () => this._onWatchedParentUnmanaged(win),
+                this._parentTag);
         } else if (!needed && watched) {
             this._watchedParents.delete(win);
             try {
@@ -472,6 +475,11 @@ export class PortalWindowManager {
             this._retainParent(parent);
 
             win.connectObject(
+                'unmanaging', () => {
+                    const current = this._managed.get(win);
+                    if (current)
+                        this._release(win, current, {restoreAbove: false});
+                },
                 'unmanaged', () => {
                     const current = this._managed.get(win);
                     if (current)

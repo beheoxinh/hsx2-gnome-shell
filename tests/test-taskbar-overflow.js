@@ -1766,10 +1766,9 @@ export function run({ assert, assertEqual }) {
 
             const hideApp = sliceBetween(src, '_hideApp(app) {', '_confirmForceQuit() {');
             assert(
-                hideApp.includes('!this.sourceActor._confirmDialogOwner') &&
-                    hideApp.includes('!this.sourceActor._isDestroyed') &&
-                    hideApp.includes('!this.sourceActor._destroyed'),
-                '_hideApp guards disposed actor and _confirmDialogOwner before destroy()',
+                hideApp.includes("settings.set_strv('hidden-apps', hiddenApps)") &&
+                    !hideApp.includes('this.sourceActor.destroy()'),
+                '_hideApp relies on changed::hidden-apps redisplay instead of destroying sourceActor directly',
             );
 
             const showAppsPad = sliceBetween(src, 'setShowAppsPadding() {', 'createMenu() {');

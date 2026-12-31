@@ -29,9 +29,7 @@ export class QuickSettingsCustomizer {
     #originals = {};
     #callSignals = {};
     #logged = {};
-    #rfkillShowSignal = null;
     #rfkillToggle = null;
-    #backlightShowSignal = null;
     #backlightItem = null;
     #restoreWired = null;
 
@@ -155,23 +153,27 @@ export class QuickSettingsCustomizer {
             rfkill._rfkillToggle.hide();
             rfkill._sync();
 
-            if (!this.#rfkillShowSignal) {
+            if (!this.#rfkillToggle) {
                 this.#rfkillToggle = rfkill._rfkillToggle;
-                this.#rfkillShowSignal = rfkill._rfkillToggle.connect('show', () => {
-                    rfkill._rfkillToggle.hide();
-                    rfkill._sync();
-                });
+                this.#rfkillToggle.connectObject(
+                    'show', () => {
+                        rfkill._rfkillToggle.hide();
+                        rfkill._sync();
+                    },
+                    'destroy', () => {
+                        this.#rfkillToggle = null;
+                    },
+                    this);
             }
         });
     }
 
     #disconnectRfkillShow() {
-        if (this.#rfkillShowSignal) {
+        if (this.#rfkillToggle) {
             try {
-                this.#rfkillToggle?.disconnect(this.#rfkillShowSignal);
+                this.#rfkillToggle.disconnectObject(this);
             } catch (_) {}
         }
-        this.#rfkillShowSignal = null;
         this.#rfkillToggle = null;
     }
 
@@ -210,20 +212,24 @@ export class QuickSettingsCustomizer {
 
             item.hide();
 
-            if (!this.#backlightShowSignal) {
+            if (!this.#backlightItem) {
                 this.#backlightItem = item;
-                this.#backlightShowSignal = item.connect('show', () => item.hide());
+                this.#backlightItem.connectObject(
+                    'show', () => item.hide(),
+                    'destroy', () => {
+                        this.#backlightItem = null;
+                    },
+                    this);
             }
         });
     }
 
     #disconnectBacklightShow() {
-        if (this.#backlightShowSignal) {
+        if (this.#backlightItem) {
             try {
-                this.#backlightItem?.disconnect(this.#backlightShowSignal);
+                this.#backlightItem.disconnectObject(this);
             } catch (_) {}
         }
-        this.#backlightShowSignal = null;
         this.#backlightItem = null;
     }
 
@@ -288,6 +294,8 @@ export class QuickSettingsCustomizer {
         if (!call)
             return;
         try {
+            if (typeof call.obj.is_finalized === 'function' && call.obj.is_finalized())
+                return;
             call.obj.disconnect(call.id);
         } catch (_) {}
     }

@@ -74,21 +74,6 @@ const NET_FS_TYPES = new Set([
     'mtp', 'mtpfs', 'jmtpfs', 'simple-mtpfs',
 ]);
 
-Clutter.Actor.prototype.raise_top = function raise_top() {
-    const parent = this.get_parent();
-    if (!parent) {
-        return;
-    }
-    parent.set_child_above_sibling(this, null);
-}
-Clutter.Actor.prototype.reparent = function reparent(newParent) {
-    const parent = this.get_parent();
-    if (parent) {
-        parent.remove_child(this);
-    }
-    newParent.add_child(this);
-}
-
 function l_limit(t) {
     return (t > 0) ? t : 1000;
 }
@@ -657,6 +642,7 @@ const Chart = class SystemMonitor_Chart {
         this._themeContext = themeContext;
         this._scaleFactorId = themeContext.connect('notify::scale-factor', this.rescale.bind(this));
         this.actor.connect('repaint', this._draw.bind(this));
+        this.actor.connect('destroy', () => this.destroy());
     }
     destroy() {
         this._disposed = true;
@@ -703,7 +689,7 @@ const Chart = class SystemMonitor_Chart {
         this.actor.queue_repaint();
     }
     _draw() {
-        if (!this.actor.visible) {
+        if (this._disposed || !this.actor.visible) {
             return;
         }
         this._unpainted = false;
@@ -953,6 +939,7 @@ const Graph = class SystemMonitor_Graph {
         this._actorDestroyed = false;
         this.actor.connect('destroy', () => {
             this._actorDestroyed = true;
+            this._releaseGraphSignals();
         });
         this.width = width;
         this.height = height;
@@ -1052,11 +1039,15 @@ const Graph = class SystemMonitor_Graph {
         this.menu_item.actor.visible = visible;
     }
     set_scale(themeContext) {
+        if (this._actorDestroyed || !this.actor)
+            return;
         this.scale_factor = themeContext.scale_factor;
         this.actor.set_width(this.width * this.scale_factor * this.text_scaling);
         this.actor.set_height(this.height * this.scale_factor * this.text_scaling);
     }
     set_text_scaling(interfaceSettings, key) {
+        if (this._actorDestroyed || !this.actor)
+            return;
         // FIXME: for some reason we only get this signal once, not on later
         // changes to the setting
         //log('[System monitor] got text scaling signal');
@@ -1099,7 +1090,7 @@ const Bar = class SystemMonitor_Bar extends Graph {
         }
     }
     _draw() {
-        if (!this.actor.visible) {
+        if (this._actorDestroyed || !this.actor?.visible) {
             return;
         }
         let thickness = this.extension._Style.bar_thickness() * this.scale_factor * this.text_scaling;
@@ -1473,7 +1464,7 @@ const TipMenu = class SystemMonitor_TipMenu extends PopupMenu.PopupMenuBase {
         this.isOpen = true;
         this._shift();
         this.actor.show();
-        this.actor.raise_top();
+        this.actor.get_parent()?.set_child_above_sibling(this.actor, null);
         this.emit('open-state-changed', true);
     }
     close(animate) {
@@ -1669,12 +1660,13 @@ const ElementBase = class SystemMonitor_ElementBase extends TipBox {
         this.colors = [];
         for (let color in this.color_name) {
             let name = this.elt + '-' + this.color_name[color] + '-color';
+            let idx = this.colors.length;
             let clutterColor = color_from_string(Schema.get_string(name));
             Schema.connect('changed::' + name, (schema, key) => {
-                this.clutterColor = color_from_string(Schema.get_string(key));
-            });
-            Schema.connect('changed::' + name, () => {
-                this.chart.actor.queue_repaint();
+                if (this._disposed)
+                    return;
+                this.colors[idx] = color_from_string(Schema.get_string(key));
+                this.chart?.actor?.queue_repaint();
             });
             this.colors.push(clutterColor);
         }
@@ -1686,13 +1678,15 @@ const ElementBase = class SystemMonitor_ElementBase extends TipBox {
         this.chart = new Chart(this.extension, element_width, IconSize, this);
 
         Schema.connect('changed::background', () => {
-            this.chart.actor.queue_repaint();
+            if (!this._disposed)
+                this.chart?.actor?.queue_repaint();
         });
 
         this.actor.visible = Schema.get_boolean(this.elt + '-display');
         Schema.connect(
             'changed::' + this.elt + '-display', (schema, key) => {
-                this.actor.visible = Schema.get_boolean(key);
+                if (!this._disposed)
+                    this.actor.visible = Schema.get_boolean(key);
             });
 
         this.restart_update_timer(l_limit(Schema.get_int(this.elt + '-refresh-time')));
@@ -1700,9 +1694,13 @@ const ElementBase = class SystemMonitor_ElementBase extends TipBox {
         Schema.connect(
             'changed::' + this.elt + '-refresh-time',
             (schema, key) => {
-                this.restart_update_timer(l_limit(Schema.get_int(key)));
+                if (!this._disposed)
+                    this.restart_update_timer(l_limit(Schema.get_int(key)));
             });
-        Schema.connect('changed::' + this.elt + '-graph-width', this.resize.bind(this));
+        Schema.connect('changed::' + this.elt + '-graph-width', () => {
+            if (!this._disposed)
+                this.resize();
+        });
 
         if (this.elt === 'thermal') {
             Schema.connect('changed::thermal-threshold',
@@ -4148,15 +4146,20 @@ const Gpu = class SystemMonitor_Gpu extends ElementBase {
 const Icon = class SystemMonitor_Icon {
     constructor(extension) {
         this.extension = extension;
+        this._disposed = false;
         this.actor = new St.Icon({
             icon_name: 'org.gnome.SystemMonitor-symbolic',
             style_class: 'system-status-icon'
+        });
+        this.actor.connect('destroy', () => {
+            this._disposed = true;
         });
         this.actor.visible = this.extension._Schema.get_boolean('icon-display');
         this.extension._Schema.connect(
             'changed::icon-display',
             () => {
-                this.actor.visible = this.extension._Schema.get_boolean('icon-display');
+                if (!this._disposed)
+                    this.actor.visible = this.extension._Schema.get_boolean('icon-display');
             }
         );
     }
@@ -4487,31 +4490,15 @@ export default class SystemMonitorExtension extends Extension {
             (menu, isOpen) => {
                 this._menuIsOpen = isOpen;
                 if (isOpen) {
-                    this.__sm.pie.actor.queue_repaint();
-                    this.__sm.bar.actor.queue_repaint();
+                    if (!this.__sm.pie._actorDestroyed)
+                        this.__sm.pie.actor.queue_repaint();
+                    if (!this.__sm.bar._actorDestroyed)
+                        this.__sm.bar.actor.queue_repaint();
                     this.__sm.pie.start_refresh();
                     this.__sm.bar.start_refresh();
-
-                    // a re-open before the close handler ran must not leak the old source
-                    if (this.menuTimeout) {
-                        GLib.Source.remove(this.menuTimeout);
-                        this.menuTimeout = null;
-                    }
-                    this.menuTimeout = GLib.timeout_add_seconds(
-                        GLib.PRIORITY_DEFAULT,
-                        5,
-                        () => {
-                            this.__sm.pie.actor.queue_repaint();
-                            this.__sm.bar.actor.queue_repaint();
-                            return GLib.SOURCE_CONTINUE;
-                        });
                 } else {
                     this.__sm.pie.stop_refresh();
                     this.__sm.bar.stop_refresh();
-                    if (this.menuTimeout) {
-                        GLib.Source.remove(this.menuTimeout);
-                        this.menuTimeout = null;
-                    }
                 }
             }
         );

@@ -375,6 +375,11 @@ export class MprisManager {
       );
       this._addPlayerTimers.set(name, timerId);
     } else if (oldOwner && !newOwner) {
+      const pending = this._addPlayerTimers.get(name);
+      if (pending) {
+        GLib.source_remove(pending);
+        this._addPlayerTimers.delete(name);
+      }
       this._player.schedulePlayerRemoval(name);
     }
   }

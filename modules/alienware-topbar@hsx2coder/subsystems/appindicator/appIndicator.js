@@ -457,7 +457,8 @@ class AppIndicatorProxy extends DBusProxy {
         this._changedProperties[propertyName] = value;
 
         if (!this._propertiesEmitTimeout || !this._propertiesEmitTimeout.pending()) {
-            if (!params.cancellable) {
+            const createdCancellable = !params.cancellable;
+            if (createdCancellable) {
                 params.cancellable = this._cancelRefreshProperties({
                     propertyName,
                     addNew: true,
@@ -465,7 +466,15 @@ class AppIndicatorProxy extends DBusProxy {
             }
             this._propertiesEmitTimeout = new PromiseUtils.TimeoutPromise(
                 MAX_UPDATE_FREQUENCY * 2, GLib.PRIORITY_DEFAULT_IDLE, params.cancellable);
-            await this._propertiesEmitTimeout;
+            try {
+                await this._propertiesEmitTimeout;
+            } finally {
+                if (createdCancellable && params.cancellable) {
+                    params.cancellable.disconnectFromParent();
+                    if (this._cancellables.get(propertyName) === params.cancellable)
+                        this._cancellables.delete(propertyName);
+                }
+            }
 
             if (Object.keys(this._changedProperties).length) {
                 this.emit('g-properties-changed', GLib.Variant.new('a{sv}',
@@ -1273,6 +1282,8 @@ class AppIndicatorsIconActor extends St.Icon {
         try {
             this._waitingReady = true;
             await this._waitForFullyReady();
+            if (this._destroyed || !this._indicator)
+                return;
 
             this._updateIconSize();
             this._updateIconClass();

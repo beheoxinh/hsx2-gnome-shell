@@ -517,9 +517,9 @@ export class InputHandler {
     _navigateUp() {
         try {
             if (this._ctrlPressed() && !this._shiftPressed())
-                this._wsp.moveWinToAdjacentWs(Clutter.ScrollDirection.UP);
+                this._actions.moveWinToAdjacentWs(Clutter.ScrollDirection.UP);
             else if (this._ctrlPressed() && this._shiftPressed())
-                this._wsp.moveWinToNewAdjacentWs(Clutter.ScrollDirection.UP);
+                this._actions.moveWinToNewAdjacentWs(Clutter.ScrollDirection.UP);
             else if (!this._ctrlPressed() && !this._shiftPressed() && this._opt.UP_DOWN_ACTION === Enum.UpDownAction.SWITCH_WS)
                 this._wsp._switchWorkspace(Meta.MotionDirection.UP);
             else if (!this._ctrlPressed() && !this._shiftPressed() && this._opt.UP_DOWN_ACTION === Enum.UpDownAction.SINGLE_APP)

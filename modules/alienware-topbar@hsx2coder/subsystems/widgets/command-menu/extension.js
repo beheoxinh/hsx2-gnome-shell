@@ -210,6 +210,9 @@ export default class CommandMenuExtension extends Extension {
           delete Main.panel.statusArea[role];
         }
         const popup = new CommandMenuPopup(menu, this._settings);
+        popup.connect('destroy', () => {
+          this.cmdMenus = this.cmdMenus.filter(m => m !== popup);
+        });
         Main.panel.addToStatusArea(role, popup, slot, side);
         this.cmdMenus.push(popup);
       });

@@ -55,8 +55,16 @@ export default class AlienwareSuitePreferences extends ExtensionPreferences {
             visible: false,
         });
         page.add(missingGroup);
+        let prefsClosed = false;
+        window.connect('close-request', () => {
+            prefsClosed = true;
+            return false;
+        });
         missingLibraries()
-            .then(missing => this._showMissing(missingGroup, missing))
+            .then(missing => {
+                if (!prefsClosed)
+                    this._showMissing(missingGroup, missing);
+            })
             .catch(logError);
 
         const conflictGroup = new Adw.PreferencesGroup({

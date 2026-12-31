@@ -85,9 +85,15 @@ export async function getProcessName(connectionName, cancellable = null,
     const pid = await getProcessId(connectionName, cancellable, bus);
     const cmdFile = Gio.File.new_for_path(`/proc/${pid}/cmdline`);
     const inputStream = await cmdFile.read_async(priority, cancellable);
-    const bytes = await inputStream.read_bytes_async(2048, priority, cancellable);
-    const textDecoder = new TextDecoder();
-    return textDecoder.decode(bytes.toArray().map(v => !v ? 0x20 : v));
+    try {
+        const bytes = await inputStream.read_bytes_async(2048, priority, cancellable);
+        const textDecoder = new TextDecoder();
+        return textDecoder.decode(bytes.toArray().map(v => !v ? 0x20 : v));
+    } finally {
+        try {
+            inputStream.close_async(GLib.PRIORITY_DEFAULT, null, null);
+        } catch {}
+    }
 }
 
 export async function* introspectBusObject(bus, name, cancellable,

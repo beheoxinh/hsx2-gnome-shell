@@ -3,9 +3,12 @@ import { DEFAULT_THEME } from "./constants.js";
 export class ThemesManager {
     settingsManager;
     themeSignalId;
+    containerDestroyId;
+    messageTrayContainer;
+    colorsEnabledEventId;
     constructor(settingsManager) {
         this.settingsManager = settingsManager;
-        settingsManager.events.on("colorsEnabledChanged", (enabled) => {
+        this.colorsEnabledEventId = settingsManager.events.on("colorsEnabledChanged", (enabled) => {
             if (enabled) {
                 this.enableThemes();
             }
@@ -18,12 +21,26 @@ export class ThemesManager {
         }
     }
     dispose() {
+        if (typeof this.colorsEnabledEventId === "number") {
+            this.settingsManager.events.off(this.colorsEnabledEventId);
+            this.colorsEnabledEventId = undefined;
+        }
         this.disableThemes();
     }
     disableThemes() {
+        const container = this.messageTrayContainer;
+        this.messageTrayContainer = undefined;
         if (typeof this.themeSignalId === "number") {
-            getMessageTrayContainer()?.disconnect(this.themeSignalId);
+            try {
+                container?.disconnect(this.themeSignalId);
+            } catch {}
             this.themeSignalId = undefined;
+        }
+        if (typeof this.containerDestroyId === "number") {
+            try {
+                container?.disconnect(this.containerDestroyId);
+            } catch {}
+            this.containerDestroyId = undefined;
         }
     }
     makeColorStyle([red, green, blue, alpha], kind = "color") {
@@ -56,7 +73,15 @@ export class ThemesManager {
         if (typeof this.themeSignalId === "number")
             return;
         const messageTrayContainer = getMessageTrayContainer();
-        this.themeSignalId =messageTrayContainer?.connect("child-added", () => {
+        if (!messageTrayContainer)
+            return;
+        this.messageTrayContainer = messageTrayContainer;
+        this.containerDestroyId = messageTrayContainer.connect("destroy", () => {
+            this.messageTrayContainer = undefined;
+            this.themeSignalId = undefined;
+            this.containerDestroyId = undefined;
+        });
+        this.themeSignalId = messageTrayContainer.connect("child-added", () => {
             if (!this.settingsManager.colorsEnabled)
                 return;
             const widgets = resolveNotificationWidgets(messageTrayContainer);

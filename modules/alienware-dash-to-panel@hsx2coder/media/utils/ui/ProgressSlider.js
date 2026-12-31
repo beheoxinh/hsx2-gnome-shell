@@ -312,6 +312,7 @@ export const ProgressSlider = GObject.registerClass(
 
       this._pendingPositionCall = true;
       const askedPlayer = this._playerName;
+      const cancellable = (this._cancellable ??= new Gio.Cancellable());
       Gio.DBus.session.call(
         askedPlayer,
         "/org/mpris/MediaPlayer2",
@@ -321,8 +322,9 @@ export const ProgressSlider = GObject.registerClass(
         null,
         Gio.DBusCallFlags.NONE,
         1000,
-        null,
+        cancellable,
         (conn, result) => {
+          if (cancellable.is_cancelled()) return;
           this._pendingPositionCall = false;
           // A reply for a player the user has since switched away from must not
           // land in the current player's snapshot or set its lost flag.
@@ -377,6 +379,8 @@ export const ProgressSlider = GObject.registerClass(
 
     destroy() {
       this._isDestroyed = true;
+      this._cancellable?.cancel();
+      this._cancellable = null;
       this.stopPositionUpdate();
 
       if (this._resumeTimeout) {

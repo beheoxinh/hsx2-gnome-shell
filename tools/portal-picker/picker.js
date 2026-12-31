@@ -30,17 +30,22 @@ const START_US = GLib.get_monotonic_time();
 let uiPromise = null;
 function ensureUi() {
     uiPromise ??= (async () => {
-        const t0 = GLib.get_monotonic_time();
-        const [{default: Adw}, {openPicker, preloadOptionalGi}] = await Promise.all([
-            import('gi://Adw?version=1'),
-            import('../../lib/filePicker/window.js'),
-        ]);
-        await preloadOptionalGi();
-        // Also initializes GTK; without that the first widget segfaults.
-        Adw.init();
-        const ms = Math.round((GLib.get_monotonic_time() - t0) / 1000);
-        console.log(`[hsx2-picker][perf] ui-ready=${ms}ms`);
-        return openPicker;
+        try {
+            const t0 = GLib.get_monotonic_time();
+            const [{default: Adw}, {openPicker, preloadOptionalGi}] = await Promise.all([
+                import('gi://Adw?version=1'),
+                import('../../lib/filePicker/window.js'),
+            ]);
+            await preloadOptionalGi();
+            // Also initializes GTK; without that the first widget segfaults.
+            Adw.init();
+            const ms = Math.round((GLib.get_monotonic_time() - t0) / 1000);
+            console.log(`[hsx2-picker][perf] ui-ready=${ms}ms`);
+            return openPicker;
+        } catch (error) {
+            uiPromise = null;
+            throw error;
+        }
     })();
     return uiPromise;
 }
@@ -119,13 +124,22 @@ function scheduleGc() {
     });
 }
 
+const MAX_LOG_BYTES = 256 * 1024;
+
 /** Which apps reach this picker. No paths. */
 function logRequest(kind, appId, parent, title) {
     try {
         const dir = GLib.build_filenamev([GLib.get_user_state_dir(), 'hsx2-picker']);
         GLib.mkdir_with_parents(dir, 0o700);
-        const stream = Gio.File.new_for_path(`${dir}/requests.log`)
-            .append_to(Gio.FileCreateFlags.PRIVATE, null);
+        const file = Gio.File.new_for_path(`${dir}/requests.log`);
+        try {
+            const info = file.query_info('standard::size', Gio.FileQueryInfoFlags.NONE, null);
+            if (info.get_size() > MAX_LOG_BYTES) {
+                file.move(Gio.File.new_for_path(`${dir}/requests.log.1`),
+                    Gio.FileCopyFlags.OVERWRITE, null, null);
+            }
+        } catch {}
+        const stream = file.append_to(Gio.FileCreateFlags.PRIVATE, null);
         const time = GLib.DateTime.new_now_local().format('%F %T');
         const window = parent.split(':')[0] || 'none';
         stream.write_all(new TextEncoder().encode(

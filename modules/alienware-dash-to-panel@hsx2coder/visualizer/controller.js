@@ -14,6 +14,7 @@ import Shell from 'gi://Shell'
 import St from 'gi://St'
 
 import * as Main from 'resource:///org/gnome/shell/ui/main.js'
+import { isShellClosing } from '../../../lib/shellClosing.js'
 
 import {
   arrange,
@@ -66,6 +67,7 @@ export class AudioVisualizer {
     this._capture = null
     this._output = null
     this._clock = null
+    this._clockActor = null
     this._rebuildId = 0
     this._stopId = 0
     this._retryId = 0
@@ -268,6 +270,7 @@ export class AudioVisualizer {
   }
 
   _rebuild() {
+    if (isShellClosing()) return
     this._clearViews()
     this._readOptions()
 
@@ -297,14 +300,30 @@ export class AudioVisualizer {
 
   _addView(index) {
     const view = new VisualizerView()
-    const entry = { index, view, panel: null, box: null, opacity: 255, underMenu: false }
+    const entry = {
+      index,
+      view,
+      panel: null,
+      box: null,
+      opacity: 255,
+      underMenu: false,
+      destroyed: false,
+    }
     view.setLook(this._look)
     // the Shell destroys its actors at shutdown without disabling extensions,
     // and timers still run while it writes its session history
     view.connect('destroy', () => {
+      entry.destroyed = true
       entry.box?.disconnectObject(entry)
+      entry.box = null
       this._views = this._views.filter((e) => e !== entry)
-      if (!this._views.length) this._stopClock()
+      if (!this._views.length) {
+        this._stopClock()
+      } else if (this._clockActor === view) {
+        this._stopClock()
+        if (!isShellClosing() && this._views.some((e) => !e.destroyed && e.view.visible))
+          this._wake()
+      }
     })
     if (this._silent) view.opacity = entry.opacity = 0
     // not reactive is enough for clicks, but the Shell looks for drop targets
@@ -356,11 +375,13 @@ export class AudioVisualizer {
   }
 
   // a translation, so that nothing is laid out while the panel slides
-  _follow({ index, view, panel, box }) {
+  _follow(entry) {
+    if (entry.destroyed || isShellClosing()) return
+    const { index, view, panel, box } = entry
     const monitor = Main.layoutManager.monitors[index]
     if (!monitor) return
     let lift = 0
-    if (panel?.geom && box.visible)
+    if (panel?.geom && box?.visible)
       lift = monitor.y + monitor.height - panel.geom.y - box.translation_y
     lift = Math.min(Math.max(lift, 0), monitor.height / 2)
     view.translation_y = -(lift + this._options.offset)
@@ -368,9 +389,13 @@ export class AudioVisualizer {
 
   _clearViews() {
     this._stopClock()
-    for (const entry of this._views) {
+    for (const entry of [...this._views]) {
       entry.box?.disconnectObject(entry)
-      entry.view.destroy()
+      entry.box = null
+      if (!entry.destroyed) {
+        entry.destroyed = true
+        entry.view.destroy()
+      }
     }
     this._views = []
   }
@@ -425,7 +450,7 @@ export class AudioVisualizer {
 
   /** what is shown, and whether the recorder and the clock are needed */
   _sync() {
-    if (!this._capture) return
+    if (!this._capture || isShellClosing()) return
     const { above, pauseCovered, hideMaximized, menuOpacity } = this._options
     const menus = above && menuOpacity < 255 ? this._menuFrames() : []
     const maximized =
@@ -439,6 +464,7 @@ export class AudioVisualizer {
 
     const nMonitors = global.display?.get_n_monitors?.() ?? 0
     for (const entry of this._views) {
+      if (entry.destroyed) continue
       const possible =
         !this._inOverview &&
         entry.index >= 0 &&
@@ -519,8 +545,8 @@ export class AudioVisualizer {
   }
 
   _wake() {
-    if (this._clock) return
-    const entry = this._views.find((e) => e.view.visible)
+    if (this._clock || isShellClosing()) return
+    const entry = this._views.find((e) => !e.destroyed && e.view.visible)
     if (!entry) return
     this._last = GLib.get_monotonic_time()
     const rate = this._frameRate()
@@ -531,23 +557,28 @@ export class AudioVisualizer {
         return GLib.SOURCE_CONTINUE
       })
       this._clock = { stop: () => GLib.source_remove(id) }
+      this._clockActor = null
     } else {
       const timeline = new Clutter.Timeline({ actor: entry.view, duration: 1000, repeat_count: -1 })
       timeline.connect('new-frame', () => this._tick())
       timeline.start()
       this._clock = timeline
+      this._clockActor = entry.view
     }
   }
 
   _stopClock() {
     this._clock?.stop()
     this._clock = null
+    this._clockActor = null
   }
 
   // called every frame: only a new target starts a transition
   _fade(duration = FADE_MS) {
+    if (isShellClosing()) return
     const { menuOpacity } = this._options
     for (const entry of this._views) {
+      if (entry.destroyed) continue
       const opacity = this._silent ? 0 : entry.underMenu ? menuOpacity : 255
       if (entry.opacity === opacity) continue
       entry.opacity = opacity
@@ -588,6 +619,10 @@ export class AudioVisualizer {
   }
 
   _tick() {
+    if (isShellClosing()) {
+      this._stopClock()
+      return
+    }
     const now = GLib.get_monotonic_time()
     const dt = Math.min((now - this._last) / 1e6, 0.1)
     this._last = now
@@ -606,8 +641,9 @@ export class AudioVisualizer {
         this._marks.reverse()
       }
       this._phase = (this._phase + dt * cycle * 0.5) % 2
-      for (const { view } of this._views)
-        if (view.visible) view.setLevels(this._heights, this._marks, this._phase)
+      for (const entry of this._views)
+        if (!entry.destroyed && entry.view.visible)
+          entry.view.setLevels(this._heights, this._marks, this._phase)
       this._flat = quiet
       if (!quiet && hideSilent) {
         this._silent = false

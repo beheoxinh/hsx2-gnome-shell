@@ -8,6 +8,8 @@ import Gio from "gi://Gio";
 import { MediaIndicator } from "./utils/indicator.js";
 import * as Mpris from "resource:///org/gnome/shell/ui/mpris.js";
 
+let cachedDtpSchemaObj = null;
+
 export default class MediaController {
   constructor(settings, path) {
     this._settings = settings;
@@ -23,24 +25,26 @@ export default class MediaController {
 
   _loadDtPSettings() {
     try {
-      const GioSSS = Gio.SettingsSchemaSource;
-      // DtP schema can be found directly in sibling or parent
-      let schemaDir = GLib.build_filenamev([this._path, '..', 'schemas']);
-      if (!GLib.file_test(schemaDir, GLib.FileTest.IS_DIR)) {
-        schemaDir = GLib.build_filenamev([
-          this._path, '..', 'alienware-dash-to-panel@hsx2coder', 'schemas'
-        ]);
+      if (!cachedDtpSchemaObj) {
+        const GioSSS = Gio.SettingsSchemaSource;
+        // DtP schema can be found directly in sibling or parent
+        let schemaDir = GLib.build_filenamev([this._path, '..', 'schemas']);
+        if (!GLib.file_test(schemaDir, GLib.FileTest.IS_DIR)) {
+          schemaDir = GLib.build_filenamev([
+            this._path, '..', 'alienware-dash-to-panel@hsx2coder', 'schemas'
+          ]);
+        }
+        if (GLib.file_test(schemaDir, GLib.FileTest.IS_DIR)) {
+          const schemaSource = GioSSS.new_from_directory(
+            schemaDir, GioSSS.get_default(), false
+          );
+          cachedDtpSchemaObj = schemaSource.lookup(
+            'org.gnome.shell.extensions.dash-to-panel', true
+          );
+        }
       }
-      if (GLib.file_test(schemaDir, GLib.FileTest.IS_DIR)) {
-        const schemaSource = GioSSS.new_from_directory(
-          schemaDir, GioSSS.get_default(), false
-        );
-        const schemaObj = schemaSource.lookup(
-          'org.gnome.shell.extensions.dash-to-panel', true
-        );
-        if (schemaObj)
-          return new Gio.Settings({settings_schema: schemaObj});
-      }
+      if (cachedDtpSchemaObj)
+        return new Gio.Settings({settings_schema: cachedDtpSchemaObj});
     } catch (e) {
       logError(e, 'Failed to load DtP settings');
     }

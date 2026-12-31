@@ -249,11 +249,14 @@ export class FocusGlow {
     }
 
     _dressFollower(follower) {
+        if (!this._textures)
+            return;
         const {window, frame} = follower;
+        const monitor = window.get_monitor();
+        const scale = monitor >= 0 ? global.display.get_monitor_scale(monitor) : 1;
         // filled corners are square, whatever a measurement would say
         const radii = windowsAreSquare() ? [0, 0] : this._corners.get(window)?.radii ?? USUAL_RADII;
-        frame.dress(this._textures, radii,
-            global.display.get_monitor_scale(window.get_monitor()));
+        frame.dress(this._textures, radii, scale);
     }
 
     _cancelMeasure() {
@@ -289,7 +292,7 @@ export class FocusGlow {
             return;
         const shapes = this._shapes;
         const measured = await measureCorners(source);
-        if (shapes !== this._shapes)
+        if (!this._textures || shapes !== this._shapes)
             return;
         const known = this._corners.get(window)?.radii ?? USUAL_RADII;
         const radii = measured.map((r, i) => r ?? known[i]);

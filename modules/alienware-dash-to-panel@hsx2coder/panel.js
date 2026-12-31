@@ -692,8 +692,7 @@ export const Panel = GObject.registerClass(
       this._updateGroupedElements(panelPositions)
 
       if (this.panel.mapped && !this.panelManager?._stagedResets) {
-        this.panel.hide()
-        this.panel.show()
+        this.panel.queue_relayout()
       }
     }
 
@@ -997,11 +996,20 @@ export const Panel = GObject.registerClass(
     }
 
     _resetGeometry(forceIconReset = true) {
-      this._setPanelBoxStyle()
       this._elasticCenteringEnabled = SETTINGS.get_boolean(
         'taskbar-overflow-elastic-centering',
       )
       this._readTaskbarWidthSettings()
+      if (!forceIconReset) {
+        const probeGeom = this.getGeometry()
+        const probeSig = this._computeGeomSignature(probeGeom)
+        if (this._lastResetGeomSig === probeSig) {
+          this.geom = probeGeom
+          this.dynamicTransparency.updateExternalStyle()
+          return
+        }
+      }
+      this._setPanelBoxStyle()
       this.geom = this.getGeometry()
       const nextSig = this._computeGeomSignature(this.geom)
       const iconsNeedReset = forceIconReset || this._lastResetGeomSig !== nextSig
@@ -1476,26 +1484,31 @@ export const Panel = GObject.registerClass(
       const wasHandled = this._externalStyleChangeHandled
       this._externalStyleChangeHandled = true
       try {
-        this.panelBox.set_style('')
-        this.panelBox.remove_style_class_name('dashtopanel')
-
-        if (!disable) {
-          this.panelBox.add_style_class_name('dashtopanel')
-          this._relevantPanelBoxStyles = this._getRelevantPanelBoxStyles()
-
-          let topBottomMargins = SETTINGS.get_int('panel-top-bottom-margins')
-          let sideMargins = SETTINGS.get_int('panel-side-margins')
-          let { padding } = this._relevantPanelBoxStyles
-
-          // add existing theme padding to dtp panel margins
-          this.panelBox.set_style(
-            `padding: 
-              ${this.geom.topOffset + topBottomMargins + padding[St.Side.TOP]}px 
-              ${sideMargins + padding[St.Side.RIGHT]}px 
-              ${topBottomMargins + padding[St.Side.BOTTOM]}px 
-              ${sideMargins + padding[St.Side.LEFT]}px;`,
-          )
+        if (disable) {
+          if (this.panelBox.get_style())
+            this.panelBox.set_style('')
+          if (this.panelBox.has_style_class_name('dashtopanel'))
+            this.panelBox.remove_style_class_name('dashtopanel')
+          return
         }
+
+        if (!this.panelBox.has_style_class_name('dashtopanel'))
+          this.panelBox.add_style_class_name('dashtopanel')
+        this._relevantPanelBoxStyles = this._getRelevantPanelBoxStyles()
+
+        let topBottomMargins = SETTINGS.get_int('panel-top-bottom-margins')
+        let sideMargins = SETTINGS.get_int('panel-side-margins')
+        let { padding } = this._relevantPanelBoxStyles
+
+        // add existing theme padding to dtp panel margins
+        const nextStyle =
+          `padding: ` +
+          `${this.geom.topOffset + topBottomMargins + padding[St.Side.TOP]}px ` +
+          `${sideMargins + padding[St.Side.RIGHT]}px ` +
+          `${topBottomMargins + padding[St.Side.BOTTOM]}px ` +
+          `${sideMargins + padding[St.Side.LEFT]}px;`
+        if (this.panelBox.get_style() !== nextStyle)
+          this.panelBox.set_style(nextStyle)
       } finally {
         this._externalStyleChangeHandled = wasHandled
       }
@@ -1509,7 +1522,8 @@ export const Panel = GObject.registerClass(
       let relevantStyles = { padding: {} }
       let currentStyle = this.panelBox.get_style()
 
-      this.panelBox.set_style('')
+      if (currentStyle)
+        this.panelBox.set_style('')
 
       let panelBoxTheme = this.panelBox.get_theme_node()
 
@@ -1517,15 +1531,17 @@ export const Panel = GObject.registerClass(
         (v) => (relevantStyles.padding[v] = panelBoxTheme.get_padding(v)),
       )
 
-      this.panelBox.set_style(currentStyle)
+      if (currentStyle)
+        this.panelBox.set_style(currentStyle)
 
       return relevantStyles
     }
 
     _maybeSetDockCss(disable) {
-      this.remove_style_class_name('dock')
-
-      if (!disable && this.geom.dockMode) this.add_style_class_name('dock')
+      const wantDock = !disable && Boolean(this.geom.dockMode)
+      const hasDock = this.has_style_class_name('dock')
+      if (wantDock && !hasDock) this.add_style_class_name('dock')
+      else if (!wantDock && hasDock) this.remove_style_class_name('dock')
     }
 
     _setPanelPosition() {
@@ -1679,6 +1695,10 @@ export const Panel = GObject.registerClass(
     }
 
     _setVertical(actor, isVertical) {
+      if (actor === this.panel) {
+        if (!isVertical && !this._isVerticalApplied) return
+        this._isVerticalApplied = Boolean(isVertical)
+      }
       let _set = (actor, isVertical) => {
         if (
           !actor ||

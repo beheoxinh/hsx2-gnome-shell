@@ -232,6 +232,7 @@ export const BluetoothStatus = GObject.registerClass(
       if (this._isDestroyed || this._connecting || this._omProxy) return
       this._connecting = true
       this._ensurePollTimer()
+      const cancellable = this._cancellable
       try {
         // Async proxy creation: new_for_bus_sync blocks the shell main loop,
         // and bluez can be unresponsive right after lock/suspend.
@@ -241,8 +242,9 @@ export const BluetoothStatus = GObject.registerClass(
             Gio.DBusProxyFlags.DO_NOT_CONNECT_SIGNALS,
           null,
           BLUEZ_SERVICE, BLUEZ_ROOT, DBUS_OM_IFACE,
-          this._cancellable,
+          cancellable,
           (_source, res) => {
+            if (cancellable.is_cancelled()) return
             this._connecting = false
             if (this._isDestroyed) return
             try {
@@ -376,14 +378,16 @@ export const BluetoothStatus = GObject.registerClass(
         return
       this._pollAgain = false
       this._pollInFlight = true
+      const cancellable = this._cancellable
       try {
         // Async call: call_sync with a 5s timeout ran inside the shell main
         // loop every 3s. When bluez stopped answering (lock, suspend, adapter
         // reset) the whole desktop froze for up to five seconds at a time.
         this._omProxy.call(
           'GetManagedObjects', null,
-          Gio.DBusCallFlags.NONE, CALL_TIMEOUT, this._cancellable,
+          Gio.DBusCallFlags.NONE, CALL_TIMEOUT, cancellable,
           (proxy, res) => {
+            if (cancellable.is_cancelled()) return
             this._pollInFlight = false
             if (this._isDestroyed) return
             if (this._pollAgain) this._schedulePoll()

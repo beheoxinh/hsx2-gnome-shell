@@ -158,9 +158,15 @@ export class API
         }
         this.windowMaximizedOnCreateDisable();
         this.windowDemandsAttentionFocusDisable();
+        this.workspaceSwitcherShouldShowSetDefault();
+        this.doubleSuperToAppGridEnable();
+        this.superToAppGridDisable();
+        this.unblockOverlayKey();
         this.#computeWorkspacesBoxForStateSetDefault();
         this.animationsEnable();
         this.fullscreenUnredirectEnable();
+        if (!this._main.sessionMode?.isLocked)
+            this.UIStyleClassFlushDeferred();
     }
 
     /**
@@ -245,8 +251,10 @@ export class API
         }
 
         this._main.osdWindowManager.show = this.#originals['osdWindowManagerShow'];
-        this._main.osdWindowManager.showOne = this.#originals['osdWindowManagerShowOne'];
-        this._main.osdWindowManager.showAll = this.#originals['osdWindowManagerShowAll'];
+        if (this.#originals['osdWindowManagerShowOne'] !== undefined)
+            this._main.osdWindowManager.showOne = this.#originals['osdWindowManagerShowOne'];
+        if (this.#originals['osdWindowManagerShowAll'] !== undefined)
+            this._main.osdWindowManager.showAll = this.#originals['osdWindowManagerShowAll'];
             } catch (e) {
             logError(e, 'GCM-API');
         }
@@ -277,8 +285,10 @@ export class API
         }
 
         this._main.osdWindowManager.show = () => {};
-        this._main.osdWindowManager.showOne = () => {};
-        this._main.osdWindowManager.showAll = () => {};
+        if (this.#shellVersion >= 49) {
+            this._main.osdWindowManager.showOne = () => {};
+            this._main.osdWindowManager.showAll = () => {};
+        }
             } catch (e) {
             logError(e, 'GCM-API');
         }
@@ -942,7 +952,7 @@ export class API
      */
     workspaceSwitcherShouldShowSetDefault()
     {
-        if (!this.#originals['updateShouldShow'] || !this.isWorkspaceSwitcherVisible()) {
+        if (!this.#originals['updateShouldShow']) {
             return;
         }
 
@@ -1092,7 +1102,7 @@ export class API
     {
 
         try {
-        if (!this._overlayKeyOldSignalId) {
+        if (!this._overlayKeyOldSignalId || this._overlayKeyNewSignalId || this._superAppGridSignalId) {
             return;
         }
 
@@ -1116,6 +1126,10 @@ export class API
     {
 
         try {
+        if (this._overlayKeyOldSignalId) {
+            return;
+        }
+
         this._overlayKeyOldSignalId = this.#getSignalId(global.display, 'overlay-key');
 
         if (!this._overlayKeyOldSignalId) {

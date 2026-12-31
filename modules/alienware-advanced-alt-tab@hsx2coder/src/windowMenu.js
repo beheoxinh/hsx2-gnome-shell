@@ -127,25 +127,25 @@ export const WindowMenu = class extends PopupMenu.PopupMenu {
                 if (!vertical) {
                     this.addAction(_('Move to Workspace Left'), () => {
                         let dir = Clutter.ScrollDirection.UP;
-                        this._wsp._moveWinToAdjacentWs(dir);
+                        this._actions.moveWinToAdjacentWs(dir);
                     });
                 }
                 if (!vertical) {
                     this.addAction(_('Move to Workspace Right'), () => {
                         let dir = Clutter.ScrollDirection.DOWN;
-                        this._wsp._moveWinToAdjacentWs(dir);
+                        this._actions.moveWinToAdjacentWs(dir);
                     });
                 }
                 if (vertical) {
                     this.addAction(_('Move to Workspace Up'), () => {
                         let dir = Clutter.ScrollDirection.UP;
-                        this._wsp._moveWinToAdjacentWs(dir);
+                        this._actions.moveWinToAdjacentWs(dir);
                     });
                 }
                 if (vertical) {
                     this.addAction(_('Move to Workspace Down'), () => {
                         let dir = Clutter.ScrollDirection.DOWN;
-                        this._wsp._moveWinToAdjacentWs(dir);
+                        this._actions.moveWinToAdjacentWs(dir);
                     });
                 }
             }
@@ -245,6 +245,12 @@ export const WindowMenuManager = class {
         let destroyId = window.connect('unmanaged', () => {
             menu.close();
         });
+        const disconnectUnmanaged = () => {
+            if (destroyId) {
+                try { window.disconnect(destroyId); } catch {}
+                destroyId = 0;
+            }
+        };
 
         menu.open(BoxPointer.PopupAnimation.FADE);
         menu.actor.navigate_focus(null, St.DirectionType.TAB_FORWARD, false);
@@ -252,9 +258,10 @@ export const WindowMenuManager = class {
             if (isOpen)
                 return;
 
+            disconnectUnmanaged();
             menu.destroy();
-            window.disconnect(destroyId);
         });
+        menu.connect('destroy', disconnectUnmanaged);
 
         this.menu = menu;
     }

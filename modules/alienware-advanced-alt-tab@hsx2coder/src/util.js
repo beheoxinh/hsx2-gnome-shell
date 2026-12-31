@@ -25,6 +25,7 @@ import {
 } from '../../../lib/filePicker/windowPolicy.js';
 
 const Gi = imports._gi;
+const OWN_MISSING = Symbol('own-missing');
 
 
 export const Overrides = class {
@@ -71,8 +72,9 @@ export const Overrides = class {
         for (let symbol in overrides) {
             if (symbol.startsWith('after_')) {
                 const actualSymbol = symbol.slice('after_'.length);
+                const hadOwn = Object.hasOwn(proto, actualSymbol);
                 let fn;
-                if (originals && originals[actualSymbol])
+                if (originals && originals[actualSymbol] !== undefined && originals[actualSymbol] !== OWN_MISSING)
                     fn = originals[actualSymbol];
                 else
                     fn = proto[actualSymbol];
@@ -83,11 +85,16 @@ export const Overrides = class {
                     afterFn.apply(this, args);
                     return res;
                 };
-                backup[actualSymbol] = fn;
-            } else {
+                backup[actualSymbol] = hadOwn ? fn : OWN_MISSING;
+            } else if (symbol.startsWith('vfunc')) {
                 backup[symbol] = proto[symbol];
-                if (symbol.startsWith('vfunc'))
+                if (typeof overrides[symbol] === 'function')
                     this.hookVfunc(proto[Gi.gobject_prototype_symbol], symbol.slice(6), overrides[symbol]);
+            } else {
+                const hadOwn = Object.hasOwn(proto, symbol);
+                backup[symbol] = hadOwn ? proto[symbol] : OWN_MISSING;
+                if (overrides[symbol] === OWN_MISSING)
+                    delete proto[symbol];
                 else if (overrides[symbol] !== null)
                     proto[symbol] = overrides[symbol];
             }

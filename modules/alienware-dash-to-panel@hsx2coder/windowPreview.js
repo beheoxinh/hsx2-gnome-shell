@@ -122,7 +122,10 @@ export const PreviewMenu = GObject.registerClass(
       this._signalsHandler.add(
         [this.menu, 'notify::hover', () => this._onHoverChanged()],
         [this._scrollView, 'scroll-event', this._onScrollEvent.bind(this)],
-        [this.panel.panelBox, 'style-changed', () => this._updateClip()],
+        [this.panel.panelBox, 'style-changed', () => {
+          if (this.opened) this._updateClip()
+          else this._clipDirty = true
+        }],
         [
           Utils.DisplayWrapper.getScreen(),
           'in-fullscreen-changed',
@@ -191,6 +194,7 @@ export const PreviewMenu = GObject.registerClass(
 
         if (!this.opened) {
           this._refreshGlobals()
+          if (this._clipDirty) this._updateClip()
 
           this.set_height(this.clipHeight)
           this.show()
@@ -497,6 +501,7 @@ export const PreviewMenu = GObject.registerClass(
     }
 
     _updateClip() {
+      this._clipDirty = false
       let x, y, w
       let geom = this.panel.getGeometry()
       let panelSize = geom.outerSize - geom.fixedPadding
@@ -1088,6 +1093,14 @@ export const Preview = GObject.registerClass(
       if (this._waitWindowId) {
         GLib.source_remove(this._waitWindowId)
         this._waitWindowId = 0
+      }
+
+      if (this._previewBin) {
+        for (const child of this._previewBin.get_children()) {
+          try {
+            Utils.stopAnimations(child)
+          } catch (_) {}
+        }
       }
 
       this._removeWindowSignals()
