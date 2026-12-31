@@ -17,7 +17,16 @@ import sys
 import tempfile
 
 SUITE = 'alienware-hsx2coder-gnome@hsx2coder.github.com'
-OURS = re.compile(r'alienware|hsx2', re.I)
+OURS = re.compile(r'alienware-|hsx2-', re.I)
+MODULE_ID = re.compile(r'alienware-([a-z0-9-]+)@hsx2coder')
+SUITE_PATH = re.compile(r'(?:^|/)' + re.escape(SUITE) + r'/([^\s:]+)')
+HELPER_SCRIPTS = {
+    'lib/liveWallpaper/deps.js', 'lib/liveWallpaper/renderer.js', 'lib/liveWallpaper/transcode.js',
+    'modules/alienware-desktop-enable-gnome@hsx2coder/app/ding.js',
+    'modules/alienware-desktop-enable-gnome@hsx2coder/appsModify/editDesktop.js',
+    'modules/alienware-topbar@hsx2coder/subsystems/appindicator/tools/busAnalyzer.js',
+    'tools/portal-picker/picker.js',
+}
 BAD = re.compile(
     r'JS ERROR|CRITICAL|alienware-guard|already disposed|already deallocated|'
     r'Traceback|SyntaxError|Attempting to call back into JSAPI',
@@ -31,6 +40,16 @@ SHELL_WARN = re.compile(
     r'has no handler with id|assertion .*failed|Assertion failed:',
     re.I,
 )
+# Count only allocation warnings, not every line mentioning stage views. Actor
+# names help locate a symptom; they do not identify who invalidated the layout.
+STAGE_ALLOCATION = re.compile(
+    r"Can't update stage views actor ([^\n]*) is on because it needs an allocation\.", re.I)
+STAGE_ACTORS = {
+    'hsxSquareCornerPatch [ClutterActor]': 'patch',
+    'unnamed [HsxSquareCornerClone]': 'clone',
+    'unnamed [MetaWindowActorWayland]': 'wayland',
+    'unnamed [ClutterActor]': 'unnamed',
+}
 HELPER_PERF = re.compile(r'\[(live-wallpaper|hsx2-picker|DING)\]\[perf\]\s*(.*)')
 FRAME = re.compile(re.escape(SUITE) + r'/([^\s:]+):(\d+)')
 COREDUMP = 'MESSAGE_ID=fc2e22bc6ee647b6b90729ab34a250b1'
@@ -66,44 +85,133 @@ def when(entry):
     return datetime.datetime.fromtimestamp(int(entry['__REALTIME_TIMESTAMP']) / 1e6)
 
 
+def field(entry, name):
+    # journalctl -o json also emits null (oversized) and arrays (binary or
+    # repeated fields). Never infer process identity from ambiguous metadata.
+    value = entry.get(name)
+    return value if isinstance(value, str) else ''
+
+
+def helper_script(comm, command):
+    # Only the entry point counts, not a document or a string passed to -c.
+    if comm not in ('gjs', 'gjs-console'):
+        return None
+    argv = command.split()
+    if not argv or os.path.basename(argv[0]) not in ('gjs', 'gjs-console'):
+        return None
+    index = 2 if argv[1:2] in (['-m'], ['--module']) else 1
+    if index < len(argv):
+        script = SUITE_PATH.search(argv[index])
+        if script and script[1] in HELPER_SCRIPTS:
+            return script[1]
+    return None
+
+
 def module_of(path):
     parts = path.split('/')
     if parts[0] == 'modules' and len(parts) > 1:
-        return parts[1].split('@')[0].removeprefix('alienware-')
-    return parts[0]
+        module = MODULE_ID.fullmatch(parts[1])
+        return module[1] if module else 'modules'
+    return parts[0] if parts[0] in ('lib', 'tools') else 'suite'
+
+
+def suite_module(entry, frame):
+    # Prefer a source location to the logger's (sometimes suite-wide) UUID.
+    if frame:
+        return module_of(frame[1])
+    source = SUITE_PATH.search(field(entry, 'CODE_FILE'))
+    if source:
+        return module_of(source[1])
+    identifier = field(entry, 'SYSLOG_IDENTIFIER')
+    if identifier == SUITE:
+        return 'suite'
+    module = MODULE_ID.fullmatch(identifier)
+    if module:
+        return module[1]
+    script = helper_script(field(entry, '_COMM'), field(entry, '_CMDLINE'))
+    return module_of(script) if script else None
+
+
+def shell_summary(text):
+    # Actor names may be window titles. Preserve known signatures for grouping,
+    # and keep arbitrary new warning text local to the opt-in --full details.
+    match = STAGE_ALLOCATION.search(text)
+    if match:
+        actor = match[1] if match[1] in STAGE_ACTORS else '(other)'
+        return f"Can't update stage views actor {actor}"
+    if text.startswith('Item ') and 'already registered' in text:
+        return 'Item already registered'
+    signature = re.match(r'(?:Spurious )?[a-z]+_[a-z_]+(?:: assertion)?|Assertion failed|'
+                         r'[A-Za-z]+ layout warning\b|(?:GLib-GObject|Clutter|St|Gjs)-CRITICAL', text)
+    return signature[0] if signature else 'other Shell warning'
+
+
+def print_stage_views(sessions):
+    print('\n== stage views by Shell process (allocation log lines, not dropped frames) ==')
+    if not sessions:
+        print('no Shell records in this interval')
+    for (boot, pid), row in sessions.items():
+        counts = row['counts']
+        square = counts['patch'] + counts['clone']
+        fields = ' '.join(f'{name}={counts[name]}' for name in ('patch', 'clone', 'wayland', 'unnamed', 'other'))
+        first, last = row['first'], row['last']
+        print(f'boot={boot} pid={pid} total={counts.total()} square={square} {fields} '
+              f'first={first:%FT%T} last={last:%FT%T}')
 
 
 def errors(since, top, full):
     seen = collections.OrderedDict()
     shell_warns = collections.OrderedDict()
+    suite_warns = collections.Counter()
+    sessions = {}
     perf = []
     helper_perf = collections.defaultdict(list)
     for e in journal('--user', '--since', since):
-        text = e.get('MESSAGE')
-        if not isinstance(text, str) or '--headless' in e.get('_CMDLINE', ''):
+        text = field(e, 'MESSAGE') or '(message unavailable)'
+        if '--headless' in field(e, '_CMDLINE'):
             continue
-        if '[alienware-suite][perf]' in text:
-            perf.append(f'{when(e):%F %T} {text.split("[perf] ")[-1][:150]}')
-            continue
-        hm = HELPER_PERF.search(text)
-        if hm:
-            helper_perf[hm.group(1)].append(f'{when(e):%F %T} {hm.group(2)[:120]}')
-            continue
+        is_shell = e.get('_COMM') == 'gnome-shell'
+        # Track observed processes even when they have no warnings. Keep raw
+        # counts independent of the severity, message grouping and --top.
+        if is_shell:
+            session = (field(e, '_BOOT_ID') or '?', field(e, '_PID') or '?')
+            if session not in sessions:
+                sessions[session] = {'counts': collections.Counter(), 'first': when(e)}
+            row = sessions[session]
+            row['last'] = when(e)
+            match = STAGE_ALLOCATION.search(text)
+            if match:
+                row['counts'][STAGE_ACTORS.get(match[1], 'other')] += 1
+        level = field(e, 'PRIORITY')
+        priority = int(level) if len(level) == 1 and level in '01234567' else 6
+        if priority > 4:
+            if '[alienware-suite][perf]' in text:
+                perf.append(f'{when(e):%F %T} {text.split("[perf] ")[-1][:150]}')
+                continue
+            hm = HELPER_PERF.search(text)
+            if hm:
+                helper_perf[hm.group(1)].append(f'{when(e):%F %T} {hm.group(2)[:120]}')
+                continue
         frame = FRAME.search(text)
-        shell_warn = e.get('_COMM') == 'gnome-shell' and SHELL_WARN.search(text)
-        if not (frame or OURS.search(text) or shell_warn):
+        module = suite_module(e, frame)
+        shell_warn = is_shell and (priority <= 4 or SHELL_WARN.search(text))
+        if not (module or OURS.search(text) or shell_warn):
             continue
-        if not (BAD.search(text) or int(e.get('PRIORITY', 6)) <= 3):
+        if not (BAD.search(text) or priority <= 3):
+            if priority == 4 and module:
+                suite_warns[module] += 1
             if shell_warn:
-                first = text.split('\n')[0]
-                wkey = re.sub(r'0x[0-9a-f]+|\d+', '#', first)[:120]
+                wkey = shell_summary(text)
                 wrow = shell_warns.setdefault(wkey, {'n': 0, 'first': when(e), 'text': text})
                 wrow['n'] += 1
                 wrow['last'] = when(e)
             continue
-        first = text.split('\n')[0]
+        if is_shell and not module:
+            first = 'Shell error (use --full for details)'
+        else:
+            first = text.split('\n')[0]
         where = f'{frame[1]}:{frame[2]}' if frame else ''
-        key = (module_of(frame[1]) if frame else '?',
+        key = (module or '?',
                re.sub(r'0x[0-9a-f]+|\d+', '#', first)[:120], where)
         row = seen.setdefault(key, {'n': 0, 'first': when(e), 'text': text})
         row['n'] += 1
@@ -112,7 +220,10 @@ def errors(since, top, full):
     totals = collections.Counter()
     for (module, _, _), row in seen.items():
         totals[module] += row['n']
-    print('== errors by module ==')
+    print('== suite warnings by module ==')
+    for module, n in suite_warns.most_common():
+        print(f'{n:7}  {module}')
+    print('\n== errors by module ==')
     for module, n in totals.most_common():
         print(f'{n:7}  {module}')
     print('\n== errors, most frequent first ==')
@@ -123,12 +234,14 @@ def errors(since, top, full):
         if full:
             print('\n'.join('        | ' + line for line in row['text'].split('\n')[:14]))
     if shell_warns:
-        print('\n== shell warnings (non-suite frames: disposed / assertions / criticals / stage views) ==')
+        print('\n== shell warnings (includes suite warnings from Shell; do not add counts) ==')
+        print(f'{sum(row["n"] for row in shell_warns.values())} records before --top')
         for message, row in sorted(shell_warns.items(), key=lambda item: -item[1]['n'])[:top]:
             print(f'{row["n"]:6}x {message}')
             print(f'        {row["first"]:%m-%d %H:%M} .. {row["last"]:%m-%d %H:%M}')
-            if full and '\n' in row['text']:
+            if full:
                 print('\n'.join('        | ' + line for line in row['text'].split('\n')[:6]))
+    print_stage_views(sessions)
     print('\n== login / unlock builds ==')
     print('\n'.join(perf[-8:]) or 'none')
     if helper_perf:
@@ -144,11 +257,11 @@ def crashes(since):
     found = False
     for e in journal('--since', since, COREDUMP):
         comm = e.get('COREDUMP_COMM', '')
-        cmdline = e.get('COREDUMP_CMDLINE', '')
+        cmdline = field(e, 'COREDUMP_CMDLINE')
         if '--headless' in cmdline:
             continue
         is_shell = comm == 'gnome-shell'
-        is_helper = comm in ('gjs', 'gjs-console') and (SUITE in cmdline or OURS.search(cmdline))
+        is_helper = helper_script(comm, cmdline)
         if is_shell or is_helper:
             found = True
             print(f'{when(e):%F %T} {comm} {e.get("COREDUMP_SIGNAL_NAME")} pid {e.get("COREDUMP_PID")}'

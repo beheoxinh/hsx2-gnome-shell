@@ -59,7 +59,14 @@ export class TrayTooltip {
 
     /** The name changed while it is on screen. */
     refresh() {
-        const text = this._label ? this._getName() : '';
+        // The app lookup can finish after removal but before destroy.
+        if (!this._label)
+            return;
+        if (!this._label.get_stage()) {
+            this.hide();
+            return;
+        }
+        const text = this._getName();
         if (!text || text === this._label.text)
             return;
         this._label.text = text;

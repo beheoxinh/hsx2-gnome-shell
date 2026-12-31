@@ -664,7 +664,7 @@ class TrayFanView {
                 return;
             label.text = text;
             // the row grew or shrank under its label: keep the icon where it is
-            if (this.opened && row._slot)
+            if (this.opened && row._slot && row.get_stage())
                 this._placeRow(row);
         };
         offerGlass(label);

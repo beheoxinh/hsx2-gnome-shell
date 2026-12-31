@@ -111,10 +111,11 @@ export class StatusNotifierWatcher {
 
         Util.Logger.debug(`Registering StatusNotifierItem ${id}`);
 
+        const indicator = new AppIndicator.AppIndicator(service, busName, objPath);
         try {
-            const indicator = new AppIndicator.AppIndicator(service, busName, objPath);
             indicator._snwReg = {service, busName, objPath};
             this._items.set(id, indicator);
+            this._pendingRestore?.delete(id);
             indicator.connect('destroy', () => this._onIndicatorDestroyed(indicator));
 
             indicator.connect('name-owner-changed', async () => {
@@ -122,7 +123,7 @@ export class StatusNotifierWatcher {
                     try {
                         await new PromiseUtils.TimeoutPromise(500,
                             GLib.PRIORITY_DEFAULT, this._cancellable);
-                        if (this._items?.has(id) && !indicator.hasNameOwner)
+                        if (this._items?.get(id) === indicator && !indicator.hasNameOwner)
                             indicator.destroy();
                     } catch (e) {
                         if (!e?.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.CANCELLED))
@@ -131,19 +132,50 @@ export class StatusNotifierWatcher {
                 }
             });
 
-            // if the desktop is not ready delay the icon creation and signal emissions
-            await Util.waitForStartupCompletion(indicator.cancellable);
-            const statusIcon = new IndicatorStatusIcon.IndicatorStatusIcon(indicator);
-            IndicatorStatusIcon.addIconToPanel(statusIcon);
-
-            this._dbusImpl.emit_signal('StatusNotifierItemRegistered',
-                GLib.Variant.new('(s)', [indicator.uniqueId]));
-            this._dbusImpl.emit_property_changed('RegisteredStatusNotifierItems',
-                GLib.Variant.new('as', this.RegisteredStatusNotifierItems));
+            // A second request for this owner must wait for publication too.
+            indicator._snwReady = this._publishItem(id, indicator);
+            await indicator._snwReady;
+            return indicator;
         } catch (e) {
+            // A lock or a replacement may already have destroyed this instance.
+            if (this._items?.get(id) === indicator) {
+                this._items.delete(id);
+                indicator.destroy();
+            }
             if (!e?.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.CANCELLED))
                 logError(e);
             throw e;
+        } finally {
+            delete indicator._snwReady;
+        }
+    }
+
+    async _publishItem(id, indicator) {
+        await Util.waitForStartupCompletion(indicator.cancellable);
+        if (this._items?.get(id) !== indicator)
+            return; // watcher disabled or the service changed owners during startup
+
+        const statusIcon = new IndicatorStatusIcon.IndicatorStatusIcon(indicator);
+        try {
+            IndicatorStatusIcon.addIconToPanel(statusIcon);
+        } catch (e) {
+            statusIcon.destroy();
+            throw e;
+        }
+
+        // The panel owns the icon now. A notification failure doesn't undo it.
+        if (this._items?.get(id) !== indicator)
+            return;
+        indicator._snwPublished = true;
+        try {
+            this._dbusImpl.emit_signal('StatusNotifierItemRegistered',
+                GLib.Variant.new('(s)', [indicator.uniqueId]));
+            if (this._items?.get(id) !== indicator)
+                return; // synchronous destruction already notified the property change
+            this._dbusImpl.emit_property_changed('RegisteredStatusNotifierItems',
+                GLib.Variant.new('as', this.RegisteredStatusNotifierItems));
+        } catch (e) {
+            Util.Logger.warn(`Failed to emit signals: ${e}`);
         }
     }
 
@@ -151,53 +183,55 @@ export class StatusNotifierWatcher {
         const id = Util.indicatorId(service, busName, objPath);
         const item = this._items?.get(id);
 
-        if (item) {
-            // delete the old one and add the new indicator
-            Util.Logger.debug(`Attempting to re-register ${id}; resetting instead`);
-            item.reset();
-            return;
+        if (item?.busName === busName) {
+            if (item._snwReady)
+                await item._snwReady;
+            else {
+                Util.Logger.debug(`Attempting to re-register ${id}; resetting instead`);
+                item.reset();
+            }
+            return item;
         }
 
-        await this._registerItem(service, busName, objPath);
+        // The same well-known service can be re-registered by a new owner.
+        // reset() cannot retarget a proxy bound to the old unique name.
+        item?.destroy();
+        return this._registerItem(service, busName, objPath);
     }
 
     async _seekStatusNotifierItems() {
         const cancellable = this._cancellable;
         if (_parkedItems !== null) {
-            const parked = _parkedItems;
+            // Keep the in-flight lookup and the unvisited tail visible to destroy().
+            const pending = _parkedItems;
+            this._pendingRestore = pending;
             _parkedItems = null;
-            for (const {service, busName, objPath} of parked) {
+            for (const [id, {service, busName, objPath}] of pending) {
                 if (cancellable.is_cancelled() || !this._items)
                     return;
                 try {
-                    const hasOwner = await new Promise(resolve => {
-                        Gio.DBus.session.call(
-                            'org.freedesktop.DBus',
-                            '/org/freedesktop/DBus',
-                            'org.freedesktop.DBus',
-                            'NameHasOwner',
-                            new GLib.Variant('(s)', [busName]),
-                            new GLib.VariantType('(b)'),
-                            Gio.DBusCallFlags.NONE,
-                            1000,
-                            cancellable,
-                            (conn, res) => {
-                                try {
-                                    const [owned] = conn.call_finish(res).deepUnpack();
-                                    resolve(Boolean(owned));
-                                } catch {
-                                    resolve(false);
-                                }
-                            });
-                    });
-                    if (!hasOwner || cancellable.is_cancelled() || !this._items)
+                    // A service may have moved even though its old connection is
+                    // still alive. Path registrations belong to the sender itself.
+                    const [owner] = (await Gio.DBus.session.call(
+                        'org.freedesktop.DBus', '/org/freedesktop/DBus',
+                        'org.freedesktop.DBus', 'GetNameOwner',
+                        new GLib.Variant('(s)', [id === service ? service : busName]),
+                        new GLib.VariantType('(s)'), Gio.DBusCallFlags.NONE,
+                        1000, cancellable)).deepUnpack();
+                    // A client can register while we await D-Bus. Only restore
+                    // is idempotent; don't reset the live indicator or warn.
+                    if (owner !== busName || cancellable.is_cancelled() || !this._items ||
+                        !pending.has(id) || this._items.has(id))
                         continue;
                     await this._registerItem(service, busName, objPath);
                 } catch (e) {
                     if (!e?.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.CANCELLED))
                         Util.Logger.debug(`Parked StatusNotifierItem ${service} skipped: ${e.message}`);
+                } finally {
+                    pending.delete(id);
                 }
             }
+            delete this._pendingRestore;
             return;
         }
 
@@ -312,20 +346,34 @@ export class StatusNotifierWatcher {
             return;
         }
 
+        let indicator;
         try {
-            await this._ensureItemRegistered(service, busName, objPath);
-            invocation.return_value(null);
+            indicator = await this._ensureItemRegistered(service, busName, objPath);
         } catch (e) {
             if (!e?.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.CANCELLED))
                 logError(e);
             invocation.return_dbus_error('org.gnome.gjs.JSError.ValueError',
                 e.message);
+            return;
         }
+
+        // Check at the reply boundary, not only before _ensureItemRegistered
+        // resolves. Even a synchronous reset yields to disable or replacement.
+        if (!indicator || this._items?.get(indicator.uniqueId) !== indicator) {
+            invocation.return_dbus_error('org.freedesktop.DBus.Error.Failed',
+                'Registration cancelled: watcher stopped or item replaced');
+            return;
+        }
+        invocation.return_value(null);
     }
 
     _onIndicatorDestroyed(indicator) {
         const {uniqueId} = indicator;
-        this._items?.delete(uniqueId);
+        if (this._items?.get(uniqueId) !== indicator)
+            return;
+        this._items.delete(uniqueId);
+        if (!indicator._snwPublished)
+            return;
 
         try {
             this._dbusImpl.emit_signal('StatusNotifierItemUnregistered',
@@ -349,7 +397,9 @@ export class StatusNotifierWatcher {
     }
 
     get RegisteredStatusNotifierItems() {
-        return Array.from(this._items?.values() ?? []).map(i => i.uniqueId);
+        return Array.from(this._items?.values() ?? [])
+            .filter(i => i._snwPublished)
+            .map(i => i.uniqueId);
     }
 
     get IsStatusNotifierHostRegistered() {
@@ -365,12 +415,18 @@ export class StatusNotifierWatcher {
             return;
 
         if (Main.sessionMode?.isLocked || Main.screenShield?.locked || isLockAnimating()) {
-            _parkedItems = Array.from(this._items?.values() ?? [])
-                .map(i => i._snwReg)
-                .filter(Boolean);
+            // Copy before cancellation: late replies only drain this watcher's
+            // map. A live registration always supersedes a parked one by id.
+            _parkedItems = new Map();
+            this._items.forEach((indicator, id) => _parkedItems.set(id, indicator._snwReg));
+            for (const [id, reg] of this._pendingRestore ?? []) {
+                if (!_parkedItems.has(id))
+                    _parkedItems.set(id, reg);
+            }
         } else {
             _parkedItems = null;
         }
+        delete this._pendingRestore;
 
         // this doesn't do any sync operation and doesn't allow us to hook up
         // the event of being finished which results in our unholy debounce hack
