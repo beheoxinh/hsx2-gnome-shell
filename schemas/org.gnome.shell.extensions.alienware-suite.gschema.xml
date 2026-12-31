@@ -26,6 +26,12 @@
       <description>Customizes GNOME's own UI: animation, windows, OSD, workspaces, shell theme, notifications, Quick Settings, Clock &amp; Calendar.</description>
     </key>
 
+    <key name="wm-class-helper" type="b">
+      <default>false</default>
+      <summary>WMClass Helper for input methods</summary>
+      <description>Allow session bus clients to query the focused window's WM_CLASS, application ID and process ID.</description>
+    </key>
+
     <key name="migration-consolidation-v1" type="b">
       <default>false</default>
       <summary>Top bar consolidation migration already ran</summary>

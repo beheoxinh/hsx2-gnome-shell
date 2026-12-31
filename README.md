@@ -39,6 +39,12 @@ Every core module loads without extra packages. Installing the optional packages
 | **Nautilus Context Menu & Git Emblems** | `nautilus-python` | `sudo dnf install nautilus-python` | `sudo apt install python3-nautilus` | `sudo pacman -S python-nautilus` | `sudo zypper install python3-nautilus` |
 | **File Picker & Desktop Thumbnails** | `GnomeDesktop-4.0` / `3.0` typelib | `sudo dnf install gnome-desktop4` | `sudo apt install gir1.2-gnomedesktop-4.0` | `sudo pacman -S gnome-desktop-4` | `sudo zypper install typelib-1_0-GnomeDesktop-4_0` |
 
+## WMClass Helper for input methods
+
+The suite includes the D-Bus API of `wmclass-helper@local`. Disable the standalone copy if installed, then turn on **Preferences → Modules → Input Methods → WMClass Helper**. The switch works immediately, independently of the five modules. It is off by default: when enabled, other applications with session bus access can query the focused window's WM_CLASS, app ID and PID.
+
+The service and interface are `org.gnome.Shell.WMClassHelper` at `/org/gnome/Shell/WMClassHelper`. The methods are `GetFocusedWindowClass`, `GetFocusedWindowAppId` and `GetFocusedWindowPID`. In Overview the two strings are `org.gnome.Overview` and the PID is `0`; with no focused window they are empty strings and `0`.
+
 ## Conflicting Standalone Extensions
 
 Because Alienware Suite bundles its own dock, top bar, desktop icons, tray indicator, user theme, and Alt+Tab switcher, disable standalone copies of these extensions if they are installed (Ubuntu enables `ubuntu-dock`, `ding`, and `ubuntu-appindicators` by default):

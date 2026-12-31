@@ -5,6 +5,8 @@
 import {guardClass} from './lib/guard.js';
 import {installPanelKeeper, uninstallPanelKeeper} from './lib/panelKeeper.js';
 import {Metrics} from './lib/metrics.js';
+import {watchWMClassHelper} from './lib/wmClassHelper.js';
+import {ExtensionState} from 'resource:///org/gnome/shell/misc/extensionUtils.js';
 
 import Clutter from 'gi://Clutter';
 import Gio from 'gi://Gio';
@@ -278,6 +280,10 @@ export default class AlienwareSuiteExtension extends Extension {
 
         const validKeys = this._suiteSettings.settings_schema.list_keys();
         this._validEnableKeys = new Set(validKeys);
+        if (this._validEnableKeys.has('wm-class-helper')) {
+            this._stopWMClassHelper = watchWMClassHelper(this._suiteSettings,
+                Main.extensionManager, ExtensionState, Main.overview, global.display);
+        }
 
         if (fade) {
             fade.revive();
@@ -894,6 +900,8 @@ export default class AlienwareSuiteExtension extends Extension {
     }
 
     disable() {
+        this._stopWMClassHelper?.();
+        this._stopWMClassHelper = null;
         this._metrics?.stop();
         this._metrics = null;
         this._stopWaitingForSession();

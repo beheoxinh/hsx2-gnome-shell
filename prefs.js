@@ -126,6 +126,15 @@ export default class AlienwareSuitePreferences extends ExtensionPreferences {
             togglesGroup.add(row);
         }
 
+        const inputGroup = new Adw.PreferencesGroup({title: _('Input Methods')});
+        const helperRow = new Adw.SwitchRow({
+            title: _('WMClass Helper'),
+            subtitle: _('Allow apps on the session bus to read the focused window’s WM_CLASS, app ID and PID. Disable wmclass-helper@local before turning this on.'),
+        });
+        settings.bind('wm-class-helper', helperRow, 'active', Gio.SettingsBindFlags.DEFAULT);
+        inputGroup.add(helperRow);
+        page.add(inputGroup);
+
         const aboutGroup = new Adw.PreferencesGroup({title: _('About')});
         const aboutRow = new Adw.ActionRow({
             title: _('Alienware Suite'),
