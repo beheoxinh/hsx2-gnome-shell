@@ -148,12 +148,11 @@ function cornerPatch(inward) {
 
 function resize(patch, side) {
     if (patch.width === side)
-        return false;
+        return;
     patch.set_size(side, side);
     const [effect] = patch.get_effects();
     effect.set_uniform_float(effect.get_uniform_location('sq_side'), 1, [side]);
     effect.queue_repaint();
-    return true;
 }
 
 /** desktop icons and video wallpaper are windows too, known by their title */
@@ -212,7 +211,7 @@ export class SquareWindows {
         if (!actor || this.#windows.has(window) || SKIP.includes(window.window_type))
             return;
         const state = {actor, patches: CORNERS.map(cornerPatch), shown: false, covered: false,
-            dirty: false, marked: marked(window)};
+            marked: marked(window)};
         this.#windows.set(window, state);
         for (const patch of state.patches) {
             const clone = patch.first_child;
@@ -279,42 +278,31 @@ export class SquareWindows {
         const frame = window.get_frame_rect();
         const side = Math.min(SIDE, Math.floor(Math.min(frame.width, frame.height) / 2));
         state.shown = Boolean(source) && side >= LEAST && wanted(window);
-        let changed = false;
         if (state.shown) {
             const buffer = window.get_buffer_rect();
             patches.forEach((patch, i) => {
                 const [inwardX, inwardY] = CORNERS[i];
                 const x = frame.x - buffer.x + (inwardX > 0 ? 0 : frame.width - side);
                 const y = frame.y - buffer.y + (inwardY > 0 ? 0 : frame.height - side);
-                if (resize(patch, side))
-                    changed = true;
-                // Only what changed is set: every setter marks the window's subtree as needing an
-                // allocation, and a resize syncs several times a frame, so the Shell would
-                // warn "needs an allocation" for each of the four patches on each step.
-                if (patch.x !== x || patch.y !== y) {
+                resize(patch, side);
+                // Every setter can invalidate layout, so keep unchanged geometry
+                // alone when a resize syncs several times a frame.
+                if (patch.x !== x || patch.y !== y)
                     patch.set_position(x, y);
-                    changed = true;
-                }
                 const clone = patch.first_child;
-                if (clone.source !== source) {
+                if (clone.source !== source)
                     clone.source = source;
-                    changed = true;
-                }
                 clone.origin.x = x - source.x;
                 clone.origin.y = y - source.y;
                 if (clone.side !== side) {
                     clone.side = side;
                     // the paint volume is cached until a new layout
                     clone.queue_relayout();
-                    changed = true;
                 }
-                if (clone.x !== source.x - x || clone.y !== source.y - y) {
+                if (clone.x !== source.x - x || clone.y !== source.y - y)
                     clone.set_position(source.x - x, source.y - y);
-                    changed = true;
-                }
             });
         }
-        state.dirty ||= changed;
         this.#show(state);
         this.#queueCover();
     }
@@ -324,31 +312,19 @@ export class SquareWindows {
         const {actor, patches, shown, covered} = state;
         const on = shown && !covered;
         for (const patch of patches) {
-            if (on && !patch.get_parent()) {
-                actor.add_child(patch);
-                // #show() can run inside BEFORE_REDRAW or notify::size after
-                // layout finished; allocate immediately so Clutter does not
-                // warn "needs an allocation" on stage view updates.
-                patch.allocate_preferred_size(patch.x, patch.y);
-                state.dirty = true;
-            } else if (!on && patch.get_parent()) {
-                actor.remove_child(patch);
-                state.dirty = true;
+            if (!on) {
+                if (patch.get_parent())
+                    actor.remove_child(patch);
+                continue;
             }
-        }
-        if (!on || !state.dirty)
-            return;
-        // A setter in #sync() queues a relayout, and a patch attached while the
-        // window actor was unmapped could not be allocated yet; once mapped,
-        // allocate before the next stage view update checks the flags.
-        let pending = false;
-        for (const patch of patches) {
-            if (patch.get_parent() && patch.mapped)
+            if (!patch.get_parent())
+                actor.add_child(patch);
+            // #show() can run after layout. The surface can invalidate a clone
+            // and its parent without any of the offsets in #sync() changing.
+            // A mapped Overview preview can also keep an unmapped tree in use.
+            if (!patch.has_allocation() && (patch.mapped || patch.has_mapped_clones()))
                 patch.allocate_preferred_size(patch.x, patch.y);
-            else if (patch.get_parent())
-                pending = true;
         }
-        state.dirty = pending;
     }
 
     // once a frame, however many windows moved
