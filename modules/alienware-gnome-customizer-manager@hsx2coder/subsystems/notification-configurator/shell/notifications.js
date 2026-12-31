@@ -15,6 +15,7 @@ import { ProcessingAdapter } from "../managers/source/processing.js";
 import { ActivateAdapter } from "../managers/window-attention/activate.js";
 import { WindowAttentionManager } from "../managers/window-attention/manager.js";
 import { getBannerBin, getMessageTrayContainer, hideBannerAppTitleRow, resolveNotificationWidgets, } from "./notification-widgets.js";
+import { isShellClosing } from "../../../../../lib/shellClosing.js";
 const ANIMATION_TIME = 200;
 export class NotificationsManager {
     messageTrayManager;
@@ -51,6 +52,8 @@ export class NotificationsManager {
         this.enable();
     }
     positionSignalId;
+    bannerBinDestroyId;
+    bannerBinDestroyed = false;
     injectionManager = new InjectionManager();
     static HORIZONTAL_ALIGNMENT_MAP = {
         fill: Clutter.ActorAlign.FILL,
@@ -64,21 +67,30 @@ export class NotificationsManager {
         bottom: Clutter.ActorAlign.END,
         center: Clutter.ActorAlign.CENTER,
     };
+    _isBannerAlive() {
+        return !this.bannerBinDestroyed && !isShellClosing() && Boolean(getBannerBin());
+    }
     isVerticalAlignTop() {
-        return (getBannerBin()?.get_y_align() === Clutter.ActorAlign.START ||
-            getBannerBin()?.get_y_align() === Clutter.ActorAlign.FILL);
+        if (!this._isBannerAlive())
+            return true;
+        const align = getBannerBin()?.get_y_align();
+        return align === Clutter.ActorAlign.START || align === Clutter.ActorAlign.FILL;
     }
     patchAnimations() {
         const proto = MessageTray.MessageTray
             .prototype;
         const self = this;
         this.injectionManager.overrideMethod(proto, "_showNotification", (original) => function () {
+            if (!self._isBannerAlive())
+                return;
             original.call(this);
-            if (!self.isVerticalAlignTop()) {
+            if (!self.isVerticalAlignTop() && self._isBannerAlive()) {
                 this._bannerBin.y = 0;
             }
         });
         this.injectionManager.overrideMethod(proto, "_updateShowingNotification", (original) => function () {
+            if (!self._isBannerAlive())
+                return;
             if (self.isVerticalAlignTop()) {
                 original.call(this);
                 return;
@@ -102,6 +114,8 @@ export class NotificationsManager {
             });
         });
         this.injectionManager.overrideMethod(proto, "_hideNotification", (original) => function (animate) {
+            if (!self._isBannerAlive())
+                return;
             if (self.isVerticalAlignTop()) {
                 original.call(this, animate);
                 return;
@@ -128,19 +142,32 @@ export class NotificationsManager {
     }
     setupPositioning(settingsManager) {
         const bannerBin = getBannerBin();
+        if (bannerBin) {
+            this.bannerBinDestroyId = bannerBin.connect("destroy", () => {
+                this.bannerBinDestroyed = true;
+                this.bannerBinDestroyId = undefined;
+                this.positionSignalId = undefined;
+            });
+        }
         Main.messageTray.bannerAlignment =
             NotificationsManager.HORIZONTAL_ALIGNMENT_MAP[settingsManager.notificationPosition];
         bannerBin?.set_y_align(NotificationsManager.VERTICAL_ALIGNMENT_MAP[settingsManager.verticalPosition]);
         settingsManager.events.on("notificationPositionChanged", (position) => {
+            if (!this._isBannerAlive())
+                return;
             Main.messageTray.bannerAlignment =
                 NotificationsManager.HORIZONTAL_ALIGNMENT_MAP[position];
         });
         settingsManager.events.on("verticalPositionChanged", (verticalPosition) => {
+            if (!this._isBannerAlive())
+                return;
             bannerBin?.set_y_align(NotificationsManager.VERTICAL_ALIGNMENT_MAP[verticalPosition]);
         });
         this.patchAnimations();
         const messageTrayContainer = getMessageTrayContainer();
         this.positionSignalId = messageTrayContainer?.connect("child-added", () => {
+            if (!this._isBannerAlive())
+                return;
             // Runs inside the shell's banner code: a throw here would abort
             // showing the notification itself.
             try {
@@ -195,8 +222,14 @@ export class NotificationsManager {
         this.disable();
         this.injectionManager.clear();
         if (typeof this.positionSignalId === "number") {
-            getMessageTrayContainer()?.disconnect(this.positionSignalId);
+            if (this._isBannerAlive())
+                getMessageTrayContainer()?.disconnect(this.positionSignalId);
             this.positionSignalId = undefined;
+        }
+        if (typeof this.bannerBinDestroyId === "number") {
+            if (!this.bannerBinDestroyed)
+                getBannerBin()?.disconnect(this.bannerBinDestroyId);
+            this.bannerBinDestroyId = undefined;
         }
         if (this.hideTitleIdleId) {
             GLib.source_remove(this.hideTitleIdleId);
@@ -213,7 +246,9 @@ export class NotificationsManager {
         this.notificationDaemonManager.dispose();
         this.sourceManager.dispose();
         this.windowAttentionManager.dispose();
-        Main.messageTray.bannerAlignment = Clutter.ActorAlign.CENTER;
-        getBannerBin()?.set_y_align(Clutter.ActorAlign.START);
+        if (this._isBannerAlive()) {
+            Main.messageTray.bannerAlignment = Clutter.ActorAlign.CENTER;
+            getBannerBin()?.set_y_align(Clutter.ActorAlign.START);
+        }
     }
 }

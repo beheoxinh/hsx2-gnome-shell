@@ -24,6 +24,7 @@ import Clutter from "gi://Clutter";
 import GLib from "gi://GLib";
 import GObject from "gi://GObject";
 import Cogl from "gi://Cogl";
+import Meta from "gi://Meta";
 
 import Gio from "gi://Gio";
 import GioUnix from "gi://GioUnix";
@@ -319,6 +320,7 @@ function setText(actor, text) {
  */
 function slotReadout(label) {
     const slot = new Clutter.Actor({
+        name: 'sm-readout-slot',
         x_align: label.x_align,
         y_align: label.y_align,
         x_expand: label.x_expand,
@@ -341,7 +343,20 @@ function slotReadout(label) {
     let width = 0;
     let height = 0;
     let basis = null;
+    let destroyed = false;
+    let restyleLaterId = 0;
+    slot.connect('destroy', () => {
+        destroyed = true;
+        if (restyleLaterId) {
+            try {
+                global.compositor?.get_laters?.().remove(restyleLaterId);
+            } catch (_) {}
+            restyleLaterId = 0;
+        }
+    });
     const fit = ({ restyled = false, reset = false } = {}) => {
+        if (destroyed)
+            return;
         // null until the label is on the stage and styled; style-changed
         // fits it then
         const node = label.peek_theme_node();
@@ -381,8 +396,23 @@ function slotReadout(label) {
     };
     label._smSlotFit = fit;
     label.connect('notify::text', () => fit());
-    // after the label's own handler has given the text its new font
-    label.connect_after('style-changed', () => fit({ restyled: true }));
+    // style-changed can fire during stage allocation / monitor rebuild;
+    // queueing a relayout there leaves the slot unallocated for stage-view
+    // updates, so coalesce restyle measurements onto BEFORE_REDRAW.
+    label.connect_after('style-changed', () => {
+        if (destroyed || restyleLaterId)
+            return;
+        const laters = global.compositor?.get_laters?.();
+        if (!laters) {
+            fit({ restyled: true });
+            return;
+        }
+        restyleLaterId = laters.add(Meta.LaterType.BEFORE_REDRAW, () => {
+            restyleLaterId = 0;
+            fit({ restyled: true });
+            return GLib.SOURCE_REMOVE;
+        });
+    });
     return slot;
 }
 
@@ -911,6 +941,7 @@ const smMountsMonitor = class SystemMonitor_smMountsMonitor {
     destroy() {
         this._disposed = true;
         this.disconnect();
+        this.listeners = [];
     }
 }
 
@@ -919,6 +950,10 @@ const Graph = class SystemMonitor_Graph {
         this.extension = extension;
         this.menu_item = '';
         this.actor = new St.DrawingArea({ style_class: this.extension._Style.get('sm-chart'), reactive: false });
+        this._actorDestroyed = false;
+        this.actor.connect('destroy', () => {
+            this._actorDestroyed = true;
+        });
         this.width = width;
         this.height = height;
         // Disk usage is read off the paint path (see _maybeRefreshFs): a
@@ -984,7 +1019,7 @@ const Graph = class SystemMonitor_Graph {
                         if (e.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.CANCELLED))
                             return;
                     }
-                    if (!cancellable.is_cancelled())
+                    if (!cancellable.is_cancelled() && !this._actorDestroyed && this.actor)
                         this.actor.queue_repaint();
                 });
         }
@@ -1036,7 +1071,8 @@ const Bar = class SystemMonitor_Bar extends Graph {
         // Height doesn't matter, it gets set on every draw.
         super(extension, extension._Style.bar_width(), 100);
         this.mounts = extension._MountsMonitor.get_mounts();
-        extension._MountsMonitor.add_listener(this.update_mounts.bind(this));
+        this._mountsListener = this.update_mounts.bind(this);
+        extension._MountsMonitor.add_listener(this._mountsListener);
         // Started by the menu's open-state handler: a timer kept for the
         // whole session woke the main loop every 2 s only to do nothing
         // while the menu was closed.
@@ -1047,6 +1083,10 @@ const Bar = class SystemMonitor_Bar extends Graph {
             return;
         this._refresh_timeout = GLib.timeout_add_seconds(
             GLib.PRIORITY_DEFAULT, 2, () => {
+                if (this._actorDestroyed || !this.actor) {
+                    this._refresh_timeout = null;
+                    return GLib.SOURCE_REMOVE;
+                }
                 if (this.actor.visible)
                     this.actor.queue_repaint();
                 return GLib.SOURCE_CONTINUE;
@@ -1135,15 +1175,20 @@ const Bar = class SystemMonitor_Bar extends Graph {
     }
     update_mounts(mounts) {
         this.mounts = mounts;
-        this.actor.queue_repaint();
+        if (!this._actorDestroyed && this.actor)
+            this.actor.queue_repaint();
     }
     destroy() {
+        if (this._mountsListener) {
+            this.extension?._MountsMonitor?.remove_listener(this._mountsListener);
+            this._mountsListener = null;
+        }
         if (this._refresh_timeout) {
             GLib.Source.remove(this._refresh_timeout);
             this._refresh_timeout = null;
         }
         this._releaseGraphSignals();
-        if (this.actor && !this.actor.get_parent()) {
+        if (this.actor && !this._actorDestroyed && !this.actor.get_parent()) {
             try {
                 if (!this.actor._isDestroyed && !this.actor.is_finalized?.())
                     this.actor.destroy();
@@ -1157,7 +1202,8 @@ const Pie = class SystemMonitor_Pie extends Graph {
     constructor(extension) {
         super(extension, extension._Style.pie_size(), extension._Style.pie_size());
         this.mounts = extension._MountsMonitor.get_mounts();
-        extension._MountsMonitor.add_listener(this.update_mounts.bind(this));
+        this._mountsListener = this.update_mounts.bind(this);
+        extension._MountsMonitor.add_listener(this._mountsListener);
         // Started by the menu's open-state handler: a timer kept for the
         // whole session woke the main loop every 2 s only to do nothing
         // while the menu was closed.
@@ -1168,6 +1214,10 @@ const Pie = class SystemMonitor_Pie extends Graph {
             return;
         this._refresh_timeout = GLib.timeout_add_seconds(
             GLib.PRIORITY_DEFAULT, 2, () => {
+                if (this._actorDestroyed || !this.actor) {
+                    this._refresh_timeout = null;
+                    return GLib.SOURCE_REMOVE;
+                }
                 if (this.actor.visible)
                     this.actor.queue_repaint();
                 return GLib.SOURCE_CONTINUE;
@@ -1321,15 +1371,20 @@ const Pie = class SystemMonitor_Pie extends Graph {
 
     update_mounts(mounts) {
         this.mounts = mounts;
-        this.actor.queue_repaint();
+        if (!this._actorDestroyed && this.actor)
+            this.actor.queue_repaint();
     }
     destroy() {
+        if (this._mountsListener) {
+            this.extension?._MountsMonitor?.remove_listener(this._mountsListener);
+            this._mountsListener = null;
+        }
         if (this._refresh_timeout) {
             GLib.Source.remove(this._refresh_timeout);
             this._refresh_timeout = null;
         }
         this._releaseGraphSignals();
-        if (this.actor && !this.actor.get_parent()) {
+        if (this.actor && !this._actorDestroyed && !this.actor.get_parent()) {
             try {
                 if (!this.actor._isDestroyed && !this.actor.is_finalized?.())
                     this.actor.destroy();
@@ -2445,7 +2500,8 @@ const Disk = class SystemMonitor_Disk extends ElementBase {
             color_name: ['read', 'write']
         });
         this.mounts = extension._MountsMonitor.get_mounts();
-        extension._MountsMonitor.add_listener(this.update_mounts.bind(this));
+        this._mountsListener = this.update_mounts.bind(this);
+        extension._MountsMonitor.add_listener(this._mountsListener);
         this.last = [0, 0];
         this.usage = [0, 0];
         this.last_time = 0;
@@ -2455,6 +2511,13 @@ const Disk = class SystemMonitor_Disk extends ElementBase {
     }
     update_mounts(mounts) {
         this.mounts = mounts;
+    }
+    destroy(skipActor = false) {
+        if (this._mountsListener) {
+            this.extension?._MountsMonitor?.remove_listener(this._mountsListener);
+            this._mountsListener = null;
+        }
+        super.destroy(skipActor);
     }
     // /proc/diskstats lists every whole disk *and* each of its partitions,
     // plus dm-crypt/LVM, md, loop and zram devices stacked on top of them,
@@ -4529,7 +4592,7 @@ export default class SystemMonitorExtension extends Extension {
             }
 
             if (this._MountsMonitor) {
-                this._MountsMonitor.disconnect();
+                this._MountsMonitor.destroy ? this._MountsMonitor.destroy() : this._MountsMonitor.disconnect();
                 this._MountsMonitor = null;
             }
 

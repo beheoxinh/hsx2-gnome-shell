@@ -556,6 +556,10 @@ export class EmulateX11WindowType {
             this._refreshWindows(true);
         }, adopted);
         this._windowList.push(window);
+        window.customJS_ding.unmanagingID = window.connect('unmanaging', w => {
+            if (w.customJS_ding)
+                w.customJS_ding.windowUnmanaged = true;
+        });
         window.customJS_ding.unmanagedID = window.connect('unmanaged', window => {
             window.customJS_ding.windowUnmanaged = true;
             this._clearWindow(window);
@@ -589,6 +593,8 @@ export class EmulateX11WindowType {
         if (!window.customJS_ding) {
             return;
         }
+        if (window.customJS_ding.unmanagingID)
+            window.disconnect(window.customJS_ding.unmanagingID);
         window.disconnect(window.customJS_ding.unmanagedID);
         window.customJS_ding.disconnect();
         window.customJS_ding = null;
@@ -622,7 +628,8 @@ export class EmulateX11WindowType {
                         }
                         if (!anyActive) {
                             for (let window of this._windowList) {
-                                if (window.customJS_ding && window.customJS_ding._keepAtBottom && !window.minimized) {
+                                if (window.customJS_ding && !window.customJS_ding.windowUnmanaged &&
+                                    window.customJS_ding._keepAtBottom && !window.minimized) {
                                     Main.activateWindow(window);
                                     break;
                                 }

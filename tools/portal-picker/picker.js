@@ -75,14 +75,46 @@ const REQUEST_XML = `<node><interface name="org.freedesktop.impl.portal.Request"
 
 let activeDialogs = 0;
 let gcTimerId = 0;
+let idleExitTimerId = 0;
+// Once GTK4/Adwaita/EGL is loaded for a dialog, the process pins ~240 MB RSS.
+// Exit cleanly after 3 minutes of inactivity so D-Bus re-activates it on demand
+// (~300 ms) instead of holding that memory for the rest of the session.
+const IDLE_EXIT_S = (() => {
+    const raw = GLib.getenv('HSX2_PICKER_IDLE_EXIT_S');
+    if (raw === null || raw === '')
+        return 180;
+    const n = Number(raw);
+    return Number.isFinite(n) && n >= 0 ? n : 180;
+})();
+
+function cancelIdleExit() {
+    if (idleExitTimerId) {
+        GLib.source_remove(idleExitTimerId);
+        idleExitTimerId = 0;
+    }
+}
+
+function scheduleIdleExit() {
+    cancelIdleExit();
+    if (activeDialogs > 0 || !uiPromise || IDLE_EXIT_S <= 0)
+        return;
+    idleExitTimerId = GLib.timeout_add_seconds(GLib.PRIORITY_LOW, IDLE_EXIT_S, () => {
+        idleExitTimerId = 0;
+        if (activeDialogs === 0)
+            loop.quit();
+        return GLib.SOURCE_REMOVE;
+    });
+}
 
 function scheduleGc() {
     if (activeDialogs > 0 || gcTimerId)
         return;
     gcTimerId = GLib.timeout_add(GLib.PRIORITY_LOW, 500, () => {
         gcTimerId = 0;
-        if (activeDialogs === 0)
+        if (activeDialogs === 0) {
             System.gc();
+            scheduleIdleExit();
+        }
         return GLib.SOURCE_REMOVE;
     });
 }
@@ -109,6 +141,7 @@ async function serve(kind, [handle, appId, parent, title, options], invocation) 
     let request = null;
     let replied = false;
     activeDialogs++;
+    cancelIdleExit();
     if (gcTimerId) {
         GLib.source_remove(gcTimerId);
         gcTimerId = 0;

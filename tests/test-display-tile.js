@@ -22,6 +22,7 @@ class Actor {
     setOrnament(value) { this.ornament = value; }
     setSensitive(value) { this.sensitive = value; }
     add_style_class_name(name) { this.styleClasses.add(name); }
+    remove_style_class_name(name) { this.styleClasses.delete(name); }
 }
 
 class Menu {
@@ -168,6 +169,19 @@ export function run({assert, assertEqual}) {
             const action = f.tile.menu.items.at(-1);
             assertEqual(action.desktopFile, 'gnome-display-panel.desktop');
             assertEqual(action.sensitive, true);
+        }],
+        ['unit: setState reuses existing PopupMenuItems when mode list is unchanged (prevents ClickGesture disposed warning)', () => {
+            const f = fixture();
+            f.view.setState(state);
+            const [mirrorItem, extendItem] = f.tile.menu.items[0].items;
+            f.view.setState({...state, busy: true, available: false});
+            assertEqual(f.tile.menu.items[0].items[0], mirrorItem, 'mirror item reused on busy update');
+            assertEqual(f.tile.menu.items[0].items[1], extendItem, 'extend item reused on busy update');
+            assert(!mirrorItem.destroyed && !extendItem.destroyed, 'reused items are not destroyed mid-click');
+            f.view.setState({...state, current: modes[0], busy: false, available: true});
+            assertEqual(f.tile.menu.items[0].items[0], mirrorItem, 'mirror item still reused on selection update');
+            assert(mirrorItem.styleClasses.has('hsx2-display-mode-current'), 'new current gets green class');
+            assert(!extendItem.styleClasses.has('hsx2-display-mode-current'), 'previous current loses green class');
         }],
         ['unit: destroying a view destroys its detached submenu, tile and indicator', () => {
             const f = fixture();

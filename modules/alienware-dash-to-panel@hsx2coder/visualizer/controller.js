@@ -325,6 +325,11 @@ export class AudioVisualizer {
           () => this._follow(entry),
           'notify::allocation',
           () => this._follow(entry),
+          'destroy',
+          () => {
+            entry.box = null
+            entry.panel = null
+          },
           entry,
         )
       }
@@ -637,6 +642,7 @@ export class AudioVisualizer {
         } catch {
           return // no UPower: a desktop, or a testbed
         }
+        if (!this._capture) return
         const read = () => {
           const onBattery = !!proxy.get_cached_property('OnBattery')?.unpack()
           if (onBattery === this._onBattery) return

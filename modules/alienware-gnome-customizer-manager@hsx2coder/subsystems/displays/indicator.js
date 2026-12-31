@@ -17,6 +17,8 @@ class AlienwareDisplayToggle extends QuickMenuToggle {
         this.connect('clicked', () => this.menu.open());
         this._select = select;
         this._modes = new PopupMenu.PopupMenuSection();
+        this._modeItems = new Map();
+        this._modeIds = [];
         this.menu.addMenuItem(this._modes);
         this.menu.addMenuItem(new PopupMenu.PopupSeparatorMenuItem());
         this.menu.addSettingsAction('Display Settings…', 'gnome-display-panel.desktop');
@@ -24,6 +26,8 @@ class AlienwareDisplayToggle extends QuickMenuToggle {
             // QuickSettingsMenu reparents this actor into its overlay.
             this.menu?.destroy();
             this.menu = null;
+            this._modeItems.clear();
+            this._modeIds = [];
             this._select = null;
         });
     }
@@ -36,16 +40,37 @@ class AlienwareDisplayToggle extends QuickMenuToggle {
             ? 'Applying display configuration…'
             : available ? 'Mirror or extend your desktop'
                 : 'Connect another display to switch modes');
-        this._modes.removeAll();
+        // Reuse existing PopupMenuItems when the mode list is unchanged:
+        // select() calls setState({busy: true}) synchronously from inside an
+        // item's 'activate' handler, and destroying the item there makes
+        // Clutter.ClickGesture's subsequent notify::pressed hit a disposed item.
+        const nextIds = modes.map(mode => mode.id);
+        const sameModes = nextIds.length === this._modeIds.length &&
+            nextIds.every((id, i) => id === this._modeIds[i]);
+        if (!sameModes) {
+            this._modes.removeAll();
+            this._modeItems.clear();
+            this._modeIds = nextIds;
+            for (const mode of modes) {
+                const item = new PopupMenu.PopupMenuItem(mode.title);
+                item.connect('activate', () => this._select?.(mode.id));
+                this._modes.addMenuItem(item);
+                this._modeItems.set(mode.id, item);
+            }
+        }
         for (const mode of modes) {
-            const item = new PopupMenu.PopupMenuItem(mode.title);
+            const item = this._modeItems.get(mode.id);
+            if (!item)
+                continue;
+            if (item.label && item.label.text !== mode.title)
+                item.label.text = mode.title;
             const selected = mode.id === current?.id;
             item.setOrnament(selected ? PopupMenu.Ornament.CHECK : PopupMenu.Ornament.NONE);
             if (selected)
                 item.add_style_class_name('hsx2-display-mode-current');
+            else
+                item.remove_style_class_name?.('hsx2-display-mode-current');
             item.setSensitive(available);
-            item.connect('activate', () => this._select?.(mode.id));
-            this._modes.addMenuItem(item);
         }
     }
 });

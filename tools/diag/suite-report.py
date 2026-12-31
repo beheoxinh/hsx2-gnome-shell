@@ -17,6 +17,11 @@ import subprocess
 SUITE = 'alienware-hsx2coder-gnome@hsx2coder.github.com'
 OURS = re.compile(r'alienware|hsx2', re.I)
 BAD = re.compile(r'JS ERROR|CRITICAL|alienware-guard|already disposed|already deallocated|Traceback|SyntaxError', re.I)
+SHELL_WARN = re.compile(
+    r'already disposed|already deallocated|meta_window_is_focusable|'
+    r'meta_window_set_stack_position|Can\'t update stage views',
+    re.I,
+)
 FRAME = re.compile(re.escape(SUITE) + r'/([^\s:]+):(\d+)')
 COREDUMP = 'MESSAGE_ID=fc2e22bc6ee647b6b90729ab34a250b1'
 
@@ -42,6 +47,7 @@ def module_of(path):
 
 def errors(since, top, full):
     seen = collections.OrderedDict()
+    shell_warns = collections.OrderedDict()
     perf = []
     for e in journal('--user', '--since', since):
         text = e.get('MESSAGE')
@@ -52,6 +58,12 @@ def errors(since, top, full):
             continue
         frame = FRAME.search(text)
         if not (frame or OURS.search(text)):
+            if e.get('_COMM') == 'gnome-shell' and SHELL_WARN.search(text):
+                first = text.split('\n')[0]
+                wkey = re.sub(r'0x[0-9a-f]+|\d+', '#', first)[:120]
+                wrow = shell_warns.setdefault(wkey, {'n': 0, 'first': when(e), 'text': text})
+                wrow['n'] += 1
+                wrow['last'] = when(e)
             continue
         if not (BAD.search(text) or int(e.get('PRIORITY', 6)) <= 3):
             continue
@@ -76,6 +88,13 @@ def errors(since, top, full):
         print(f'        {where or "(no suite frame)"}   {row["first"]:%m-%d %H:%M} .. {row["last"]:%m-%d %H:%M}')
         if full:
             print('\n'.join('        | ' + line for line in row['text'].split('\n')[:14]))
+    if shell_warns:
+        print('\n== shell warnings (non-suite frames: disposed / assertions / stage views) ==')
+        for message, row in sorted(shell_warns.items(), key=lambda item: -item[1]['n'])[:top]:
+            print(f'{row["n"]:6}x {message}')
+            print(f'        {row["first"]:%m-%d %H:%M} .. {row["last"]:%m-%d %H:%M}')
+            if full and '\n' in row['text']:
+                print('\n'.join('        | ' + line for line in row['text'].split('\n')[:6]))
     print('\n== login / unlock builds ==')
     print('\n'.join(perf[-8:]) or 'none')
 

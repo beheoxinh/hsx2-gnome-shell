@@ -217,6 +217,17 @@ const ClipboardIndicator = GObject.registerClass({
 
         this.extension = extension;
         this._destroyed = false;
+        // C-side teardown (panel/stage destruction at logout) emits 'destroy'
+        // without calling the JS destroy() override; stop listeners/timers here
+        // so async clipboard reads never touch already-disposed menu widgets.
+        this.connect('destroy', () => {
+            if (this._destroyed)
+                return;
+            this._destroyed = true;
+            this._disconnectSelectionListener();
+            this._clearDelayedSelectionTimeout();
+            this._clearTimeouts();
+        });
         this.registry = new Registry(extension);
         this.keyboard = null;
         this._settingsChangedId = null;
@@ -274,7 +285,7 @@ const ClipboardIndicator = GObject.registerClass({
     }
 
     _updateIndicatorContent(entry) {
-        if (this.preventIndicatorUpdate || (TOPBAR_DISPLAY_MODE !== 1 && TOPBAR_DISPLAY_MODE !== 2)) {
+        if (this._destroyed || this.preventIndicatorUpdate || (TOPBAR_DISPLAY_MODE !== 1 && TOPBAR_DISPLAY_MODE !== 2)) {
             return;
         }
 
@@ -1047,6 +1058,8 @@ const ClipboardIndicator = GObject.registerClass({
     }
 
     _removeOldestEntries () {
+        if (this._destroyed)
+            return;
         this._ensureHistoryBuilt();
         const group = this.clipItemsRadioGroup;
         let noFavCount = 0;
@@ -1082,6 +1095,8 @@ const ClipboardIndicator = GObject.registerClass({
     }
 
     _onMenuItemSelected (menuItem, autoSet) {
+        if (this._destroyed)
+            return;
         for (let otherMenuItem of menuItem.radioGroup) {
             let clipContents = menuItem.clipContents;
 
@@ -1101,11 +1116,15 @@ const ClipboardIndicator = GObject.registerClass({
     }
 
     _selectMenuItem (menuItem, autoSet) {
+        if (this._destroyed)
+            return;
         this._onMenuItemSelected(menuItem, autoSet);
         this._updateIndicatorContent(menuItem.entry);
     }
 
     _onMenuItemSelectedAndMenuClose (menuItem, autoSet) {
+        if (this._destroyed)
+            return;
         for (let otherMenuItem of menuItem.radioGroup) {
             let clipContents = menuItem.clipContents;
 
@@ -1311,6 +1330,8 @@ const ClipboardIndicator = GObject.registerClass({
     }
 
     _moveItemFirst (item) {
+        if (this._destroyed)
+            return;
         this._removeEntry(item);
         this._addEntry(item.entry, item.currentlySelected, false);
         this._updateCache();
