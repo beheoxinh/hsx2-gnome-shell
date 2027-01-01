@@ -35,6 +35,7 @@ import {DesktopMenuBlur} from './desktopMenu.js';
 import {OverviewBackdrop} from './overview.js';
 import {BlurRepaint} from './repaint.js';
 import {offeredGlass, onGlassOffered} from '../../../../lib/glassOffers.js';
+import {isShellClosing} from '../../../../lib/shellClosing.js';
 import * as NautilusSync from '../../../alienware-desktop-enable-gnome@hsx2coder/nautilusSync.js';
 
 const KEY_ENABLED = 'glass-menus';
@@ -88,21 +89,34 @@ export class GlassSubsystem {
         // an app folder's dialog is made in the overview, on its first opening
         Main.layoutManager.overviewGroup.connectObject('child-added', () => this.#queueAdopt(), this);
         this.#unlisten = onGlassOffered(() => this.#queueAdopt());
+        // Shell exits without stop(); the shutdown loop can still dispatch laters.
+        Main.layoutManager.uiGroup.connectObject('destroy', () => this.#cancelPending(), this);
         this.#sync();
     }
 
     stop() {
-        this.#settings?.disconnectObject(this);
+        if (!this.#settings)
+            return;
+        this.#settings.disconnectObject(this);
+        this.#cancelPending();
+        if (isShellClosing()) {
+            this.#settings = null;
+            return;
+        }
         St.ThemeContext.get_for_stage(global.stage).disconnectObject(this);
         containers().forEach(container => container.disconnectObject(this));
         Main.layoutManager.overviewGroup.disconnectObject(this);
+        this.#release();
+        this.#settings = null;
+    }
+
+    #cancelPending() {
         this.#unlisten?.();
         this.#unlisten = null;
         if (this.#filesId)
             GLib.source_remove(this.#filesId);
         this.#filesId = 0;
-        this.#release();
-        this.#settings = null;
+        this.#cancelRedraws();
     }
 
     // away from the login's own work
@@ -123,6 +137,8 @@ export class GlassSubsystem {
     }
 
     #sync() {
+        if (isShellClosing())
+            return;
         if (!this.#settings.get_boolean(KEY_ENABLED)) {
             this.#release();
             return;
@@ -160,21 +176,26 @@ export class GlassSubsystem {
 
     // a popup gets its content only after it was added
     #queueAdopt() {
-        if (this.#adoptId || !this.#settings.get_boolean(KEY_ENABLED))
+        if (this.#adoptId || isShellClosing() || !this.#settings.get_boolean(KEY_ENABLED))
             return;
         this.#adoptId = later(() => {
             this.#adoptId = 0;
-            this.#adopt();
+            if (!isShellClosing())
+                this.#adopt();
         });
     }
 
     // a notification arriving in an open popup is a new card to mark
     #queueChips(menu) {
-        if (!menu.isOpen)
+        if (isShellClosing() || !menu.isOpen)
             return;
         this.#stale.add(menu.box);
         this.#chipsId ||= later(() => {
             this.#chipsId = 0;
+            if (isShellClosing()) {
+                this.#stale.clear();
+                return;
+            }
             for (const stale of this.#stale)
                 this.#markChips(stale);
             this.#stale.clear();
@@ -182,13 +203,18 @@ export class GlassSubsystem {
     }
 
     #markChips(box) {
+        if (isShellClosing() || !this.#surfaces.has(box))
+            return;
         eachChipTarget(box, actor => {
             if (this.#chips.has(actor))
                 return;
             this.#chips.add(actor);
             // a toggle switched on or off gains or loses its own colour
             actor.connectObject(
-                'notify::pseudo-class', () => syncChip(actor),
+                'notify::pseudo-class', () => {
+                    if (!isShellClosing() && this.#chips.has(actor))
+                        syncChip(actor);
+                },
                 'destroy', () => this.#chips.delete(actor),
                 this);
             syncChip(actor);
@@ -272,6 +298,9 @@ export class GlassSubsystem {
     }
 
     #tint(box) {
+        // A popup can outlive the UI group and emit style-changed after stop().
+        if (!this.#settings || isShellClosing())
+            return;
         const before = this.#surfaces.get(box);
         if (!before || before.busy)
             return;
@@ -291,9 +320,7 @@ export class GlassSubsystem {
         before.busy = false;
     }
 
-    #release() {
-        this.#backdrop.hide();
-        this.#desktopMenu.hide();
+    #cancelRedraws() {
         if (this.#adoptId)
             unlater(this.#adoptId);
         if (this.#chipsId)
@@ -301,6 +328,12 @@ export class GlassSubsystem {
         this.#adoptId = 0;
         this.#chipsId = 0;
         this.#stale.clear();
+    }
+
+    #release() {
+        this.#backdrop.hide();
+        this.#desktopMenu.hide();
+        this.#cancelRedraws();
         for (const actor of this.#chips) {
             actor.disconnectObject(this);
             dropChip(actor);

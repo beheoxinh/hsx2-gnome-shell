@@ -176,9 +176,12 @@ function build_menu_info(extension) {
 }
 
 function change_menu() {
+    if (this._disposed)
+        return;
     this.menu_visible = this.extension._Schema.get_boolean(this.elt + '-show-menu');
     if (this.extension._menuBuilt)
         build_menu_info(this.extension);
+    this._syncUpdateTimer();
 }
 
 function change_usage(extension) {
@@ -1689,6 +1692,7 @@ const ElementBase = class SystemMonitor_ElementBase extends TipBox {
                     this.actor.visible = Schema.get_boolean(key);
             });
 
+        this.menu_visible = Schema.get_boolean(this.elt + '-show-menu');
         this.actor.connect('notify::visible', () => this._syncUpdateTimer());
         this.restart_update_timer(l_limit(Schema.get_int(this.elt + '-refresh-time')));
 
@@ -1718,7 +1722,6 @@ const ElementBase = class SystemMonitor_ElementBase extends TipBox {
         change_text.call(this);
         Schema.connect('changed::' + this.elt + '-show-text', change_text.bind(this));
 
-        this.menu_visible = Schema.get_boolean(this.elt + '-show-menu');
         Schema.connect('changed::' + this.elt + '-show-menu', change_menu.bind(this));
 
         this.label_bin = new St.Bin({ child: this.label });
@@ -1834,7 +1837,7 @@ const ElementBase = class SystemMonitor_ElementBase extends TipBox {
         // Only park on gates with explicit wake paths. Lock animation and
         // hotplug can finish without a matching signal, so keep the tick guard.
         const park = this.extension._monitorsOff ||
-            (!this.actor.visible && !this.extension._menuIsOpen);
+            (!this.actor.visible && !(this.menu_visible && this.extension._menuIsOpen));
         if (this.timeout && (park || restart)) {
             GLib.Source.remove(this.timeout);
             this.timeout = null;
@@ -2166,6 +2169,7 @@ const Battery = class SystemMonitor_Battery extends ElementBase {
                 // log("[System monitor] No battery found");
                 this.actor.hide();
                 this.menu_visible = false;
+                this._syncUpdateTimer();
                 build_menu_info(this.extension);
             }
         } else {
@@ -2174,6 +2178,7 @@ const Battery = class SystemMonitor_Battery extends ElementBase {
                     sm_log('Power proxy error: ' + error, 'error');
                     this.actor.hide();
                     this.menu_visible = false;
+                    this._syncUpdateTimer();
                     build_menu_info(this.extension);
                     return;
                 }
@@ -2194,6 +2199,7 @@ const Battery = class SystemMonitor_Battery extends ElementBase {
                     // log("[System monitor] No battery found");
                     this.actor.hide();
                     this.menu_visible = false;
+                    this._syncUpdateTimer();
                     build_menu_info(this.extension);
                 }
             });
@@ -2217,6 +2223,7 @@ const Battery = class SystemMonitor_Battery extends ElementBase {
         if (this.extension._Schema.get_boolean(this.elt + '-show-menu') && !this.menu_visible) {
             this.menu_visible = true;
             build_menu_info(this.extension);
+            this._syncUpdateTimer();
         }
     }
     get_battery_unit() {

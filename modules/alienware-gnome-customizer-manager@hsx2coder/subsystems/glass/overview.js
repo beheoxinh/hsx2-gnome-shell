@@ -16,6 +16,8 @@ import St from 'gi://St';
 import * as Background from 'resource:///org/gnome/shell/ui/background.js';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 
+import {isShellClosing} from '../../../../lib/shellClosing.js';
+
 // a whole screen needs more than a menu: at the default 30, GNOME's lock screen (90)
 const BLUR_FACTOR = 3;
 // Shell.BlurEffect in ACTOR mode expands the actor's paint volume by its blur
@@ -47,7 +49,10 @@ export class OverviewBackdrop {
             return;
         }
         const group = Main.layoutManager.overviewGroup;
-        const keepBottom = () => group.set_child_below_sibling(this.#layer, null);
+        const keepBottom = () => {
+            if (this.#layer && !isShellClosing())
+                group.set_child_below_sibling(this.#layer, null);
+        };
         this.#layer = new St.Widget({name: 'hsx2GlassBackdrop'});
         group.insert_child_at_index(this.#layer, 0);
         // the top bar, hidden, moves itself to the bottom of the group too
@@ -79,6 +84,8 @@ export class OverviewBackdrop {
     }
 
     #build() {
+        if (!this.#layer || isShellClosing())
+            return;
         this.#empty();
         Main.layoutManager.monitors.forEach(({x, y, width, height}, monitorIndex) => {
             // clip_to_allocation on the parent stops the blur's expanded paint
@@ -106,6 +113,8 @@ export class OverviewBackdrop {
     }
 
     #style() {
+        if (!this.#layer || isShellClosing())
+            return;
         const {scaleFactor} = St.ThemeContext.get_for_stage(global.stage);
         for (const blur of this.#blurs)
             blur.radius = this.#radius * BLUR_FACTOR * scaleFactor;

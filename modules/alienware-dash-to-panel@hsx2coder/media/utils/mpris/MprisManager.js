@@ -190,8 +190,10 @@ export class MprisManager {
 
     if (status !== "Playing") return;
 
+    const owner = proxy.g_name_owner;
+    if (!owner) return;
     this._bus.call(
-      name,
+      owner,
       MprisConstants.MPRIS_PATH,
       "org.freedesktop.DBus.Properties",
       "Get",
@@ -201,7 +203,10 @@ export class MprisManager {
       1000,
       null,
       (conn, result) => {
-        if (this._operationsPaused) return;
+        // Neither the old position nor its NoOwner error belongs to the
+        // replacement, even when both players share the same bus name.
+        if (this._operationsPaused || this._proxies.get(name) !== proxy ||
+            proxy.g_name_owner !== owner) return;
 
         try {
           const reply = conn.call_finish(result);
@@ -228,6 +233,12 @@ export class MprisManager {
 
   pauseOperations() {
     this._operationsPaused = true;
+    // Resume already reconciles live names; don't carry a stale add across it.
+    for (const timerId of this._addPlayerTimers.values())
+      GLib.source_remove(timerId);
+    this._addPlayerTimers.clear();
+    for (const name of this._pendingProxies)
+      this._player.removePlayerSafe(name);
   }
 
   resumeOperations() {
@@ -351,16 +362,21 @@ export class MprisManager {
     const [name, oldOwner, newOwner] = params.deep_unpack();
     if (!name.startsWith(`${MprisConstants.MPRIS_PREFIX}.`)) return;
 
-    // Respect the player filter for newly-appearing players
-    if (!oldOwner && newOwner) {
-      if (!this._shouldIncludePlayer(name)) return;
-
-      this._player?.cancelPlayerRemoval(name);
+    if (newOwner && oldOwner !== newOwner) {
+      this._player.cancelPlayerRemoval(name);
+      // A direct handoff has no separate loss/appearance pair. Retire the
+      // previous add before debouncing B, without unpublishing a pending A.
+      if (oldOwner)
+        this._player.removePlayerSafe(name, !this._pendingProxies.has(name));
 
       // One debounce timer per bus name: a shared timer let a second player
       // appearing within 800 ms cancel the first player's addPlayer().
       const pending = this._addPlayerTimers.get(name);
-      if (pending) GLib.source_remove(pending);
+      if (pending) {
+        GLib.source_remove(pending);
+        this._addPlayerTimers.delete(name);
+      }
+      if (!this._shouldIncludePlayer(name)) return;
 
       const timerId = GLib.timeout_add(
         GLib.PRIORITY_DEFAULT_IDLE,

@@ -172,6 +172,10 @@ const ClipboardIndicator = GObject.registerClass({
         if (this._destroyed)
             return;
         this._destroyed = true;
+        if (this._menuBox) {
+            this._menuBox.disconnect(this._menuBoxDestroyId);
+            this._menuBox = null;
+        }
         if (this._abandonRead) {
             const abandonRead = this._abandonRead;
             this._abandonRead = null;
@@ -204,15 +208,47 @@ const ClipboardIndicator = GObject.registerClass({
         // ClutterText (held by its parent in C) keeps its 'text-changed'
         // handler, which is bound to this indicator: one whole indicator
         // leaked per rebuild (every lock/unlock). Destroy them explicitly.
-        for (const actor of [this._entryItem, this.favoritesSeparator,
-            this.historySeparator, this.clearMenuItem, this.emptyStateSection]) {
+        // Read each field just before destroying it: one destroy can trigger
+        // another, and Shell may already have disposed the attached items.
+        for (const key of ['_entryItem', 'favoritesSeparator', 'historySeparator',
+            'clearMenuItem', 'emptyStateSection']) {
+            const actor = this[key];
+            this[key] = null;
             try {
                 actor?.destroy();
-            } catch (_) {}
+            } catch (e) {
+                logError(e, `[alienware-topbar] clipboard: destroying ${key}`);
+            }
         }
-        this._entryItem = this.searchEntry = null;
-        this.favoritesSeparator = this.historySeparator = null;
-        this.clearMenuItem = this.emptyStateSection = null;
+        this.searchEntry = this.timerLabel = this.resetTimerButton = null;
+    }
+
+    _invalidateMenu () {
+        // Shell can dispose the menu while the panel button is still alive.
+        // Finish the read race even if its provider never answers; leave any
+        // writes already queued in the registry alone.
+        this._menuDisposed = true;
+        this._refreshPending = false;
+        this._abandonRead?.(null);
+        this._abandonRead = null;
+    }
+
+    _trackMenuActor (key, actor) {
+        this[key] = actor;
+        const owner = new WeakRef(this);
+        actor.connect('destroy', destroyed => {
+            const indicator = owner.deref();
+            if (indicator?.[key] !== destroyed)
+                return;
+            indicator[key] = null;
+            indicator._invalidateMenu();
+            if (key === '_entryItem')
+                indicator.searchEntry = null;
+            if (key === 'clearMenuItem') {
+                indicator.timerLabel = indicator.resetTimerButton = null;
+                indicator._stopTimerLabelInterval();
+            }
+        });
     }
 
     _init (extension) {
@@ -222,6 +258,8 @@ const ClipboardIndicator = GObject.registerClass({
         Main.uiGroup.add_child(this._cursorActor);
 
         this.menu.connect('open-state-changed', (menu, isOpen) => {
+            if (this._destroyed || this._menuDisposed)
+                return;
             if (!isOpen)
                 this.menu.sourceActor = this;
             this._menuOpen = isOpen;
@@ -285,9 +323,19 @@ const ClipboardIndicator = GObject.registerClass({
             this.registry.clearCacheFolder();
         }
 
+        // The box may be gone before the registry read creates the first row.
+        const owner = new WeakRef(this);
+        this._menuBox = this.menu.box;
+        this._menuBoxDestroyId = this._menuBox.connect('destroy', box => {
+            const indicator = owner.deref();
+            if (indicator?._menuBox !== box)
+                return;
+            indicator._menuBox = null;
+            indicator._invalidateMenu();
+        });
         this.dialogManager = new DialogManager();
         this._buildMenu().then(() => {
-            if (this._destroyed) {
+            if (this._destroyed || this._menuDisposed) {
                 return;
             }
             this._updateTopbarLayout();
@@ -366,7 +414,7 @@ const ClipboardIndicator = GObject.registerClass({
 
     async _buildMenu () {
         const clipHistory = await this._getCache();
-        if (this._destroyed) {
+        if (this._destroyed || this._menuDisposed) {
             return;
         }
         let lastIdx = clipHistory.length - 1;
@@ -375,10 +423,10 @@ const ClipboardIndicator = GObject.registerClass({
         The searchEntry is connected to the function for research.
         The menu itself is connected to some shitty hack in order to
         grab the focus of the keyboard. */
-        this._entryItem = new PopupMenu.PopupBaseMenuItem({
+        this._trackMenuActor('_entryItem', new PopupMenu.PopupBaseMenuItem({
             reactive: false,
             can_focus: false
-        });
+        }));
         this.searchEntry = new St.Entry({
             name: 'searchEntry',
             style_class: 'search-entry',
@@ -398,6 +446,8 @@ const ClipboardIndicator = GObject.registerClass({
         this._entryItem.add_child(this.searchEntry);
 
         this.menu.connect('open-state-changed', (self, open) => {
+            if (this._destroyed || this._menuDisposed)
+                return;
             if (open)
                 this._ensureHistoryBuilt();
             // Only the last id is cleared on destroy, so an earlier timer
@@ -405,7 +455,7 @@ const ClipboardIndicator = GObject.registerClass({
             if (this._setFocusOnOpenTimeout) clearTimeout(this._setFocusOnOpenTimeout);
             this._setFocusOnOpenTimeout = setTimeout(() => {
                 this._setFocusOnOpenTimeout = null;
-                if (!open || this._destroyed) return;
+                if (!open || this._destroyed || this._menuDisposed) return;
 
                 const item = this._focusItemOnOpen;
                 this._focusItemOnOpen = null;
@@ -437,7 +487,7 @@ const ClipboardIndicator = GObject.registerClass({
         this.favoritesScrollView.add_child(this.favoritesSection.actor);
 
         this.scrollViewFavoritesMenuSection.actor.add_child(this.favoritesScrollView);
-        this.favoritesSeparator = new PopupMenu.PopupSeparatorMenuItem();
+        this._trackMenuActor('favoritesSeparator', new PopupMenu.PopupSeparatorMenuItem());
 
         // History
         this.historySection = new PopupMenu.PopupMenuSection();
@@ -452,7 +502,7 @@ const ClipboardIndicator = GObject.registerClass({
         this.scrollViewMenuSection.actor.add_child(this.historyScrollView);
 
         // Add separator
-        this.historySeparator = new PopupMenu.PopupSeparatorMenuItem();
+        this._trackMenuActor('historySeparator', new PopupMenu.PopupSeparatorMenuItem());
 
         // Add sections ordered according to settings
         if (PINNED_ON_BOTTOM) {
@@ -480,7 +530,7 @@ const ClipboardIndicator = GObject.registerClass({
         this.menu.addMenuItem(this.privateModeMenuItem);
 
         // Add 'Clear' button which removes all items from cache
-        this.clearMenuItem = new PopupMenu.PopupMenuItem(_('Clear history'));
+        this._trackMenuActor('clearMenuItem', new PopupMenu.PopupMenuItem(_('Clear history')));
         this.clearMenuItem.insert_child_at_index(
             new St.Icon({
                 icon_name: 'user-trash-symbolic',
@@ -526,10 +576,10 @@ const ClipboardIndicator = GObject.registerClass({
         this.clearMenuItem.connect('activate', this._removeAll.bind(this));
 
         // Empty state section
-        this.emptyStateSection = new St.BoxLayout({
+        this._trackMenuActor('emptyStateSection', new St.BoxLayout({
             style_class: 'clipboard-indicator-empty-state',
             vertical: true
-        });
+        }));
         this.emptyStateSection.add_child(new St.Icon({
             icon_name: INDICATOR_ICON,
             style_class: 'system-status-icon clipboard-indicator-icon',
@@ -550,7 +600,7 @@ const ClipboardIndicator = GObject.registerClass({
     }
 
     _ensureHistoryBuilt () {
-        if (this._historyBuilt || this._destroyed)
+        if (this._historyBuilt || this._destroyed || this._menuDisposed)
             return;
         this._historyBuilt = true;
         const history = this._pendingHistory ?? [];
@@ -571,7 +621,7 @@ const ClipboardIndicator = GObject.registerClass({
     }
 
     _hideElements() {
-        if (this._destroyed) {
+        if (this._destroyed || this._menuDisposed) {
             return;
         }
         if (this.menu.box.contains(this._entryItem)) this.menu.box.remove_child(this._entryItem);
@@ -583,7 +633,7 @@ const ClipboardIndicator = GObject.registerClass({
     }
 
     _showElements() {
-        if (this._destroyed) {
+        if (this._destroyed || this._menuDisposed) {
             return;
         }
 
@@ -646,7 +696,7 @@ const ClipboardIndicator = GObject.registerClass({
     }
 
     _renderEmptyState () {
-        if (this._destroyed) {
+        if (this._destroyed || this._menuDisposed) {
             return;
         }
         this._hideElements();
@@ -1285,7 +1335,7 @@ const ClipboardIndicator = GObject.registerClass({
     }
 
     async _refreshIndicator () {
-        if (PRIVATEMODE || this._destroyed) return; // Private mode, do not.
+        if (PRIVATEMODE || this._destroyed || this._menuDisposed) return;
 
         const focussedWindow = Shell.Global.get().display.focusWindow;
         if (isExcludedWindow(focussedWindow)) return; // Excluded app, do not.
@@ -1309,7 +1359,7 @@ const ClipboardIndicator = GObject.registerClass({
                     this._abandonRead = resolve;
                 }),
             ]);
-            if (this._destroyed) {
+            if (this._destroyed || this._menuDisposed) {
                 return;
             }
 
@@ -1343,10 +1393,11 @@ const ClipboardIndicator = GObject.registerClass({
             console.error(e);
         }
         finally {
-            clearTimeout(this._abandonReadTimeout);
+            if (this._abandonReadTimeout)
+                clearTimeout(this._abandonReadTimeout);
             this._abandonReadTimeout = this._abandonRead = null;
             this._refreshInProgress = false;
-            if (this._refreshPending && !this._destroyed) {
+            if (this._refreshPending && !this._destroyed && !this._menuDisposed) {
                 this._refreshPending = false;
                 this._refreshIndicator();
             }
@@ -1519,7 +1570,8 @@ const ClipboardIndicator = GObject.registerClass({
     // The 1 s tick only repaints the countdown label, which is visible only
     // while the menu is open. The clear timeout is separate and always runs.
     _startTimerLabelInterval() {
-        if (!this._menuOpen || !CLEAR_HISTORY_ON_INTERVAL || this._timerIntervalId)
+        if (this._destroyed || this._menuDisposed || !this._menuOpen ||
+            !CLEAR_HISTORY_ON_INTERVAL || this._timerIntervalId)
             return;
         this._timerIntervalId = setInterval(() => this._updateIntervalTimer(), 1000);
         this._updateIntervalTimer();
@@ -1533,6 +1585,8 @@ const ClipboardIndicator = GObject.registerClass({
     }
 
     _updateIntervalTimer(skipFetch = false) {
+        if (this._destroyed || this._menuDisposed)
+            return;
         if (!skipFetch)
             this._fetchSettings();
         this.resetTimerButton.visible = CLEAR_HISTORY_ON_INTERVAL;

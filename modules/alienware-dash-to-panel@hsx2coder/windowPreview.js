@@ -45,7 +45,6 @@ const MIN_DIMENSION = 100
 const FOCUSED_COLOR_OFFSET = 24
 const HEADER_COLOR_OFFSET = -12
 const FADE_SIZE = 36
-const PEEK_INDEX_PROP = '_dtpPeekInitialIndex'
 
 let headerHeight = 0
 let alphaBg = 0
@@ -69,6 +68,8 @@ export const PreviewMenu = GObject.registerClass(
       this.currentAppIcon = null
       this._focusedPreview = null
       this._peekedWindow = null
+      this._peekWorkspace = null
+      this._peekStackState = null
       this._displayWorkspaces = false
       this.allowCloseWindow = true
       this.peekInitialWorkspaceIndex = -1
@@ -280,17 +281,19 @@ export const PreviewMenu = GObject.registerClass(
     }
 
     requestPeek(window) {
+      if (this._destroyed) return
       this._timeoutsHandler.remove(T3)
 
       if (SETTINGS.get_boolean('peek-mode')) {
+        const actor = window.get_compositor_private()
         if (this.peekInitialWorkspaceIndex < 0) {
           this._timeoutsHandler.add([
             T3,
             SETTINGS.get_int('enter-peek-mode-timeout'),
-            () => this._peek(window),
+            () => this._peek(window, actor),
           ])
         } else {
-          this._peek(window)
+          this._peek(window, actor)
         }
       }
     }
@@ -718,14 +721,29 @@ export const PreviewMenu = GObject.registerClass(
       Utils.animate(this.menu, getTweenOpts(tweenOpts))
     }
 
-    _peek(window) {
+    _peekStack(window, actor) {
+      if (!actor || actor !== window.get_compositor_private() || actor.is_destroyed())
+        return null
+
+      const parent = actor.get_parent()
+      const index = parent?.get_children().indexOf(actor) ?? -1
+      return index < 0 ? null : { actor, parent, index }
+    }
+
+    _peek(window, actor) {
+      if (this._destroyed) return
+      if (!this._peekStack(window, actor)) return this._endPeek()
       let currentWorkspace = Utils.getCurrentWorkspace()
       let isAppSpread = !Main.sessionMode.hasWorkspaces
       let windowWorkspace = isAppSpread
         ? currentWorkspace
         : window.get_workspace()
-      let focusWindow = () =>
-        this._focusMetaWindow(SETTINGS.get_int('peek-mode-opacity'), window)
+      if (!windowWorkspace) return this._endPeek()
+
+      let focusWindow = () => {
+        if (this._destroyed || this._peekedWindow !== window) return
+        this._focusMetaWindow(SETTINGS.get_int('peek-mode-opacity'), actor)
+      }
 
       this._restorePeekedWindowStack()
 
@@ -736,6 +754,7 @@ export const PreviewMenu = GObject.registerClass(
       }
 
       this._peekedWindow = window
+      this._peekWorkspace = windowWorkspace
 
       if (currentWorkspace != windowWorkspace) {
         this._switchToWorkspaceImmediate(windowWorkspace.index())
@@ -757,9 +776,10 @@ export const PreviewMenu = GObject.registerClass(
           !stayHere &&
           this.peekInitialWorkspaceIndex != Utils.getCurrentWorkspace().index()
 
+        this._focusMetaWindow(255, this._peekStackState?.actor, immediate, true)
         this._restorePeekedWindowStack()
-        this._focusMetaWindow(255, this._peekedWindow, immediate, true)
         this._peekedWindow = null
+        this._peekWorkspace = null
 
         if (!stayHere) {
           this._switchToWorkspaceImmediate(this.peekInitialWorkspaceIndex)
@@ -791,43 +811,35 @@ export const PreviewMenu = GObject.registerClass(
       }
     }
 
-    _focusMetaWindow(dimOpacity, window, immediate, ignoreFocus) {
-      let isAppSpread = !Main.sessionMode.hasWorkspaces
-      let windowWorkspace = isAppSpread
-        ? Utils.getCurrentWorkspace()
-        : window.get_workspace()
-      let windows = isAppSpread
+    _focusMetaWindow(dimOpacity, actor, immediate, restoring = false) {
+      const window = this._peekedWindow
+      const isAppSpread = !Main.sessionMode.hasWorkspaces
+      const windows = isAppSpread
         ? Utils.getAllMetaWindows()
-        : windowWorkspace.list_windows()
+        : this._peekWorkspace.list_windows()
+
+      // Validate the target before dimming any siblings, including after a
+      // workspace switch. The original window may no longer be managed.
+      if (!restoring) {
+        const stack = this._peekStack(window, actor)
+        if (!stack || !windows.includes(window)) return
+
+        this._peekStackState = { ...stack, shown: window.minimized }
+        stack.parent.set_child_above_sibling(actor, null)
+        if (window.minimized) actor.show()
+      }
 
       windows.forEach((mw) => {
-        let wa = mw.get_compositor_private()
-        let isFocused = !ignoreFocus && mw == window
-
-        if (wa) {
-          if (isFocused) {
-            mw[PEEK_INDEX_PROP] = wa.get_parent().get_children().indexOf(wa)
-            wa.get_parent().set_child_above_sibling(wa, null)
-          }
-
-          if (isFocused && mw.minimized) {
-            wa.show()
-          }
-
-          this.animateWindowOpacity(
-            mw,
-            wa,
-            isFocused ? 255 : dimOpacity,
-            immediate,
-          )
-        }
+        const wa = mw.get_compositor_private()
+        if (!wa || (mw === window && wa !== actor)) return
+        this.animateWindowOpacity(mw, wa, mw === window ? 255 : dimOpacity, immediate)
       })
     }
 
     animateWindowOpacity(metaWindow, windowActor, opacity, immediate) {
       windowActor = windowActor || metaWindow.get_compositor_private()
 
-      if (windowActor && !metaWindow.minimized) {
+      if (windowActor && !metaWindow.minimized && !windowActor.is_destroyed()) {
         let tweenOpts = getTweenOpts({ opacity })
 
         if (immediate && !metaWindow.is_on_all_workspaces()) {
@@ -839,25 +851,22 @@ export const PreviewMenu = GObject.registerClass(
     }
 
     _restorePeekedWindowStack() {
-      let windowActor = this._peekedWindow
-        ? this._peekedWindow.get_compositor_private()
-        : null
+      const stack = this._peekStackState
+      this._peekStackState = null
+      if (!stack) return
 
-      if (windowActor) {
-        if (Object.hasOwn(this._peekedWindow, PEEK_INDEX_PROP)) {
-          windowActor
-            .get_parent()
-            .set_child_at_index(
-              windowActor,
-              this._peekedWindow[PEEK_INDEX_PROP],
-            )
-          delete this._peekedWindow[PEEK_INDEX_PROP]
-        }
+      const { actor, parent, index, shown } = stack
+      if (actor.is_destroyed()) return
 
-        if (this._peekedWindow.minimized) {
-          windowActor.hide()
-        }
+      // Only the original parent owns this index. Visibility, however, was
+      // changed on the original actor even if it was subsequently detached.
+      if (
+        actor === this._peekedWindow.get_compositor_private() &&
+        actor.get_parent() === parent
+      ) {
+        parent.set_child_at_index(actor, index)
       }
+      if (shown && this._peekedWindow.minimized) actor.hide()
     }
   },
 )
@@ -1014,7 +1023,11 @@ export const Preview = GObject.registerClass(
             this._resizeClone(cloneBin, window)
             this._addClone(cloneBin, animateSize)
             this._previewMenu.updatePosition()
-          } else if (!this._waitWindowId && attempts++ < 20) {
+          } else if (!this._waitWindowId && attempts < 20) {
+            // Crossfade only when the new actor is ready. While waiting,
+            // don't display the previous window under the new title.
+            if (attempts === 0) this._previewBin.destroy_all_children()
+            attempts++
             this._waitWindowId = GLib.timeout_add(
               GLib.PRIORITY_DEFAULT_IDLE,
               50,

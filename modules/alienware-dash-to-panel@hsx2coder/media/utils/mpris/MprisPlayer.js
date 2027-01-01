@@ -14,6 +14,8 @@ const LOCAL_ART_CACHE_MAX = 128;
 export class MprisPlayer {
   constructor(manager) {
     this._manager = manager;
+    // A name can be removed and added again before even _createProxy finishes.
+    this._pendingAdds = new Map();
     this._cleanupProcessTimeout = null;
     this._nextCleanupTimeout = null;
     // "<call>:<bus name>" keys already logged; a player that keeps failing
@@ -35,32 +37,37 @@ export class MprisPlayer {
     )
       return;
 
-    this._manager._pendingProxies.add(name);
+    const m = this._manager;
+    const attempt = Symbol(name);
+    this._pendingAdds.set(name, attempt);
+    m._pendingProxies.add(name);
 
+    let proxy;
     try {
-      const proxy = await this._createProxy(name);
-      if (this._manager._operationsPaused) {
-        this._manager._pendingProxies.delete(name);
-        return;
-      }
+      proxy = await this._createProxy(name);
+      if (this._pendingAdds.get(name) !== attempt || m._operationsPaused ||
+          m._proxies.has(name)) return;
 
-      this._manager._proxies.set(name, proxy);
-      this._manager._errorCounts.set(name, 0);
+      const owner = proxy.g_name_owner;
+      if (!owner) return;
+      m._proxies.set(name, proxy);
+      m._errorCounts.set(name, 0);
 
       const signals = new Map();
-      this._manager._proxySignals.set(name, signals);
+      m._proxySignals.set(name, signals);
 
-      await this._fetchIdentity(name);
-      await this._fetchDesktopEntry(name);
+      const {properties, error} = await this._fetchRootProperties(owner);
+      if (this._pendingAdds.get(name) !== attempt || m._operationsPaused ||
+          m._proxies.get(name) !== proxy || proxy.g_name_owner !== owner) return;
 
-      if (this._manager._operationsPaused) {
-        // No handler is connected yet, so drop the half-added player right
-        // here. The cleanup queue skips its work while paused, which left
-        // the proxy in _proxies with no signals: addPlayer() then refused
-        // the name for good and the player never updated again.
-        this._dropUnwiredPlayer(name);
-        return;
+      if (error) {
+        this._warnOnce(`GetAll:${name}`,
+          '[dash-to-panel] MPRIS GetAll: ' + (error.message || error));
       }
+      const identity = this._rootString(properties?.Identity);
+      const desktopEntry = this._rootString(properties?.DesktopEntry);
+      m._identities.set(name, identity || name.replace(`${MprisConstants.MPRIS_PREFIX}.`, ""));
+      if (desktopEntry) m._desktopEntries.set(name, desktopEntry);
 
       const propSignalId = proxy.connect(
         "g-properties-changed",
@@ -108,24 +115,21 @@ export class MprisPlayer {
       signals.set("seeked", seekSignalId);
 
       this._updateInstanceMetadata(name);
-      this._manager._pendingProxies.delete(name);
+      this._pendingAdds.delete(name);
+      m._pendingProxies.delete(name);
 
-      if (!this._manager._operationsPaused) {
-        this._manager._onPlayerAdded?.(name);
+      if (!m._operationsPaused) {
+        m._onPlayerAdded?.(name);
       }
-    } catch (e) {
-      this._dropUnwiredPlayer(name);
+    } catch (_e) {
+      // A disappearing player may fail proxy creation or signal wiring.
+    } finally {
+      if (this._pendingAdds.get(name) === attempt) {
+        this._pendingAdds.delete(name);
+        m._pendingProxies.delete(name);
+        if (proxy && m._proxies.get(name) === proxy) this._detachProxy(name);
+      }
     }
-  }
-
-  _dropUnwiredPlayer(name) {
-    const m = this._manager;
-    m._proxies.delete(name);
-    m._proxySignals.delete(name);
-    m._pendingProxies.delete(name);
-    m._identities.delete(name);
-    m._desktopEntries.delete(name);
-    m._errorCounts.delete(name);
   }
 
   handlePlayerError(name, error, context) {
@@ -157,85 +161,33 @@ export class MprisPlayer {
     }
   }
 
-  async _fetchIdentity(name) {
-    if (this._manager._operationsPaused) return;
-
-    return new Promise((resolve) => {
-      this._manager._bus.call(
-        name,
-        MprisConstants.MPRIS_PATH,
-        "org.freedesktop.DBus.Properties",
-        "Get",
-        new GLib.Variant("(ss)", [MprisConstants.MPRIS_IFACE, "Identity"]),
-        null,
-        // NO_AUTO_START: a metadata read must not launch the player's service.
-        Gio.DBusCallFlags.NO_AUTO_START,
-        MprisConstants.DBUS_TIMEOUT,
-        null,
-        (conn, result) => {
-          if (this._manager._operationsPaused) {
-            resolve();
-            return;
-          }
-
-          try {
-            const reply = conn.call_finish(result);
-            const identity = reply.deep_unpack()[0].unpack();
-            this._manager._identities.set(name, identity);
-          } catch (e) {
-            const shortName = name.replace(
-              `${MprisConstants.MPRIS_PREFIX}.`,
-              "",
-            );
-            this._manager._identities.set(name, shortName);
-          }
-          resolve();
-        },
-      );
-    });
+  _rootString(value) {
+    return value?.get_type_string() === "s" ? value.unpack() : null;
   }
 
-  async _fetchDesktopEntry(name) {
-    if (this._manager._operationsPaused) return;
-
-    return new Promise((resolve) => {
+  _fetchRootProperties(owner) {
+    // Pin GetAll to the proxy's unique owner. The well-known name may already
+    // route to another player before NameOwnerChanged reaches this process.
+    return new Promise((resolve, reject) => {
       this._manager._bus.call(
-        name,
+        owner,
         MprisConstants.MPRIS_PATH,
         "org.freedesktop.DBus.Properties",
-        "Get",
-        new GLib.Variant("(ss)", [MprisConstants.MPRIS_IFACE, "DesktopEntry"]),
-        null,
+        "GetAll",
+        new GLib.Variant("(s)", [MprisConstants.MPRIS_IFACE]),
+        new GLib.VariantType("(a{sv})"),
         Gio.DBusCallFlags.NO_AUTO_START,
         MprisConstants.DBUS_TIMEOUT,
         null,
         (conn, result) => {
-          if (this._manager._operationsPaused) {
-            resolve();
-            return;
-          }
-
           try {
-            const reply = conn.call_finish(result);
-            const entryVariant = reply.deep_unpack()[0];
-            const desktopEntry = entryVariant ? entryVariant.unpack() : null;
-            if (typeof desktopEntry !== "string" || desktopEntry.length === 0) {
-              // Property missing / player gone mid-call: return early so a NULL
-              // value is never cached and later re-wrapped as a GObject.
-              this._warnOnce(`DesktopEntry-missing:${name}`,
-                '[dash-to-panel] _fetchDesktopEntry: no DesktopEntry value for ' + name);
-              resolve();
-              return;
-            }
-            this._manager._desktopEntries.set(name, desktopEntry);
-          } catch (e) {
-            this._warnOnce(`DesktopEntry:${name}`,
-              '[dash-to-panel] _fetchDesktopEntry: ' + ((e && e.message) ? e.message : e));
+            resolve({properties: conn.call_finish(result).deep_unpack()[0]});
+          } catch (error) {
+            reject(error);
           }
-          resolve();
         },
       );
-    });
+    }).catch(error => ({error}));
   }
 
   schedulePlayerRemoval(name) {
@@ -267,9 +219,10 @@ export class MprisPlayer {
   }
 
   _queueProxyCleanup(name) {
-    if (!this._manager._proxies.has(name)) return;
+    const proxy = this._manager._proxies.get(name);
+    if (!proxy) return;
 
-    this._manager._proxyCleanupQueue.push(name);
+    this._manager._proxyCleanupQueue.push({name, proxy});
 
     if (!this._manager._cleanupInProgress) {
       this._processCleanupQueue();
@@ -283,7 +236,7 @@ export class MprisPlayer {
     }
 
     this._manager._cleanupInProgress = true;
-    const name = this._manager._proxyCleanupQueue.shift();
+    const {name, proxy} = this._manager._proxyCleanupQueue.shift();
 
     // Remove existing timeout before creating new one
     if (this._cleanupProcessTimeout) {
@@ -295,7 +248,8 @@ export class MprisPlayer {
       GLib.PRIORITY_LOW,
       150,
       () => {
-        if (!this._manager._operationsPaused) {
+        if (!this._manager._operationsPaused &&
+            this._manager._proxies.get(name) === proxy) {
           this.removePlayerSafe(name);
         }
 
@@ -321,9 +275,17 @@ export class MprisPlayer {
     );
   }
 
-  removePlayerSafe(name) {
+  removePlayerSafe(name, notify = true) {
+    this._pendingAdds.delete(name);
+    this._manager._pendingProxies.delete(name);
     if (!this._manager._proxies.has(name)) return;
+    this._detachProxy(name);
+    if (notify && !this._manager._operationsPaused) {
+      this._manager._onPlayerRemoved?.(name);
+    }
+  }
 
+  _detachProxy(name) {
     const signals = this._manager._proxySignals.get(name);
     const proxy = this._manager._proxies.get(name);
 
@@ -347,10 +309,8 @@ export class MprisPlayer {
     this._manager._instanceMetadata.delete(name);
     this._manager._errorCounts.delete(name);
     this._manager._playerPositions.delete(name);
-
-    if (!this._manager._operationsPaused) {
-      this._manager._onPlayerRemoved?.(name);
-    }
+    this._manager._positionQueryAt.delete(name);
+    this._manager._positionStamps.delete(name);
   }
 
   async _createProxy(name) {
@@ -498,6 +458,9 @@ export class MprisPlayer {
 
   _queryPositionAsync(name) {
     if (this._manager._operationsPaused) return;
+    const proxy = this._manager._proxies.get(name);
+    const owner = proxy?.g_name_owner;
+    if (!owner) return;
 
     // getPlayerInfo runs on many hot paths; allow at most one query per second per player.
     const now = GLib.get_monotonic_time();
@@ -507,7 +470,7 @@ export class MprisPlayer {
     stamps.set(name, now);
 
     this._manager._bus.call(
-      name,
+      owner,
       MprisConstants.MPRIS_PATH,
       "org.freedesktop.DBus.Properties",
       "Get",
@@ -517,7 +480,8 @@ export class MprisPlayer {
       1000,
       null,
       (conn, result) => {
-        if (this._manager._operationsPaused) return;
+        if (this._manager._operationsPaused || this._manager._proxies.get(name) !== proxy ||
+            proxy.g_name_owner !== owner) return;
 
         try {
           const reply = conn.call_finish(result);

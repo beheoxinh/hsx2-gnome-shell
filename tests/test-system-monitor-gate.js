@@ -21,7 +21,7 @@ const ACTIVE_BASE = {
 };
 
 // Run the element's actual refresh methods with in-process timers and Shell state.
-function unitTimer(visible) {
+function unitTimer(visible, {open = false, show = true} = {}) {
     const src = readText('modules/alienware-topbar@hsx2coder/subsystems/system-monitor/extension.js');
     const methods = (start, end) => src.slice(src.indexOf(start), src.indexOf(end, src.indexOf(start)));
     const sources = new Map();
@@ -40,10 +40,13 @@ function unitTimer(visible) {
         }},
     };
     const main = {layoutManager: {monitors: [{}]}, sessionMode: {}, screenShield: {}};
-    const element = new Function('GLib', 'Main', 'isLockAnimating', 'shouldSkipElementUpdate', `return new class {
+    const element = new Function('GLib', 'Main', 'isLockAnimating', 'shouldSkipElementUpdate',
+        'build_menu_info', 'UPower', 'Gio', `return new class {
         ${methods('    restart_update_timer(interval', '    tip_format(')}
         ${methods('    _stopUpdates() {', '    reset_style(')}
-    };`)(timers, main, () => false, shouldSkipElementUpdate);
+        ${methods('    update_battery() {', '    get_battery_unit()')}
+    };`)(timers, main, () => false, shouldSkipElementUpdate, () => {},
+        {DeviceKind: {BATTERY: 2}}, {icon_new_for_string: s => s});
     const reads = [];
     const bus = {call(...args) { reads.push(args[args.length - 1]); }};
     const gio = {Cancellable: Gio.Cancellable, DBus: {session: bus}, DBusCallFlags: Gio.DBusCallFlags};
@@ -51,7 +54,7 @@ function unitTimer(visible) {
         ${methods('    _syncElementTimers() {', '    enable() {')}
     };`)(gio, GLib);
     Object.assign(element.extension, {
-        _menuIsOpen: false, _monitorsOff: false, _powerSaveCancellable: new Gio.Cancellable(),
+        _menuIsOpen: open, _monitorsOff: false, _powerSaveCancellable: new Gio.Cancellable(),
         __sm: {elts: [element]},
     });
     const powerRead = () => {
@@ -62,16 +65,46 @@ function unitTimer(visible) {
             return {recursiveUnpack: () => [mode]};
         }});
     };
-    element.actor = {visible};
-    element.menu_visible = true;
+    const panelVisible = value => {
+        if (element.actor.visible !== value) {
+            element.actor.visible = value;
+            element._syncUpdateTimer(); // notify::visible
+        }
+    };
+    element.actor = {visible, hide: () => panelVisible(false), show: () => panelVisible(true), connect() {}};
     element.samples = 0;
     element.update = () => element.samples++;
-    element.restart_update_timer(2000);
+    const changeMenu = new Function('build_menu_info', `
+        ${methods('function change_menu()', 'function change_usage(')}
+        return change_menu;
+    `)(() => {});
+    let changed;
+    element.elt = 'freq';
+    element.menu_visible = true;
+    element.color_name = [];
+    element.extension._Schema = {
+        get_boolean: key => key === 'freq-show-menu' ? show : visible,
+        get_int: () => 2000,
+        connect(key, callback) {
+            if (key === 'changed::freq-show-menu') changed = callback;
+        },
+    };
+    // Exercise the first timer arm and menu flag read in real constructor order.
+    const init = new Function('extension', 'l_limit', 'St', '_', 'Chart', 'change_text', 'change_menu', `
+        ${methods('        const Schema = extension._Schema;', '        this.label_bin = new St.Bin')}
+    `);
+    element.extension._Style = {get() { return ''; }};
+    init.call(element, element.extension, n => n, {Label: class {}}, s => s, class {}, () => {}, changeMenu);
     const menu = open => {
         element.extension._menuIsOpen = open;
         element.extension._syncElementTimers();
     };
-    return {element, main, sources, powerRead, advance, menu};
+    element.extension._menuBuilt = true;
+    const showInMenu = enabled => {
+        show = enabled;
+        changed();
+    };
+    return {element, main, sources, powerRead, advance, menu, showInMenu};
 }
 
 export function run({ assert, assertEqual }) {
@@ -122,6 +155,88 @@ export function run({ assert, assertEqual }) {
             assertEqual(element.samples, 2, 'short visits cannot starve future samples');
             menu(false);
             assertEqual(sources.size, 0, 'no background polling after close');
+        }],
+        ['unit: initial schema sync corrects the provisional menu flag while already open', () => {
+            const {element, sources, showInMenu, advance} = unitTimer(false, {open: true, show: false});
+            assertEqual(element.samples, 0, 'initial timer must not sample before reading the menu setting');
+            assertEqual(sources.size, 0, 'the configured hidden row stays parked');
+            advance(2000);
+            showInMenu(true);
+            assertEqual(sources.size, 1, 'wake without reopening the menu');
+            assertEqual(sources.get(element.timeout).interval, 2000);
+            assertEqual(element.samples, 1, 'the first visible overdue row samples exactly once');
+        }],
+        ['unit: opening the menu never wakes a metric disabled in both locations', () => {
+            const {element, sources, advance, menu, showInMenu} = unitTimer(false);
+            showInMenu(false);
+            advance(10000);
+            menu(true);
+            assertEqual(sources.size, 0, 'hidden metric has no repeating source');
+            assertEqual(element.samples, 0, 'no hidden menu sample');
+            showInMenu(true);
+            assertEqual(sources.size, 1);
+            assertEqual(element.samples, 1, 'showing an overdue row samples immediately');
+            showInMenu(false);
+            assertEqual(sources.size, 0, 'hide the row without closing the menu');
+            advance(200);
+            showInMenu(true);
+            assertEqual(element.samples, 1, 'reuse a recent sample');
+            menu(false);
+            advance(2000);
+            menu(true);
+            assertEqual(element.samples, 2, 'one overdue sample on reopen');
+            assertEqual(sources.size, 1);
+        }],
+        ['unit: disabling a menu-only row stops its timer across lock and teardown', () => {
+            const {element, main, sources, advance, menu, showInMenu} = unitTimer(false);
+            menu(true);
+            main.sessionMode.isLocked = true;
+            showInMenu(false);
+            assertEqual(sources.size, 0, 'no hidden timer while locked');
+            advance(3000);
+            showInMenu(true);
+            const source = sources.get(element.timeout);
+            assertEqual(source.callback(), true);
+            assertEqual(element.samples, 1, 'lock prevents both immediate and scheduled reads');
+            main.sessionMode.isLocked = false;
+            source.callback();
+            assertEqual(element.samples, 2, 'resume on next unlocked tick');
+            element._stopUpdates();
+            showInMenu(false);
+            showInMenu(true);
+            assertEqual(sources.size, 0, 'late changes cannot revive a disabled element');
+        }],
+        ['unit: show-menu changes never restart a visible panel timer', () => {
+            const {element, sources, advance, menu, showInMenu} = unitTimer(true);
+            const timer = element.timeout;
+            menu(true);
+            advance(2000);
+            showInMenu(false);
+            showInMenu(true);
+            assertEqual(element.timeout, timer, 'preserve graph cadence');
+            assertEqual(sources.size, 1, 'one panel timer');
+            assertEqual(element.samples, 0, 'no extra read before the scheduled tick');
+            sources.get(timer).callback();
+            assertEqual(element.samples, 1);
+        }],
+        ['unit: losing and regaining a menu-only battery resyncs without another menu open', () => {
+            const {element, sources, menu, advance} = unitTimer(false);
+            element.elt = 'battery';
+            element.extension._Schema.get_boolean = key => key === 'battery-show-menu';
+            menu(true);
+            for (const proxy of [{Type: 0}, {GetDevicesRemote: cb => cb([[]], null)}]) {
+                element._proxy = proxy;
+                element.update_battery();
+                assertEqual(sources.size, 0, 'absent battery must cancel the pending tick');
+                advance(3000);
+                element._proxy = {Type: 2, Percentage: 70, TimeToEmpty: 0, IconName: 'battery-good'};
+                const before = element.samples;
+                element.update_battery();
+                element.update_battery();
+                assertEqual(element.samples, before + 1, 'return signal samples only once');
+                assertEqual(sources.size, 1, 'device return wakes the visible row');
+            }
+            element._stopUpdates();
         }],
         ['unit: menu toggles leave the visible graph cadence and sample count alone', () => {
             const {element, sources, advance, menu} = unitTimer(true);
