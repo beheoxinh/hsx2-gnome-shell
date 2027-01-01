@@ -1272,11 +1272,32 @@ export function run({ assert, assertEqual }) {
             const pivotIdx = src.indexOf('row.set_pivot_point(');
             assert(pushIdx !== -1 && pivotIdx !== -1 && pushIdx < pivotIdx,
                 'this._rows.push(row) must happen before row.set_pivot_point() to prevent orphan leaks');
-            assert(
-                src.includes('_computeItemsFingerprint') &&
-                    src.includes('if (nextFp === this._itemsFingerprint && !anchorMoved) return'),
-                'updateItems must deduplicate unchanged item refreshes via fingerprint guard',
-            );
+            // An unchanged visual fingerprint is not enough: after a workspace
+            // round trip the app can be the same while the click target is new.
+            const refresh = sliceBetween(src, '    _computeItemsFingerprint(items,', '    close(immediate');
+            const overlay = new Function('SETTINGS', `return new class { ${refresh} }`)(
+                {get_int: () => 8});
+            const first = {app: {get_id: () => 'a'}, appIcon: {}, label: 'A'};
+            let builds = 0;
+            Object.assign(overlay, {
+                opened: true, _items: [first], _maxVisible: 8, _fanIconSize: 32,
+                _rows: [{_itemIndex: 0, _item: first}],
+                _resolveFanIconSize: () => 32,
+                _renderLayout() {
+                    builds++;
+                    this._rows = this._items.map((_item, _itemIndex) => ({_item, _itemIndex}));
+                },
+            });
+            overlay._itemsFingerprint = overlay._computeItemsFingerprint([first], 8, 32);
+            overlay.updateItems([{...first}]);
+            assertEqual(builds, 0, 'same fingerprint and targets must not rebuild rows');
+            const replacement = {...first, appIcon: {}};
+            overlay.updateItems([replacement]);
+            assert(overlay._rows[0]._item.appIcon === replacement.appIcon, 'row must use the live delegate');
+            assert(overlay._items[0].appIcon === replacement.appIcon, 'subsequent refresh uses the live delegate');
+            const afterReplacement = builds;
+            overlay.updateItems([{...replacement}]);
+            assertEqual(builds, afterReplacement, 'the replacement is reused on the next identical refresh');
             assert(
                 !src.includes('Utils.trackChrome(row') && !src.includes('Utils.trackChrome(moreBtn'),
                 'overflowFan.js must not call per-row Utils.trackChrome on animated children',
@@ -1838,10 +1859,12 @@ export function run({ assert, assertEqual }) {
                 src.includes('`w:${win.get_id()}`') && src.includes('this._mruSeq.get(mruKey)'),
                 'taskbar.js tracks window-keyed _mruSeq entries',
             );
-            const applyOverflow = sliceBetween(src, '_applyOverflowLayout() {', 'const mode = this._getOverflowMode()');
+            const running = sliceBetween(src, '  _getRunningApps() {', '  _createAppInfos(');
+            const applyOverflow = sliceBetween(src, '  _applyOverflowLayout() {', 'const mode = this._getOverflowMode()');
             assert(
-                applyOverflow.includes('liveMruKeys') && applyOverflow.includes('this._mruSeq.delete(key)'),
-                '_applyOverflowLayout prunes stale _mruSeq keys',
+                running.includes('Utils.getAllMetaWindows()') && running.includes('liveMruKeys') &&
+                    running.includes('this._mruSeq.delete(key)') && !applyOverflow.includes('this._mruSeq.delete(key)'),
+                'prune MRU against all live windows, never just the current isolated partition',
             );
 
             const stackPill = sliceBetween(src, '_updateStackPill(pill, hiddenDescriptors) {', '_applyStackPill(');

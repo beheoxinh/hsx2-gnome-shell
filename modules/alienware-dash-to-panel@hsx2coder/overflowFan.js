@@ -169,7 +169,7 @@ export const OverflowFanOverlay = GObject.registerClass(
           'changed::taskbar-overflow-fan-icon-size',
           () => {
             if (this.opened && !this._destroyed && !this._closing) {
-              this.updateItems(this._items)
+              this.updateItems(this._pendingItems ?? this._items)
             }
           },
         ],
@@ -236,8 +236,14 @@ export const OverflowFanOverlay = GObject.registerClass(
       }
       this._openTimerId = GLib.timeout_add(GLib.PRIORITY_DEFAULT, delayMs, () => {
         this._openTimerId = 0
-        if (!this._destroyed) {
-          this.open({ openedByHover: true, ...params })
+        const anchor = params?.anchorActor
+        if (!this._destroyed && _isSafeActor(anchor) && anchor.visible) {
+          // Both stack pills and page-snap chevrons can change their hidden
+          // windows between pointer entry and the delayed open.
+          const items = params.getItems
+            ? params.getItems()
+            : anchor._items ?? params.items
+          this.open({ openedByHover: true, ...params, items })
         }
         return GLib.SOURCE_REMOVE
       })
@@ -604,7 +610,22 @@ export const OverflowFanOverlay = GObject.registerClass(
         nextMaxVisible,
         nextIconSize,
       )
-      if (nextFp === this._itemsFingerprint && !anchorMoved) return
+      // Rows can look identical after a workspace round trip while their
+      // taskbar delegates have been recreated. Keep focus and hover, but bind
+      // every action to the latest descriptor (including after menu close).
+      if (
+        nextFp === this._itemsFingerprint && !anchorMoved &&
+        items.length === this._items.length &&
+        items.every((item, i) => {
+          const old = this._items[i]
+          return item.app === old.app && item.window === old.window &&
+            item.isLauncher === old.isLauncher
+        })
+      ) {
+        this._items = items
+        for (const row of this._rows) row._item = items[row._itemIndex]
+        return
+      }
       this._maxVisible = nextMaxVisible
       this._fanIconSize = nextIconSize
       this._itemsFingerprint = nextFp
@@ -780,6 +801,7 @@ export const OverflowFanOverlay = GObject.registerClass(
         if (!item) return
 
         const row = this._buildFanRow(item, layout.labelSide)
+        row._itemIndex = slotPos.index
         _watchDestroy(row)
         this._itemsLayer.add_child(row)
         this._rows.push(row)
@@ -1080,12 +1102,12 @@ export const OverflowFanOverlay = GObject.registerClass(
         const button = event.get_button()
         if (button === 3) {
           row.fake_release?.()
-          this._openSecondaryMenu(row, item)
+          this._openSecondaryMenu(row, row._item)
           return Clutter.EVENT_STOP
         }
         if (button === 2) {
           row.fake_release?.()
-          this._activateItem(item, 2, row._lastPressModifiers)
+          this._activateItem(row._item, 2, row._lastPressModifiers)
           return Clutter.EVENT_STOP
         }
         return Clutter.EVENT_PROPAGATE
@@ -1102,7 +1124,7 @@ export const OverflowFanOverlay = GObject.registerClass(
               row._touchMenuTimerId = 0
               if (!this._destroyed && this.opened && _isSafeActor(row)) {
                 row.fake_release?.()
-                this._openSecondaryMenu(row, item)
+                this._openSecondaryMenu(row, row._item)
               }
               return GLib.SOURCE_REMOVE
             },
@@ -1117,7 +1139,7 @@ export const OverflowFanOverlay = GObject.registerClass(
       })
 
       row.connect('popup-menu', () => {
-        this._openSecondaryMenu(row, item)
+        this._openSecondaryMenu(row, row._item)
         return Clutter.EVENT_STOP
       })
 
@@ -1128,7 +1150,7 @@ export const OverflowFanOverlay = GObject.registerClass(
           Clutter.get_current_event()?.get_state?.() ??
           row._lastPressModifiers ??
           0
-        this._activateItem(item, 1, mods)
+        this._activateItem(row._item, 1, mods)
       })
 
       return row
@@ -1255,7 +1277,7 @@ export const OverflowFanOverlay = GObject.registerClass(
       }
       source.getAppIconInterestingWindows = (isolateMonitors) =>
         AppIcons.getInterestingWindows(
-          item.app,
+          row._item.app,
           this._panel.monitor,
           isolateMonitors,
         )

@@ -1934,6 +1934,20 @@ export const Taskbar = class extends EventEmitter {
         seqMap.set(app, seq)
       }
       runningApps = visibleRunning.sort((a, b) => seqMap.get(a) - seqMap.get(b))
+    } else if (this._mruSeq.size) {
+      // Ungrouped favorites can still expand into window rows without a
+      // separate launcher. Keep live siblings even on other workspaces.
+      const liveWindows = new Set()
+      if (!this.isGroupApps && !this.usingLaunchers) {
+        for (const app of favoriteApps) {
+          for (const win of app.get_windows()) {
+            liveWindows.add(`w:${win.get_id()}`)
+          }
+        }
+      }
+      for (const key of this._mruSeq.keys()) {
+        if (key.startsWith('w:') && !liveWindows.has(key)) this._mruSeq.delete(key)
+      }
     }
     let appInfos
 
@@ -2001,8 +2015,14 @@ export const Taskbar = class extends EventEmitter {
       }
     }
 
-    //if needed, reorder the existing appIcons and create the missing ones
+    // Indexes in currentAppIcons omit actors still animating out of the box.
+    // Use the previous live sibling instead of assuming physical indexes match.
     let currentPosition = 0
+    const insertAtPosition = (item) => {
+      if (currentPosition === 0) this._box.insert_child_at_index(item, 0)
+      else this._box.insert_child_above(item, currentAppIcons[currentPosition - 1])
+      currentAppIcons.splice(currentPosition, 0, item)
+    }
     for (let i = 0, l = expectedAppInfos.length; i < l; ++i) {
       let neededAppIcons =
         this.isGroupApps || !expectedAppInfos[i].windows.length
@@ -2036,11 +2056,8 @@ export const Taskbar = class extends EventEmitter {
           //moved icon, reposition it
           let movedAppIcon = currentAppIcons[matchingAppIconIndex]
           this._box.remove_child(movedAppIcon)
-          this._box.insert_child_at_index(movedAppIcon, currentPosition)
-
-          // keep the array in step with the box, later lookups use its indexes
           currentAppIcons.splice(matchingAppIconIndex, 1)
-          currentAppIcons.splice(currentPosition, 0, movedAppIcon)
+          insertAtPosition(movedAppIcon)
           const existingIcon = movedAppIcon.child._delegate
           if (
             this.isGroupApps &&
@@ -2059,8 +2076,7 @@ export const Taskbar = class extends EventEmitter {
           )
 
           if (newAppIcon) {
-            this._box.insert_child_at_index(newAppIcon, currentPosition)
-            currentAppIcons.splice(currentPosition, 0, newAppIcon)
+            insertAtPosition(newAppIcon)
 
             // Skip animations on first run when adding the initial set
             // of items, to avoid all items zooming in at once
@@ -2102,18 +2118,28 @@ export const Taskbar = class extends EventEmitter {
   _getRunningApps() {
     let windows = Utils.getAllMetaWindows()
     const seen = new Set()
+    // Visibility is workspace/monitor-local, lifetime is not. Prune on this
+    // existing pass over all windows, never on a focus-only overflow layout.
+    const liveMruKeys = this._mruSeq.size ? new Set() : null
     let apps = []
 
     for (let i = 0, l = windows.length; i < l; ++i) {
       if (AppIcons.isPortalPickerWindow(windows[i])) continue
       let app = tracker.get_window_app(windows[i])
+      if (liveMruKeys) liveMruKeys.add(`w:${windows[i].get_id()}`)
 
       if (app && !AppIcons.isPortalPickerApp(app) && !seen.has(app)) {
         seen.add(app)
         apps.push(app)
+        if (liveMruKeys) liveMruKeys.add(app.get_id())
       }
     }
 
+    if (liveMruKeys) {
+      for (const key of this._mruSeq.keys()) {
+        if (!liveMruKeys.has(key)) this._mruSeq.delete(key)
+      }
+    }
     return apps
   }
 
@@ -2646,6 +2672,8 @@ export const Taskbar = class extends EventEmitter {
             this.overflowFan?.requestOpen(
               {
                 items: sideItems,
+                // Unlike a stack pill, a chevron has no live _items array.
+                getItems: () => this._destroyed ? [] : this._getPageSnapHiddenFanItems(side),
                 anchorActor: btn,
                 triggerSide: this._getFanTriggerSide(side),
               },
@@ -2857,7 +2885,8 @@ export const Taskbar = class extends EventEmitter {
     const app = win ? tracker.get_window_app(win) : null
     if (AppIcons.isPortalPickerApp(app)) return
     const appId = app?.get_id?.()
-    if (win) {
+    const hasWindowRows = this.showRunningApps || (!this.isGroupApps && !this.usingLaunchers)
+    if (win && hasWindowRows) {
       this._mruSeq.set(`w:${win.get_id()}`, ++this._mruCounter)
     }
     if (appId) {
@@ -3054,6 +3083,8 @@ export const Taskbar = class extends EventEmitter {
     const focusWin = global.display.focus_window
     const mon = this.dtpPanel.panelManager?.notificationsMonitor
     const baseSlot = this._getBaseSlotSize()
+    const stacked = this._getOverflowMode() === OverflowMode.STACKED_FAN
+    const scaleAxis = this.dtpPanel.geom.vertical ? 'scale_y' : 'scale_x'
 
     return appIcons.map((itemContainer) => {
       const d = itemContainer.child._delegate
@@ -3072,7 +3103,11 @@ export const Taskbar = class extends EventEmitter {
         : app?.state === Shell.AppState.RUNNING && windows.length > 0
       const isFocused = d.window ? focusWin === d.window : focusApp === app
       if (itemContainer.visible) {
-        let [, natW] = itemContainer[this.dtpPanel.sizeFunc](-1)
+        // DashItemContainer multiplies the child's preferred size by the
+        // entrance scale. A fixed fan budget may never request a second pass.
+        const scaling = stacked && (itemContainer[scaleAxis] ?? 1) !== 1
+        const measure = scaling ? itemContainer.child : itemContainer
+        let [, natW] = measure[this.dtpPanel.sizeFunc](-1)
         if (Number.isFinite(natW) && natW > 0) {
           if (itemContainer.has_style_class_name('dtp-running-group-start')) {
             natW = Math.max(1, natW - 10)
@@ -3093,8 +3128,8 @@ export const Taskbar = class extends EventEmitter {
         isPinned,
         isRunning,
         isFocused,
-        lastActiveSeq:
-          this._mruSeq.get(mruKey) ?? this._mruSeq.get(appId) ?? 0,
+        // A focused sibling must not lend its rank to an untouched window.
+        lastActiveSeq: this._mruSeq.get(mruKey) ?? 0,
         width,
         notifState: mon?.getState?.(app) ?? null,
       }
@@ -3598,28 +3633,17 @@ export const Taskbar = class extends EventEmitter {
 
   _applyOverflowLayout() {
     if (this._destroyed || !this._box || !this._container) return
-    this._overflowDirty = false
-
     const availableSize =
       this.dtpPanel._taskbarAvailableVarSize > 0
         ? this.dtpPanel._taskbarAvailableVarSize
         : this._container._lastAvailVarSize || 0
+    // A temporarily unallocated panel cannot consume a pending redisplay.
     if (availableSize <= 0) return
+    this._overflowDirty = false
     this._lastLayoutAvail = availableSize
     this._stableAvail = null
 
     const descriptors = this._buildItemDescriptors()
-    if (this._mruSeq.size > 0) {
-      const liveMruKeys = new Set()
-      for (const d of descriptors) {
-        if (d.window) liveMruKeys.add(`w:${d.window.get_id()}`)
-        const aId = d.app?.get_id?.()
-        if (aId) liveMruKeys.add(aId)
-      }
-      for (const key of this._mruSeq.keys()) {
-        if (!liveMruKeys.has(key)) this._mruSeq.delete(key)
-      }
-    }
     this._syncNotifSubscriptions(descriptors)
 
     const mode = this._getOverflowMode()
