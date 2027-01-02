@@ -31,11 +31,10 @@ import Meta from 'gi://Meta'
 import Shell from 'gi://Shell'
 import St from 'gi://St'
 import * as Config from 'resource:///org/gnome/shell/misc/config.js'
-import * as Util from 'resource:///org/gnome/shell/misc/util.js'
 import * as Main from 'resource:///org/gnome/shell/ui/main.js'
 import * as MessageTray from 'resource:///org/gnome/shell/ui/messageTray.js'
 
-const SCROLL_TIME = Util.SCROLL_TIME / (Util.SCROLL_TIME > 1 ? 1000 : 1)
+const SCROLL_TIME = 0.1 // seconds; the Shell keeps its 100 ms private
 
 // simplify global signals and function injections handling
 // abstract class

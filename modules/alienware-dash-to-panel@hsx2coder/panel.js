@@ -349,6 +349,8 @@ export const Panel = GObject.registerClass(
       }
 
       this._setPanelBoxStyle()
+      // _init() measured the box before it had its margins
+      this.geom = this.getGeometry()
       this._maybeSetDockCss()
       this._setPanelPosition()
 
@@ -1547,7 +1549,14 @@ export const Panel = GObject.registerClass(
     _setPanelPosition() {
       this.set_size(this.geom.w, this.geom.h)
       this.clipContainer.set_position(this.geom.x, this.geom.y)
-      if (this.clipContainer.width <= 0 || this.clipContainer.height <= 0)
+      // Give it a size before anything reads one: Mutter lists an actor for
+      // layout again after such a read, and a panel torn down before its first
+      // frame then leaves a stale entry ("Spurious clutter_actor_allocate").
+      if (
+        !this.clipContainer.natural_width_set ||
+        this.clipContainer.width <= 0 ||
+        this.clipContainer.height <= 0
+      )
         this.clipContainer.set_size(this.geom.w, this.geom.h)
 
       this._setVertical(this.panel, this.geom.vertical)

@@ -1123,9 +1123,21 @@ export const Preview = GObject.registerClass(
       if (this.reactive) this.setFocus(this.hover)
     }
 
+    // The second click of a double click belongs to the close before it. Not
+    // longer than that: the app may keep the window (a "save changes?" that is
+    // cancelled), and then the preview has to work again.
+    _justAskedToClose() {
+      return (
+        GLib.get_monotonic_time() - this._closeAskedTime <
+        Clutter.Settings.get_default().double_click_time * 1000
+      )
+    }
+
     _onCloseBtnClick() {
+      if (this._justAskedToClose()) return
+
+      this._closeAskedTime = GLib.get_monotonic_time()
       this._hideOrShowCloseButton(true)
-      this.reactive = false
 
       if (!SETTINGS.get_boolean('group-apps')) {
         this._previewMenu.close()
@@ -1137,6 +1149,8 @@ export const Preview = GObject.registerClass(
     }
 
     _onButtonReleaseEvent(e) {
+      if (this._justAskedToClose()) return Clutter.EVENT_STOP
+
       switch (e.get_button()) {
         case 1: // Left click
           this.activate()

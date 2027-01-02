@@ -572,7 +572,7 @@ export const TaskbarActor = GObject.registerClass(
         let target = divider.visible ? this._delegate._dividerTargetItem : null
         let divOpacity = 0
         let divAllocated = false
-        if (target && target.visible && _isSafeActor(target)) {
+        if (target && _isSafeActor(target) && target.visible) {
           let targetAlloc = target.get_allocation_box()
           let divPos = isRtl
             ? Math.round(
@@ -1412,7 +1412,13 @@ export const Taskbar = class extends EventEmitter {
     DND.addDragMonitor(this._dragMonitor)
 
     if (this._box.get_n_children() == 0) {
-      this._emptyDropTarget = new Dash.EmptyDropTargetItem()
+      // dash.js's EmptyDropTargetItem, which it does not export
+      this._emptyDropTarget = new Dash.DashItemContainer()
+      this._emptyDropTarget.setChild(
+        new St.Bin({
+          style: `width: ${this.iconSize}px; height: ${this.iconSize}px;`,
+        }),
+      )
       this._box.insert_child_at_index(this._emptyDropTarget, 0)
       this._emptyDropTarget.show(true)
     }
@@ -2327,9 +2333,17 @@ export const Taskbar = class extends EventEmitter {
         )
       ) {
         const targetActor = currentAppIcons[hoveredIndex]?._dashItemContainer
-        const boxIndex = targetActor
+        let boxIndex = targetActor
           ? this._box.get_children().indexOf(targetActor)
           : hoveredIndex
+        // Taking the hovered icon's place puts an actor that comes from behind
+        // it in front of it. A new app goes where the pointer is.
+        if (
+          !isLeft &&
+          source._dashItemContainer instanceof DragPlaceholderItem &&
+          this._box.get_children().indexOf(source._dashItemContainer) > boxIndex
+        )
+          boxIndex++
         if (boxIndex >= 0) {
           this._box.set_child_at_index(source._dashItemContainer, boxIndex)
         }
@@ -2375,13 +2389,39 @@ export const Taskbar = class extends EventEmitter {
     let sourceIndex = appIcons.indexOf(source)
     let usingLaunchers = !this.isGroupApps && this.usingLaunchers
 
+    let appFavorites = AppFavorites.getAppFavorites()
+    let sourceAppId = source.app.get_id()
+    let isPinnedIcon = (icon) =>
+      usingLaunchers
+        ? icon.isLauncher
+        : appFavorites.isFavorite(icon.app.get_id())
+    // icons put away in an overflow stack are not where the drop can be seen;
+    // with none in sight, the last pinned one in front of it marks the place
+    let inFront = appIcons.slice(0, Math.max(sourceIndex, 0))
+    let previous =
+      inFront.findLast((icon) => icon._dashItemContainer?.visible !== false) ??
+      inFront.findLast(isPinnedIcon)
+
+    // A new app starts out last, so a drop there reads below as "original
+    // position" and, behind the last favourite, as outside the favourites.
+    if (
+      source._dashItemContainer instanceof DragPlaceholderItem &&
+      this.showFavorites &&
+      !appFavorites.isFavorite(sourceAppId) &&
+      (!previous || isPinnedIcon(previous))
+    ) {
+      appFavorites.addFavoriteAtPos(
+        sourceAppId,
+        previous ? appFavorites.getFavorites().indexOf(previous.app) + 1 : 0,
+      )
+      return true
+    }
+
     // dragging the icon to its original position
     if (this._dragInfo[0] === sourceIndex) {
       return true
     }
 
-    let appFavorites = AppFavorites.getAppFavorites()
-    let sourceAppId = source.app.get_id()
     let appIsFavorite =
       this.showFavorites && appFavorites.isFavorite(sourceAppId)
     let replacingIndex =
@@ -3839,6 +3879,16 @@ export const TaskbarItemContainer = GObject.registerClass(
       })
     }
 
+    // DashItemContainer destroys the child from a 'destroy' handler that runs
+    // before ours. With the pointer on that child, its leave-event animates the
+    // items, this one included, and a transition added while 'destroy' is being
+    // emitted keeps handler ids that dispose removes ("no handler with id").
+    setChild(actor) {
+      super.setChild(actor)
+      this._childDestroyed = false
+      actor.connect('destroy', () => (this._childDestroyed = true))
+    }
+
     vfunc_allocate(box) {
       if (this.child == null) {
         this.set_allocation(box)
@@ -4079,6 +4129,8 @@ export const TaskbarItemContainer = GObject.registerClass(
 
     // Animate this and cloneContainer, since cloneContainer translation is bound to this.
     stretch(translation) {
+      if (this._childDestroyed) return
+
       let duration = iconAnimationSettings.duration / 1000
       let zoom =
         this._dtpTaskbar?.getEffectiveHoverZoom?.() ?? iconAnimationSettings.zoom

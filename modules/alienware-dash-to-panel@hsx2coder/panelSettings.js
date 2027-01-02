@@ -142,12 +142,11 @@ function setMonitorSetting(settings, settingName, monitorIndex, value) {
 /** Returns size of panel on a specific monitor, in pixels. */
 export function getPanelSize(settings, monitorIndex) {
   // Pull in deprecated setting if panel-sizes does not have setting for monitor.
-  return getMonitorSetting(
-    settings,
-    'panel-sizes',
-    monitorIndex,
-    settings.get_int('panel-size') || 48,
+  const fallback = settings.get_int('panel-size') || 48
+  const size = Number(
+    getMonitorSetting(settings, 'panel-sizes', monitorIndex, fallback),
   )
+  return size > 0 ? size : fallback
 }
 
 export function setPanelSize(settings, monitorIndex, value) {
@@ -228,6 +227,7 @@ export function getPanelElementPositions(settings, monitorIndex) {
     null,
   )
   if (!stored || !Array.isArray(stored)) return Pos.defaults
+  stored = stored.filter(e => typeof e?.element === 'string')
   let existing = new Set(stored.map(e => e.element))
   let merged = [...stored]
   for (let d of Pos.defaults) {

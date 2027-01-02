@@ -65,6 +65,8 @@ export const BluetoothStatus = GObject.registerClass(
         }) || 0
       this.connect('destroy', () => this._cleanup())
       this._bluezSubId = 0
+      this._bluezWatchId = 0
+      this._bluezGone = false
       this._debounceId = 0
       this._initIdleId = 0
       this._pollDelayId = 0
@@ -275,6 +277,19 @@ export const BluetoothStatus = GObject.registerClass(
             } catch (e) {
               logError(e, `${TAG} signal subscribe failed`)
             }
+            // A failed call keeps the devices on screen (bluez may just be
+            // slow); a name without owner is the definite answer that it is gone.
+            this._bluezWatchId = Gio.bus_watch_name_on_connection(
+              this._omProxy.get_connection(),
+              BLUEZ_SERVICE,
+              Gio.BusNameWatcherFlags.NONE,
+              () => {
+                if (!this._bluezGone) return
+                this._bluezGone = false
+                this._schedulePoll()
+              },
+              () => this._showBluezGone(),
+            )
             this._poll()
           },
         )
@@ -282,6 +297,14 @@ export const BluetoothStatus = GObject.registerClass(
         this._connecting = false
         logError(e, `${TAG} connect failed`)
       }
+    }
+
+    _showBluezGone() {
+      this._bluezGone = true
+      this._btPowered = false
+      this._devices = []
+      this._updateUI()
+      if (this.menu?.isOpen) this._rebuildMenuItems(false)
     }
 
     _ensurePollTimer() {
@@ -412,9 +435,13 @@ export const BluetoothStatus = GObject.registerClass(
     _applyObjects(result) {
       const parsed = parseManagedObjects(result)
       if (!parsed) return
+      const listed = JSON.stringify([this._btPowered, this._devices])
       this._btPowered = parsed.powered
       this._devices = parsed.powered ? parsed.devices : []
       this._updateUI()
+      // An open popup follows, without playing its entrance again.
+      if (this.menu?.isOpen && listed !== JSON.stringify([this._btPowered, this._devices]))
+        this._rebuildMenuItems(false)
     }
 
     _getHiddenDevices() {
@@ -626,7 +653,7 @@ export const BluetoothStatus = GObject.registerClass(
       )
     }
 
-    _rebuildMenuItems() {
+    _rebuildMenuItems(enter = true) {
       if (!this._deviceSection) return
       const hidden = this._getHiddenDevices()
       this._updateTitle()
@@ -645,7 +672,7 @@ export const BluetoothStatus = GObject.registerClass(
         const ref = this._mkDeviceRow(device, isHidden)
         this._rowRefs.set(device.objPath, ref)
         this._deviceSection.addMenuItem(ref.item)
-        this._enterRow(ref.card, i)
+        if (enter) this._enterRow(ref.card, i)
       })
     }
 
@@ -778,6 +805,10 @@ export const BluetoothStatus = GObject.registerClass(
         this._rollerIntervalChangedId = 0
       }
       try { this._cancellable?.cancel() } catch (_) {}
+      if (this._bluezWatchId) {
+        Gio.bus_unwatch_name(this._bluezWatchId)
+        this._bluezWatchId = 0
+      }
       if (this._bluezSubId) {
         try { this._omProxy?.get_connection().signal_unsubscribe(this._bluezSubId) } catch (_) {}
         this._bluezSubId = 0

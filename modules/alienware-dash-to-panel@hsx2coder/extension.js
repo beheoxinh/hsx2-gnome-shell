@@ -85,7 +85,17 @@ export default class DashToPanelExtension extends Extension {
     // Panel._removePanelMenu without destroying them: one QuickSettings +
     // DateMenu set leaked per monitor per lock cycle. Keep the pool for the
     // whole shell session so parked menus are actually reused.
-    PERSISTENTSTORAGE ??= {}
+    if (!PERSISTENTSTORAGE) {
+      PERSISTENTSTORAGE = {}
+      // The shell exits without disable(). A parked menu button has no parent,
+      // so the teardown of the stage misses it and the last garbage collection
+      // frees it, when its 'destroy' handlers can no longer run. Destroy it
+      // together with the shell's own panel. Connected once, like the pool.
+      Main.layoutManager.uiGroup.connect('destroy', () => {
+        for (const parked of Object.values(PERSISTENTSTORAGE))
+          parked.splice(0).forEach((panelMenu) => panelMenu.container.destroy())
+      })
+    }
     this._enabled = false
     this._enableGeneration = 0
     this._turns = null

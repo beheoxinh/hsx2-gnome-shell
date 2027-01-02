@@ -30,6 +30,10 @@ const knownIdMappings = {
 }
 
 export const NotificationsMonitor = class extends EventEmitter {
+  // What each app last sent, by app id. The suite is torn down on lock and
+  // built again on unlock, and an app sends its badge only when it changes.
+  static keptLaunchers = new Map()
+
   constructor() {
     super()
 
@@ -43,6 +47,7 @@ export const NotificationsMonitor = class extends EventEmitter {
     this._signalsHandler = new Utils.GlobalSignalsHandler()
     this._unityBusId = 0
     this._launcherEntryId = 0
+    this._launcherWatches = new Map()
 
     // Subscribe to Unity LauncherEntry DBus updates (progress/badge counts)
     this._launcherEntryId = Gio.DBus.session.signal_subscribe(
@@ -72,6 +77,13 @@ export const NotificationsMonitor = class extends EventEmitter {
 
     this._acquireUnityDBus()
     this._checkNotifications()
+
+    // an app that quit in the meantime is reported vanished by its watch
+    for (const [appId, { senderName, values }] of this.constructor
+      .keptLaunchers) {
+      this._updateState(appId, values)
+      this._watchLauncher(appId, senderName)
+    }
   }
 
   destroy() {
@@ -79,6 +91,9 @@ export const NotificationsMonitor = class extends EventEmitter {
       Gio.DBus.session.signal_unsubscribe(this._launcherEntryId)
       this._launcherEntryId = 0
     }
+    for (const { id } of this._launcherWatches.values())
+      Gio.DBus.session.unwatch_name(id)
+    this._launcherWatches.clear()
 
     this._releaseUnityDBus()
     this._signalsHandler.destroy()
@@ -293,6 +308,61 @@ export const NotificationsMonitor = class extends EventEmitter {
     }
 
     this._updateState(appId, updates)
+    this._watchLauncher(appId, senderName)
+    this._keepLauncher(appId, senderName, updates)
+  }
+
+  _keepLauncher(uriId, senderName, updates) {
+    const appId = this._normalizeAppId(uriId)
+    if (!appId) return
+
+    const kept = this.constructor.keptLaunchers
+    const before = kept.get(appId)
+    const values = {
+      ...(before?.senderName === senderName ? before.values : null),
+      ...updates,
+    }
+    const shown = [
+      'count',
+      'count-visible',
+      'progress',
+      'progress-visible',
+      'urgent',
+    ].some((key) => values[key])
+
+    if (shown) kept.set(appId, { senderName, values })
+    else kept.delete(appId)
+  }
+
+  // An app that quits or crashes does not take its badge back: clear it when
+  // the bus name it came from goes away.
+  _watchLauncher(uriId, senderName) {
+    // the badge is kept under the normalised id, so is its watch
+    const appId = this._normalizeAppId(uriId)
+    if (!appId) return
+
+    const watch = this._launcherWatches.get(appId)
+    if (watch?.senderName === senderName) return
+    if (watch) Gio.DBus.session.unwatch_name(watch.id)
+
+    const id = Gio.DBus.session.watch_name(
+      senderName,
+      Gio.BusNameWatcherFlags.NONE,
+      null,
+      () => {
+        Gio.DBus.session.unwatch_name(id)
+        this._launcherWatches.delete(appId)
+        this.constructor.keptLaunchers.delete(appId)
+        this._updateState(appId, {
+          count: 0,
+          'count-visible': false,
+          progress: 0,
+          'progress-visible': false,
+          urgent: false,
+        })
+      },
+    )
+    this._launcherWatches.set(appId, { senderName, id })
   }
 
   _getSourceId(source) {

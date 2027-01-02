@@ -2511,15 +2511,9 @@ export function ItemShowLabel() {
 
   this.label.set_position(Math.round(x), Math.round(y))
 
-  let duration = Dash.DASH_ITEM_LABEL_SHOW_TIME
-
-  if (duration > 1) {
-    duration /= 1000
-  }
-
   Utils.animate(this.label, {
     opacity: 255,
-    time: duration,
+    time: 0.15, // seconds; ui/dash.js keeps its 150 ms private
     transition: 'easeOutQuad',
   })
 }
@@ -2774,8 +2768,12 @@ export const MyShowAppsIconMenu = class extends PopupMenu.PopupMenu {
         this._appendSeparator()
       }
 
-      JSON.parse(SETTINGS.get_string('context-menu-entries')).forEach((e) => {
-        let cmd = e.cmd
+      let entries = []
+      try {
+        entries = JSON.parse(SETTINGS.get_string('context-menu-entries'))
+      } catch (_) {}
+      ;(Array.isArray(entries) ? entries : []).forEach((e) => {
+        let cmd = typeof e?.cmd === 'string' ? e.cmd : ''
         if (cmd == 'TERMINALSETTINGS') {
           const candidates = [
             TERMINALSETTINGS?.get_string('exec'),
@@ -2790,7 +2788,7 @@ export const MyShowAppsIconMenu = class extends PopupMenu.PopupMenu {
         if (!cmd) return
 
         this._appendItem({
-          title: e.title,
+          title: String(e.title ?? ''),
           cmd: cmd.split(' '),
         })
       })

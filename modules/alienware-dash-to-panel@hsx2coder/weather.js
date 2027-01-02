@@ -13,6 +13,7 @@ import { easeDelayed } from '../../lib/delayedEase.js'
 
 const TAG = '[WX]'
 const WX_POLL_SEC = 1800
+const WX_RETRY_SEC = 60
 const HOURLY_COUNT = 12
 const DIM = '#9a9a9a'
 const SUBTLE = '#8f8f8f'
@@ -90,6 +91,12 @@ export const WeatherStatus = GObject.registerClass(
       this._geoPending = false
       this._wxPending = false
       this._updatedAt = null
+      // wall clock of the last forecast request: GLib timers stand still in sleep
+      this._askedAt = 0
+      // seconds of the last wait for an unanswered request, 0 after an answer
+      this._retrySec = 0
+      this._sleepId = 0
+      this._locationsId = 0
       this._cleanedUp = false
       this._cancellable = new Gio.Cancellable()
       this.connect('destroy', () => this._cleanup())
@@ -123,15 +130,7 @@ export const WeatherStatus = GObject.registerClass(
         this._feelsLabel.translation_y = 4
         box.add_child(this._feelsLabel)
 
-        this._initQueryTimeoutId = GLib.timeout_add(
-          GLib.PRIORITY_LOW,
-          isSuiteBuilding() ? 1500 : 150,
-          () => {
-            this._initQueryTimeoutId = 0
-            if (this._cancellable) this._execQuery()
-            return GLib.SOURCE_REMOVE
-          },
-        )
+        this._queryIn(isSuiteBuilding() ? 1500 : 150)
 
         this._menuBuilt = false
         this._deferredMenuIdleId = GLib.idle_add(GLib.PRIORITY_DEFAULT_IDLE, () => {
@@ -178,6 +177,7 @@ export const WeatherStatus = GObject.registerClass(
             return GLib.SOURCE_CONTINUE
           },
         )
+        this._watchResume()
 
         this._attachIdleId = GLib.idle_add(GLib.PRIORITY_DEFAULT_IDLE, () => {
           this._attachIdleId = 0
@@ -267,6 +267,39 @@ export const WeatherStatus = GObject.registerClass(
       this.menu.addMenuItem(settingsItem)
     }
 
+    // One query after `ms`, outside the regular poll; only one is pending.
+    _queryIn(ms) {
+      if (this._initQueryTimeoutId) GLib.source_remove(this._initQueryTimeoutId)
+      this._initQueryTimeoutId = GLib.timeout_add(GLib.PRIORITY_LOW, ms, () => {
+        this._initQueryTimeoutId = 0
+        if (this._cancellable) this._execQuery()
+        return GLib.SOURCE_REMOVE
+      })
+    }
+
+    // The poll alone leaves old weather on screen after a sleep that did not
+    // lock the session (a lock rebuilds the widget, which asks again).
+    _watchResume() {
+      this._sleepId = Gio.DBus.system.signal_subscribe(
+        'org.freedesktop.login1',
+        'org.freedesktop.login1.Manager',
+        'PrepareForSleep',
+        '/org/freedesktop/login1',
+        null,
+        Gio.DBusSignalFlags.NONE,
+        (_c, _sender, _path, _iface, _signal, params) => {
+          const [sleeping] = params.deepUnpack()
+          if (sleeping || !this._askedAt) return
+          // fresh enough, unless the last request got no answer
+          if (!this._retrySec && Date.now() - this._askedAt < WX_POLL_SEC * 1000)
+            return
+          this._retrySec = 0
+          // the network is usually not back the instant the machine wakes
+          this._queryIn(3000)
+        },
+      )
+    }
+
     _execQuery() {
       if (!this._lat || !this._lon || this._coordsFallback) {
         this._resolveCoords()
@@ -275,7 +308,8 @@ export const WeatherStatus = GObject.registerClass(
       this._fetchWeather()
     }
 
-    _resolveCoords() {
+    // [latitude, longitude] of the city chosen in GNOME Weather, or null
+    _cityCoords() {
       try {
         if (!_weatherSettings) {
           const schema = Gio.SettingsSchemaSource.get_default()?.lookup('org.gnome.Weather', true)
@@ -283,18 +317,40 @@ export const WeatherStatus = GObject.registerClass(
             _weatherSettings = new Gio.Settings({ settings_schema: schema })
         }
         if (_weatherSettings) {
+          // connected before the read: GSettings reports no change of a key
+          // that was read while nobody listened
+          this._locationsId ||= _weatherSettings.connect(
+            'changed::locations',
+            () => this._onLocationsChanged(),
+          )
           let v = _weatherSettings.get_value('locations').recursiveUnpack()
           let pts = v && v[0] && v[0][1] && v[0][1][3]
-          if (pts && pts[0]) {
-            this._lat = pts[0][0] * 180 / Math.PI
-            this._lon = pts[0][1] * 180 / Math.PI
-            this._coordsFallback = false
-            this._fetchWeather()
-            return
-          }
+          if (pts && pts[0])
+            return [pts[0][0] * 180 / Math.PI, pts[0][1] * 180 / Math.PI]
         }
       } catch (e) {
         logError(e, `${TAG} gsettings location`)
+      }
+      return null
+    }
+
+    _onLocationsChanged() {
+      const city = this._cityCoords()
+      // GNOME Weather also rewrites the key with the city it already had
+      if (city && city[0] === this._lat && city[1] === this._lon) return
+      this._lat = null
+      this._lon = null
+      this._coordsFallback = false
+      this._resolveCoords()
+    }
+
+    _resolveCoords() {
+      const city = this._cityCoords()
+      if (city) {
+        ;[this._lat, this._lon] = city
+        this._coordsFallback = false
+        this._fetchWeather()
+        return
       }
       if (this._geoPending) return
       this._geoPending = true
@@ -309,6 +365,8 @@ export const WeatherStatus = GObject.registerClass(
         (s, res) => {
           if (cancellable.is_cancelled()) return
           this._geoPending = false
+          // a city was chosen while the IP lookup was out
+          if (this._lat && !this._coordsFallback) return
           try {
             let bytes = s.send_and_read_finish(res)
             if (!bytes) { this._fallbackCoords(); return }
@@ -336,9 +394,11 @@ export const WeatherStatus = GObject.registerClass(
     }
 
     _fetchWeather() {
+      const lat = this._lat
+      const lon = this._lon
       let url =
         'https://api.met.no/weatherapi/locationforecast/2.0/compact' +
-        `?lat=${this._lat}&lon=${this._lon}`
+        `?lat=${lat}&lon=${lon}`
       let msg = new Soup.Message({
         method: 'GET',
         uri: GLib.Uri.parse(url, 0),
@@ -352,12 +412,19 @@ export const WeatherStatus = GObject.registerClass(
       // behind a slow response
       if (this._wxPending || !this._cancellable) return
       this._wxPending = true
+      this._askedAt = Date.now()
       const cancellable = this._cancellable
       _session_().send_and_read_async(
         msg, GLib.PRIORITY_DEFAULT, cancellable,
         (s, res) => {
           if (cancellable.is_cancelled()) return
           this._wxPending = false
+          if (msg.status_code) this._retrySec = 0
+          // the location changed while this was out: ask for the new one
+          if (lat !== this._lat || lon !== this._lon) {
+            this._queryIn(0)
+            return
+          }
           try {
             let bytes = s.send_and_read_finish(res)
             if (!bytes) throw new Error('empty response body')
@@ -381,6 +448,13 @@ export const WeatherStatus = GObject.registerClass(
             if (!this._wxFetchErrorLogged) {
               this._wxFetchErrorLogged = true
               logError(e, `${TAG} fetch failed`)
+            }
+            // No answer at all (no network yet after login): ask again soon,
+            // not at the next poll, and less often the longer it lasts. A
+            // server that refuses is left alone.
+            if (!msg.status_code) {
+              this._retrySec = Math.min(this._retrySec * 2 || WX_RETRY_SEC, WX_POLL_SEC)
+              this._queryIn(this._retrySec * 1000)
             }
           }
         },
@@ -427,6 +501,7 @@ export const WeatherStatus = GObject.registerClass(
 
       this._updatedAt = new Date()
       this._updateDisplay()
+      if (this.menu?.isOpen) this._rebuildMenuItems()
     }
 
     _updateDisplay() {
@@ -606,6 +681,14 @@ export const WeatherStatus = GObject.registerClass(
 
       try { this._cancellable?.cancel() } catch (_) {}
       this._cancellable = null
+      if (this._sleepId) {
+        Gio.DBus.system.signal_unsubscribe(this._sleepId)
+        this._sleepId = 0
+      }
+      if (this._locationsId) {
+        _weatherSettings?.disconnect(this._locationsId)
+        this._locationsId = 0
+      }
       if (this._panelsCreatedId) {
         try { global.dashToPanel?.disconnect(this._panelsCreatedId) } catch (_) {}
         this._panelsCreatedId = 0

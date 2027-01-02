@@ -1110,7 +1110,7 @@ export const PanelManager = class {
   }
 
   _adjustPanelMenuButton(button, monitor, arrowSide) {
-    if (button) {
+    if (button?.menu?._boxPointer) {
       if (!('_dtpSourceActor' in button.menu._boxPointer)) {
         button.menu._boxPointer._dtpSourceActor =
           button.menu._boxPointer.sourceActor
