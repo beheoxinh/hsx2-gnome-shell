@@ -379,6 +379,67 @@ class SuiteReportUnitTests(unittest.TestCase):
         self.assertIn('shell warnings', out.getvalue())
         self.assertIn('Assertion failed', out.getvalue())
 
+    def test_unit_known_shell_warnings_group_without_private_details(self):
+        event = {'_COMM': 'gnome-shell', '_PID': '7211', 'PRIORITY': '4',
+                 '__REALTIME_TIMESTAMP': '1700000000000000'}
+        entries = [
+            {**event, 'MESSAGE': "../clutter/clutter/clutter-actor.c:8934: Actor "
+                                  "'PrivateTitle [StDrawingArea]' tried to allocate a size of "
+                                  '-2147483648,00 x -2147483648,00'},
+            {**event, 'MESSAGE': "../gobject/gsignal.c:2723: instance '0x55dc' "
+                                  "has no handler with id '7181523'"},
+            {**event, 'MESSAGE': "g_closure_unref: assertion 'old_flags.flags.ref_count > 0' failed"},
+        ]
+        output = self.error_report(entries, top=20)
+        self.assertNotIn('PrivateTitle', output)
+        self.assertIn('3 records before --top', output)
+        self.assertRegex(output, r'(?m)^\s*1x tried to allocate a size$')
+        self.assertRegex(output, r'(?m)^\s*1x has no handler with id$')
+        self.assertRegex(output, r'(?m)^\s*1x g_closure_unref$')
+        self.assertNotIn('other Shell warning', output)
+
+    def test_unit_shell_update_download_warning_is_reported_at_priority_five(self):
+        event = {'_COMM': 'gnome-shell', '_PID': '7211', 'PRIORITY': '5',
+                 '__REALTIME_TIMESTAMP': '1700000000000000'}
+        entries = [
+            {**event, 'MESSAGE': 'Error while downloading update for extension '
+                                  'alienware-hsx2coder-gnome@hsx2coder.github.com: '
+                                  '(Unexpected response: Not Found)'},
+            {**event, 'MESSAGE': 'Error while downloading update for extension '
+                                  'placement@hsx2note.local: (Unexpected response: Not Found)'},
+        ]
+        output = self.error_report(entries + entries[1:], top=20)
+        # One line per extension: a suite failure that stopped must not hide behind others.
+        self.assertRegex(output, r'(?m)^\s*1x extension update download failed: '
+                                 r'alienware-hsx2coder-gnome@hsx2coder\.github\.com$')
+        self.assertRegex(output, r'(?m)^\s*2x extension update download failed: '
+                                 r'placement@hsx2note\.local$')
+        self.assertNotIn('Not Found', output)
+        self.assertNotIn('[?]', output)
+
+    def test_unit_update_failure_without_a_uuid_keeps_its_text_private(self):
+        event = {'_COMM': 'gnome-shell', '_PID': '7211', 'PRIORITY': '5',
+                 '__REALTIME_TIMESTAMP': '1700000000000000'}
+        output = self.error_report([
+            {**event, 'MESSAGE': 'Error while downloading update for extension '
+                                  '/home/x/PrivateName: (Unexpected response: Not Found)'},
+        ], top=20)
+        self.assertRegex(output, r'(?m)^\s*1x extension update download failed$')
+        self.assertNotIn('PrivateName', output)
+
+    def test_unit_errors_logged_below_warning_priority_are_still_reported(self):
+        # GJS logs a JS error and a helper's stderr at priority 5-6
+        event = {'_COMM': 'gnome-shell', '_PID': '7211', '__REALTIME_TIMESTAMP': '1700000000000000'}
+        frame = f'@file:///x/{REPORT.SUITE}/modules/alienware-topbar@hsx2coder/extension.js:12:3'
+        for priority in ('5', '6'):
+            with self.subTest(priority=priority):
+                output = self.error_report([
+                    {**event, 'PRIORITY': priority, 'MESSAGE': f'JS ERROR: TypeError: x is null\n{frame}'},
+                    {**event, 'PRIORITY': priority, 'MESSAGE': '[alienware-suite] enabled'},
+                ], top=20)
+                self.assertIn('1x [topbar] JS ERROR: TypeError: x is null', output)
+                self.assertNotIn('enabled', output)
+
 
 if __name__ == '__main__':
     unittest.main()

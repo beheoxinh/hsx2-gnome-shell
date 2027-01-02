@@ -37,9 +37,12 @@ SHELL_WARN = re.compile(
     r'meta_window_set_stack_position|Can\'t update stage views|'
     r'Clutter-CRITICAL|St-CRITICAL|GLib-GObject-CRITICAL|Gjs-CRITICAL|'
     r'Attempting to call back into JSAPI|Source ID \d+ was not found|'
-    r'has no handler with id|assertion .*failed|Assertion failed:',
+    r'has no handler with id|assertion .*failed|Assertion failed:|'
+    r'Error while downloading update for extension',
     re.I,
 )
+UPDATE_FAILURE_UUID = re.compile(
+    r'Error while downloading update for extension ([A-Za-z0-9._-]+@[A-Za-z0-9._-]+):')
 # Count only allocation warnings, not every line mentioning stage views. Actor
 # names help locate a symptom; they do not identify who invalidated the layout.
 STAGE_ALLOCATION = re.compile(
@@ -54,6 +57,9 @@ HELPER_PERF = re.compile(r'\[(live-wallpaper|hsx2-picker|DING)\]\[perf\]\s*(.*)'
 FRAME = re.compile(re.escape(SUITE) + r'/([^\s:]+):(\d+)')
 COREDUMP = 'MESSAGE_ID=fc2e22bc6ee647b6b90729ab34a250b1'
 SESSION_GAP_SECONDS = 900  # split sessions on >15 min gap (handles PID reuse across reboots)
+# All that errors() reads (the timestamp always comes). With every field, a
+# week of journal can be over 1 GB of JSON.
+ERROR_FIELDS = 'MESSAGE,PRIORITY,_COMM,_CMDLINE,_PID,_BOOT_ID,CODE_FILE,SYSLOG_IDENTIFIER'
 
 
 def journal(*args):
@@ -141,6 +147,16 @@ def shell_summary(text):
         return f"Can't update stage views actor {actor}"
     if text.startswith('Item ') and 'already registered' in text:
         return 'Item already registered'
+    if 'Error while downloading update for extension' in text:
+        # Only a well-formed UUID leaves the message; the rest stays in --full.
+        uuid = UPDATE_FAILURE_UUID.search(text)
+        return 'extension update download failed' + (f': {uuid[1]}' if uuid else '')
+    if 'tried to allocate a size of' in text:
+        return 'tried to allocate a size'
+    if 'has no handler with id' in text:
+        return 'has no handler with id'
+    if text.startswith('g_closure_unref:'):
+        return 'g_closure_unref'
     signature = re.match(r'(?:Spurious )?[a-z]+_[a-z_]+(?:: assertion)?|Assertion failed|'
                          r'[A-Za-z]+ layout warning\b|(?:GLib-GObject|Clutter|St|Gjs)-CRITICAL', text)
     return signature[0] if signature else 'other Shell warning'
@@ -166,7 +182,7 @@ def errors(since, top, full):
     sessions = {}
     perf = []
     helper_perf = collections.defaultdict(list)
-    for e in journal('--user', '--since', since):
+    for e in journal('--user', f'--output-fields={ERROR_FIELDS}', '--since', since):
         text = field(e, 'MESSAGE') or '(message unavailable)'
         if '--headless' in field(e, '_CMDLINE'):
             continue

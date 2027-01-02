@@ -5,6 +5,22 @@ set -uo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT" || exit 2
 
+# The checks walk the directory they sit in. In a git checkout run them from a
+# copy of the tracked and non-ignored files, so that ignored scratch (copies of
+# the tree, build output) cannot turn them red. The copy has no .git.
+if [ -e .git ]; then
+    COPY="$(mktemp -d)" || exit 2
+    trap 'rm -rf "$COPY"' EXIT
+    git ls-files -z -co --exclude-standard |
+        while IFS= read -r -d '' f; do
+            # skips nested repositories and files deleted but still in the index
+            if [ -f "$f" ]; then printf '%s\0' "$f"; fi
+        done |
+        xargs -0 -r cp -P --preserve=mode,timestamps --parents -t "$COPY" || exit 2
+    "$COPY/tools/check-all.sh"
+    exit
+fi
+
 FAIL=0
 run() {
     echo "── $1"

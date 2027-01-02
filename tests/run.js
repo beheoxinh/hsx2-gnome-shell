@@ -103,6 +103,13 @@ export async function main(argv, load = uri => import(uri), log = print, list = 
 
 // GJS does not set import.meta.main. Importing this file must not run or exit.
 if (imports.system.programPath && Gio.File.new_for_path(imports.system.programPath).get_uri() === import.meta.url) {
-    GLib.setenv('XDG_DATA_HOME', GLib.dir_make_tmp('alienware-tests-XXXXXX'), true);
-    imports.system.exit(await main(ARGV));
+    // One temp folder for the whole run, removed with all the tests put in it.
+    // Set before the first GLib.get_tmp_dir(), which keeps its first answer.
+    const tmp = `${GLib.getenv('TMPDIR') || '/tmp'}/alienware-tests-${GLib.uuid_string_random()}`;
+    GLib.mkdir_with_parents(`${tmp}/data`, 0o700);
+    GLib.setenv('TMPDIR', tmp, true);
+    GLib.setenv('XDG_DATA_HOME', `${tmp}/data`, true);
+    const status = await main(ARGV);
+    GLib.spawn_sync(null, ['rm', '-rf', tmp], null, GLib.SpawnFlags.SEARCH_PATH, null);
+    imports.system.exit(status);
 }
