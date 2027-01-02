@@ -231,6 +231,13 @@ export function run({assertEqual: eq}) {
             }
             eq(h.bar._mruSeq.size, 2, 'only live app X and window X1 have been focused');
         }],
+        ['unit: focus never records window MRU keys when no window row can be shown', () => {
+            const h = fixture('XY', 'U', {group: false, running: false});
+            h.focus('X');
+            eq(h.bar._mruSeq.has('X'), true, 'app rank is still tracked');
+            eq([...h.bar._mruSeq.keys()].some(key => key.startsWith('w:')), false,
+                'neither running apps nor favorites are shown, so no window row exists');
+        }],
         ['unit: labels settle to their final width after a window-added animation at fixed allocation', () => {
             const h = fixture('', '', {group: false, slot: 100, scale: 0.1});
             h.addWindows('ABCD');

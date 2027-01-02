@@ -2885,7 +2885,9 @@ export const Taskbar = class extends EventEmitter {
     const app = win ? tracker.get_window_app(win) : null
     if (AppIcons.isPortalPickerApp(app)) return
     const appId = app?.get_id?.()
-    const hasWindowRows = this.showRunningApps || (!this.isGroupApps && !this.usingLaunchers)
+    const hasWindowRows =
+      this.showRunningApps ||
+      (this.showFavorites && !this.isGroupApps && !this.usingLaunchers)
     if (win && hasWindowRows) {
       this._mruSeq.set(`w:${win.get_id()}`, ++this._mruCounter)
     }
