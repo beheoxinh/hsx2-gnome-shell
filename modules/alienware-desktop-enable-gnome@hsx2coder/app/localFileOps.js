@@ -256,7 +256,7 @@ async function moveItemsWithProgress(uriList, destDirUri, progressItem) {
         if (sameFile) {
             completedItems++;
             progressItem.incrementCompleted();
-            progressItem.setProgress(completedItems, uriList.length);
+            progressItem.setProgress(completedItems, uriList.length, true);
             continue;
         }
         try {
@@ -293,7 +293,7 @@ async function moveItemsWithProgress(uriList, destDirUri, progressItem) {
         }
         completedItems++;
         progressItem.incrementCompleted();
-        progressItem.setProgress(completedItems, uriList.length);
+        progressItem.setProgress(completedItems, uriList.length, true);
     }
     return true;
 }
@@ -454,11 +454,11 @@ async function _copyDirRecursive(sourceDir, destDir, progressItem, cancellable,
         let childBytes;
         if (info.get_file_type() === Gio.FileType.DIRECTORY) {
             childBytes = await _copyDirRecursive(childSource, childDest, progressItem, cancellable,
-                baseCompletedBytes, totalBytes, kept);
+                baseCompletedBytes + dirBytes, totalBytes, kept);
         } else {
             try {
                 await _copyFileWithProgress(childSource, childDest, progressItem, cancellable,
-                    baseCompletedBytes, totalBytes, NESTED_COPY_FLAGS);
+                    baseCompletedBytes + dirBytes, totalBytes, NESTED_COPY_FLAGS);
             } catch (e) {
                 if (!e?.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.EXISTS))
                     throw e;
@@ -657,7 +657,7 @@ async function removeItemsWithProgress(uriList, mode, progressItem, tolerate = f
         }
         completedItems++;
         progressItem.incrementCompleted();
-        progressItem.setProgress(completedItems, uriList.length);
+        progressItem.setProgress(completedItems, uriList.length, true);
     }
     if (failures.length) {
         if (tolerate) {

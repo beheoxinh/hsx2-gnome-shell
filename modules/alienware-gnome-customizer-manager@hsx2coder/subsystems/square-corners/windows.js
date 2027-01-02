@@ -101,8 +101,14 @@ if (d.x >= 0.0 && d.y >= 0.0 && d.x < far && d.y < far) {
             float root = 0.5 + sqrt(0.5 * (tx + ty));
             float r = min(root * root + 0.25, far - 1.0);
             float side = ceil(r) + 1.0;
-            if (d.x < side && d.y < side && distance(min(d, vec2(r)), vec2(r)) > r - 2.5)
+            if (d.x < side && d.y < side && distance(min(d, vec2(r)), vec2(r)) > r - 2.5) {
                 fill = sqPixel(d.x < d.y ? vec2(d.x, side) : vec2(side, d.y));
+                // a see-through window: only what its own edge lacks, or the two add up
+                if (fill.a < 0.99) {
+                    float own = sqPixel(d).a;
+                    fill *= max(fill.a - own, 0.0) / max(fill.a * (1.0 - own), 0.001);
+                }
+            }
         }
     }
 }
@@ -137,8 +143,14 @@ const CornerClone = GObject.registerClass({
     }
 });
 
+// Mutter lays out nothing on a hidden window, but GNOME may still paint one
+// (the picture for its maximize effect). So a patch is see-through, which is
+// not painted at all, until it has a place.
 function cornerPatch(inward) {
-    const patch = new Clutter.Actor({name: 'hsxSquareCornerPatch', clip_to_allocation: true});
+    const patch = new Clutter.Actor({name: 'hsxSquareCornerPatch', clip_to_allocation: true, opacity: 0});
+    patch.connect('notify::allocation', self => {
+        self.opacity = 255;
+    });
     patch.add_child(new CornerClone());
     const effect = new CornerEffect();
     effect.set_uniform_float(effect.get_uniform_location('sq_inward'), 2, inward);
@@ -155,6 +167,11 @@ function resize(patch, side) {
     effect.queue_repaint();
 }
 
+// Mutter's own actor for what the app draws. A window actor has others: a black
+// background under a fullscreen window, GNOME's "not responding" dialog and the
+// preview of an effect over it.
+const isSurface = child => child.constructor.$gtype.name.startsWith('MetaSurface');
+
 /** desktop icons and video wallpaper are windows too, known by their title */
 const marked = window => Boolean(window.title?.startsWith('@!'));
 
@@ -163,20 +180,31 @@ function wanted(window) {
         !window.customJS_ding && !marked(window);
 }
 
-/** whether \`other\`, above, can hide \`window\` */
+/** whether `other`, above, can hide `window` */
 function canHide(other, window) {
     return other.is_on_all_workspaces() ||
         !window.is_on_all_workspaces() && other.get_workspace() === window.get_workspace();
 }
 
+/** how much of that corner of `frame` lies under `rect`, in px */
+function overCorner(rect, frame, [inwardX, inwardY]) {
+    const x = inwardX > 0 ? frame.x : frame.x + frame.width - SIDE;
+    const y = inwardY > 0 ? frame.y : frame.y + frame.height - SIDE;
+    const width = Math.min(rect.x + rect.width, x + SIDE) - Math.max(rect.x, x);
+    const height = Math.min(rect.y + rect.height, y + SIDE) - Math.max(rect.y, y);
+    return Math.max(width, 0) * Math.max(height, 0);
+}
+
 export class SquareWindows {
-    // Meta.Window -> {actor, patches, shown, covered}
+    // Meta.Window -> {actor, source, patches, shown, covered, hidden, marked}
     #windows = new Map();
-    #coverId = 0;
+    // windows whose corners may have moved
+    #dirty = new Set();
+    #laterId = 0;
     #unpreview = null;
 
     enable() {
-        const cover = () => this.#queueCover();
+        const cover = () => this.#queue();
         global.display.connectObject(
             'window-created', (_display, window) => this.#track(window),
             'restacked', cover,
@@ -192,16 +220,14 @@ export class SquareWindows {
         Main.overview.disconnectObject(this);
         this.#unpreview?.();
         this.#unpreview = null;
-        if (this.#coverId)
-            global.compositor.get_laters().remove(this.#coverId);
-        this.#coverId = 0;
+        if (this.#laterId)
+            global.compositor.get_laters().remove(this.#laterId);
+        this.#laterId = 0;
+        this.#dirty.clear();
         for (const [window, {actor, patches}] of this.#windows) {
             window.disconnectObject(this);
             actor.disconnectObject(this);
-            patches.forEach(patch => {
-                patch.first_child.disconnectObject(this);
-                patch.destroy();
-            });
+            patches.forEach(patch => patch.destroy());
         }
         this.#windows.clear();
     }
@@ -210,23 +236,11 @@ export class SquareWindows {
         const actor = window?.get_compositor_private();
         if (!actor || this.#windows.has(window) || SKIP.includes(window.window_type))
             return;
-        const state = {actor, patches: CORNERS.map(cornerPatch), shown: false, covered: false,
-            marked: marked(window)};
+        const state = {actor, source: null, patches: CORNERS.map(cornerPatch), shown: false, covered: false,
+            hidden: CORNERS.map(() => 0), marked: marked(window)};
         this.#windows.set(window, state);
-        for (const patch of state.patches) {
-            const clone = patch.first_child;
-            // Clutter clears the allocation flags when an actor maps and then
-            // queues a relayout, setting them again. #show() could not allocate
-            // while the window actor was unmapped; the clone maps last, so by
-            // then both patch and clone can be allocated before the stage view
-            // update warns.
-            clone.connectObject('notify::mapped', () => {
-                if (clone.mapped && patch.get_parent())
-                    patch.allocate_preferred_size(patch.x, patch.y);
-            }, this);
-        }
-        const sync = () => this.#sync(window);
-        const cover = () => this.#queueCover();
+        const sync = () => this.#queue(window);
+        const cover = () => this.#queue();
         window.connectObject(
             'size-changed', sync,
             'notify::fullscreen', sync,
@@ -244,100 +258,43 @@ export class SquareWindows {
         actor.connectObject(
             'first-frame', sync,
             'notify::size', sync,
+            // its animation has hidden more than the window does now, of any window
+            'effects-completed', () => this.#windows.forEach((_state, other) => this.#queue(other)),
             // the window's own picture may be replaced by a new actor
             'child-added', (_actor, child) => {
-                if (state.patches.includes(child))
-                    return;
-                for (const patch of state.patches) {
-                    if (patch.get_parent())
-                        actor.set_child_above_sibling(patch, null);
-                }
-                sync();
+                if (!state.patches.includes(child))
+                    sync();
             },
             // the patches go with it; until then they cover a closing window
             'destroy', () => {
-                state.patches.forEach(patch => {
-                    patch.first_child.disconnectObject(this);
-                    if (!patch.get_parent())
-                        patch.destroy();
-                });
+                state.patches.filter(patch => !patch.get_parent()).forEach(patch => patch.destroy());
                 window.disconnectObject(this);
                 this.#windows.delete(window);
+                this.#dirty.delete(window);
                 cover();
             },
             this);
         sync();
     }
 
-    #sync(window) {
-        const state = this.#windows.get(window);
-        if (!state)
-            return;
-        const {actor, patches} = state;
-        const source = actor.get_children().find(child => !patches.includes(child));
-        const frame = window.get_frame_rect();
-        const side = Math.min(SIDE, Math.floor(Math.min(frame.width, frame.height) / 2));
-        state.shown = Boolean(source) && side >= LEAST && wanted(window);
-        if (state.shown) {
-            const buffer = window.get_buffer_rect();
-            patches.forEach((patch, i) => {
-                const [inwardX, inwardY] = CORNERS[i];
-                const x = frame.x - buffer.x + (inwardX > 0 ? 0 : frame.width - side);
-                const y = frame.y - buffer.y + (inwardY > 0 ? 0 : frame.height - side);
-                resize(patch, side);
-                // Every setter can invalidate layout, so keep unchanged geometry
-                // alone when a resize syncs several times a frame.
-                if (patch.x !== x || patch.y !== y)
-                    patch.set_position(x, y);
-                const clone = patch.first_child;
-                if (clone.source !== source)
-                    clone.source = source;
-                clone.origin.x = x - source.x;
-                clone.origin.y = y - source.y;
-                if (clone.side !== side) {
-                    clone.side = side;
-                    // the paint volume is cached until a new layout
-                    clone.queue_relayout();
-                }
-                if (clone.x !== source.x - x || clone.y !== source.y - y)
-                    clone.set_position(source.x - x, source.y - y);
-            });
-        }
-        this.#show(state);
-        this.#queueCover();
-    }
-
-    // on the window actor only while they draw
-    #show(state) {
-        const {actor, patches, shown, covered} = state;
-        const on = shown && !covered;
-        for (const patch of patches) {
-            if (!on) {
-                if (patch.get_parent())
-                    actor.remove_child(patch);
-                continue;
-            }
-            if (!patch.get_parent())
-                actor.add_child(patch);
-            // #show() can run after layout. The surface can invalidate a clone
-            // and its parent without any of the offsets in #sync() changing.
-            // A mapped Overview preview can also keep an unmapped tree in use.
-            if (!patch.has_allocation() && (patch.mapped || patch.has_mapped_clones()))
-                patch.allocate_preferred_size(patch.x, patch.y);
-        }
-    }
-
-    // once a frame, however many windows moved
-    #queueCover() {
-        this.#coverId ||= global.compositor.get_laters().add(Meta.LaterType.BEFORE_REDRAW, () => {
-            this.#coverId = 0;
-            this.#cover();
+    // Touching a patch makes the window actor need a new layout. 'notify::size'
+    // comes in the middle of one, and Mutter warns about an actor that needs
+    // another right after it. So the signals only say that something changed,
+    // and it is all done in one go before the next layout.
+    #queue(window = null) {
+        if (window)
+            this.#dirty.add(window);
+        this.#laterId ||= global.compositor.get_laters().add(Meta.LaterType.BEFORE_REDRAW, () => {
+            this.#laterId = 0;
+            this.#update();
             return GLib.SOURCE_REMOVE;
         });
     }
 
-    #cover() {
+    #update() {
         const all = Main.overview.visible || previewing();
+        // [window, frame] of all that may hide a corner; `above` may hide a window
+        const over = [];
         const above = [];
         const stacked = global.display.sort_windows_by_stacking([...this.#windows.keys()]);
         for (const window of stacked.reverse()) {
@@ -345,12 +302,88 @@ export class SquareWindows {
             const frame = window.get_frame_rect();
             const covered = !all && above.some(other =>
                 canHide(other, window) && other.get_frame_rect().contains_rect(frame));
-            if (covered !== state.covered) {
+            const dirty = this.#dirty.has(window);
+            const changed = dirty || covered !== state.covered;
+            if (dirty)
+                this.#place(window, state, frame);
+            if (changed) {
                 state.covered = covered;
                 this.#show(state);
             }
-            if (!window.minimized && SOLID.includes(window.window_type) && !marked(window))
+            // Mutter leaves out of a surface what a window above hides, in the
+            // clone too, and the effect keeps that picture. So a corner is drawn
+            // anew when less of it is hidden. Not at each move: four pictures a
+            // window in every frame take as long as all the rest of it.
+            const {x, y, width, height} = frame;
+            const rect = {x, y, width, height};
+            if (state.shown && !covered) {
+                state.patches.forEach((patch, i) => {
+                    let hidden = 0;
+                    for (const [other, its] of all ? [] : over) {
+                        const part = overCorner(its, rect, CORNERS[i]);
+                        if (part && canHide(other, window))
+                            hidden += part;
+                    }
+                    if (changed || hidden < state.hidden[i])
+                        patch.queue_redraw();
+                    state.hidden[i] = hidden;
+                });
+            }
+            if (window.minimized || marked(window))
+                continue;
+            over.push([window, rect]);
+            if (SOLID.includes(window.window_type))
                 above.push(window);
+        }
+        this.#dirty.clear();
+    }
+
+    #place(window, state, frame) {
+        const {actor, patches} = state;
+        const source = state.source = actor.get_children().find(isSurface) ?? null;
+        const side = Math.min(SIDE, Math.floor(Math.min(frame.width, frame.height) / 2));
+        state.shown = Boolean(source) && side >= LEAST && wanted(window);
+        if (!state.shown)
+            return;
+        const buffer = window.get_buffer_rect();
+        patches.forEach((patch, i) => {
+            const [inwardX, inwardY] = CORNERS[i];
+            const x = frame.x - buffer.x + (inwardX > 0 ? 0 : frame.width - side);
+            const y = frame.y - buffer.y + (inwardY > 0 ? 0 : frame.height - side);
+            resize(patch, side);
+            patch.set_position(x, y);
+            const clone = patch.first_child;
+            // queues a layout even for the source that is there
+            if (clone.source !== source)
+                clone.source = source;
+            clone.origin.x = x - source.x;
+            clone.origin.y = y - source.y;
+            if (clone.side !== side) {
+                clone.side = side;
+                // the paint volume is cached until a new layout
+                clone.queue_relayout();
+            }
+            clone.set_position(source.x - x, source.y - y);
+        });
+    }
+
+    // on the window actor only while they draw, and then right above its surface
+    #show({actor, source, patches, shown, covered}) {
+        if (!shown || covered) {
+            for (const patch of patches.filter(p => p.get_parent())) {
+                actor.remove_child(patch);
+                patch.opacity = 0;
+            }
+        } else if (!patches.includes(source.get_next_sibling())) {
+            for (const patch of patches) {
+                if (patch.get_parent())
+                    actor.set_child_above_sibling(patch, source);
+                else
+                    actor.insert_child_above(patch, source);
+            }
+            // Mutter asks for this only on a window that is mapped or cloned;
+            // the next clone of a hidden one has to give the patches a place.
+            actor.queue_relayout();
         }
     }
 }

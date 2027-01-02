@@ -263,11 +263,8 @@ class ManageWindow {
                     this._window.unmake_above();
                 }
             }
-            // No lower() here: this runs from the constructor inside the 'map'
-            // handler, before Mutter has put the window in its stack, and
-            // lowering it then trips "stack_position >= 0" on every DING
-            // start. _changedStatusCB() schedules refreshState(), which
-            // lowers it from an idle once it is stacked.
+            // No lower() here: _changedStatusCB() schedules refreshState(),
+            // which lowers it from an idle.
             if (this._fixed && (this._x !== null) && (this._y !== null)) {
                 this._window.move_frame(true, this._x, this._y);
             }
@@ -625,19 +622,33 @@ export class EmulateX11WindowType {
                     keepVideosUnder();
                     if (checkWorkspace) {
                         // activate the top-most window
-                        let windows = global.display.get_tab_list(Meta.TabList.NORMAL_ALL, global.workspace_manager.get_active_workspace());
+                        const workspace = global.workspace_manager.get_active_workspace();
+                        let windows = global.display.get_tab_list(Meta.TabList.NORMAL_ALL, workspace);
+                        // 'mapped' stays false until Mutter has put the window
+                        // in its stack (absent on older Mutter). Raising it
+                        // before that trips "stack_position >= 0".
+                        const shown = window => window.mapped !== false;
                         let anyActive = false;
+                        // one that is about to appear takes the focus by itself
+                        let pending = false;
                         for (let window of windows) {
-                            if ((!window.customJS_ding || !window.customJS_ding._keepAtBottom) && !window.minimized) {
+                            // the list starts with windows that demand attention,
+                            // also from other workspaces: do not switch there
+                            if ((!window.customJS_ding || !window.customJS_ding._keepAtBottom) && !window.minimized &&
+                                window.located_on_workspace(workspace)) {
+                                if (!shown(window)) {
+                                    pending = true;
+                                    continue;
+                                }
                                 Main.activateWindow(window);
                                 anyActive = true;
                                 break;
                             }
                         }
-                        if (!anyActive) {
+                        if (!anyActive && !pending) {
                             for (let window of this._windowList) {
                                 if (window.customJS_ding && !window.customJS_ding.windowUnmanaged &&
-                                    window.customJS_ding._keepAtBottom && !window.minimized) {
+                                    window.customJS_ding._keepAtBottom && !window.minimized && shown(window)) {
                                     Main.activateWindow(window);
                                     break;
                                 }

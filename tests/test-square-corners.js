@@ -35,6 +35,10 @@ class FakeSignals {
             this._handlers.push({signal: args[i], handler: args[i + 1], owner});
     }
 
+    connect(signal, handler) {
+        this._handlers.push({signal, handler});
+    }
+
     disconnectObject(owner) {
         this._handlers = this._handlers.filter(h => h.owner !== owner);
     }
@@ -48,16 +52,20 @@ class FakeSignals {
     }
 }
 
-// Clutter's allocation flags, as far as square corners touch them: setting a
-// property or queueing a relayout sets needs-allocation; allocate() clears it
-// on mapped actors or visible subtrees with a mapped clone, including the
-// children they allocate. Mapping clears the flags and then queues a relayout
-// again, which sets them, and notifies "mapped" on the way down the tree.
+// Clutter's layout, as far as the corners meet it (clutter-actor.c, 50.6):
+// - a change asks the actor, its clones and its parents for a layout, unless
+//   it has asked already;
+// - mapping asks again, unmapping asks for the parent, a new child only for a
+//   parent that has a mapped clone;
+// - a layout skips what is neither mapped nor cloned, and what has not asked;
+// - an actor that is taken off loses its box, and does not ask for a new one;
+// - 'notify::allocation' and 'notify::size' come in the middle of a layout.
 class FakeActor extends FakeSignals {
+    static $gtype = {name: 'ClutterActor'};
+
     constructor(options = {}) {
         super();
         this.name = options.name ?? 'unnamed';
-        this.clip_to_allocation = Boolean(options.clip_to_allocation);
         this.children = [];
         this._parent = null;
         this._effects = [];
@@ -66,13 +74,13 @@ class FakeActor extends FakeSignals {
         this.x = 0;
         this.y = 0;
         this.mapped = false;
-        this.visible = true;
-        this.needsAllocation = false;
-        this.allocations = 0;
+        this.needsLayout = true;
+        this.box = null;
+        this.opacity = options.opacity ?? 255;
+        this.redraws = 0;
         this._source = null;
         this._clones = new Set();
-        if (typeof this._init === 'function' && this._init !== FakeActor.prototype._init)
-            this._init();
+        this._init();
     }
 
     _init() {}
@@ -81,13 +89,15 @@ class FakeActor extends FakeSignals {
         return this.children[0] ?? null;
     }
 
+    get last_child() {
+        return this.children.at(-1) ?? null;
+    }
+
     get source() {
         return this._source;
     }
 
     set source(value) {
-        if (value === this._source)
-            return;
         this._source?._clones.delete(this);
         this._source = value;
         this._source?._clones.add(this);
@@ -96,6 +106,10 @@ class FakeActor extends FakeSignals {
 
     get_children() {
         return [...this.children];
+    }
+
+    get_next_sibling() {
+        return this._parent.children[this._parent.children.indexOf(this) + 1] ?? null;
     }
 
     get_parent() {
@@ -110,127 +124,123 @@ class FakeActor extends FakeSignals {
         this._effects.push(effect);
     }
 
-    has_allocation() {
-        return this._parent !== null && this.visible && !this.needsAllocation;
-    }
-
-    has_mapped_clones() {
-        for (let actor = this; actor?.visible; actor = actor.get_parent()) {
-            if ([...actor._clones].some(clone => clone.mapped))
+    /** mapped, or in a clone that is */
+    get used() {
+        for (let actor = this; actor; actor = actor._parent) {
+            if (actor.mapped || [...actor._clones].some(clone => clone.mapped))
                 return true;
         }
         return false;
     }
 
-    _unmap() {
+    map() {
+        this.mapped = true;
+        this._askAgain();
+        this.children.forEach(child => child.map());
+    }
+
+    unmap() {
         if (!this.mapped)
             return;
+        this.children.forEach(child => child.unmap());
         this.mapped = false;
-        this.emit('notify::mapped');
-        for (const child of this.children)
-            child._unmap();
-    }
-
-    _map() {
-        if (this.mapped)
-            return;
-        this.mapped = true;
-        this.needsAllocation = false;
-        this.queue_relayout();
-        this.emit('notify::mapped');
-        for (const child of [...this.children])
-            child._map();
-    }
-
-    map() {
-        this._map();
+        this._parent?.queue_relayout();
     }
 
     add_child(child) {
-        if (child._parent)
-            child._parent.remove_child(child);
+        this.insert_child_above(child, null);
+    }
+
+    insert_child_above(child, sibling) {
         child._parent = this;
-        this.children.push(child);
-        if (this.mapped && this.visible && child.visible)
-            child._map();
-        this.needsAllocation = true;
+        this._insertAbove(child, sibling);
+        if (this.mapped)
+            child.map();
+        else if (this.used)
+            this._askAgain();
         this.emit('child-added', child);
     }
 
     remove_child(child) {
-        const i = this.children.indexOf(child);
-        if (i < 0)
-            return;
-        this.children.splice(i, 1);
+        child.unmap();
+        this.children.splice(this.children.indexOf(child), 1);
         child._parent = null;
-        child._unmap();
-        this.needsAllocation = true;
+        child._loseBox();
+    }
+
+    _loseBox() {
+        this.box = null;
+        this.children.forEach(child => child._loseBox());
     }
 
     set_child_above_sibling(child, sibling) {
-        const i = this.children.indexOf(child);
-        if (i < 0)
-            return;
-        this.children.splice(i, 1);
+        this.children.splice(this.children.indexOf(child), 1);
+        this._insertAbove(child, sibling);
+        this.queue_relayout();
+    }
+
+    /** on top of all without a sibling */
+    _insertAbove(child, sibling) {
         const at = sibling ? this.children.indexOf(sibling) + 1 : this.children.length;
         this.children.splice(at, 0, child);
     }
 
     set_size(width, height) {
-        if (this.width === width && this.height === height)
-            return;
-        this.width = width;
-        this.height = height;
+        Object.assign(this, {width, height});
         this.queue_relayout();
     }
 
     set_position(x, y) {
         if (this.x === x && this.y === y)
             return;
-        this.x = x;
-        this.y = y;
+        Object.assign(this, {x, y});
         this.queue_relayout();
     }
 
-    // Clutter propagates a source's relayout to its clones and their layout
-    // parents. These patches use a normal layout, unlike the window actor.
+    _askAgain() {
+        this.needsLayout = false;
+        this.queue_relayout();
+    }
+
     queue_relayout() {
-        if (this.needsAllocation)
+        if (this.needsLayout)
             return;
-        this.needsAllocation = true;
-        for (const clone of this._clones)
-            clone.queue_relayout();
-        if (this.source)
-            this._parent?.queue_relayout();
+        this.needsLayout = true;
+        this._clones.forEach(clone => clone.queue_relayout());
+        this._parent?.queue_relayout();
     }
 
-    _allocate() {
-        if (!this.mapped && !this.has_mapped_clones())
-            return;
-        this.needsAllocation = false;
-        this.allocations++;
-        for (const child of this.children) {
-            if (child.visible)
-                child._allocate();
-        }
+    queue_redraw() {
+        this.redraws++;
     }
 
-    allocate_preferred_size(x, y) {
-        if (!this.mapped && !this.has_mapped_clones())
+    layout() {
+        const box = [this.x, this.y, this.width, this.height];
+        if (!this.used || !this.needsLayout && String(box) === String(this.box))
             return;
-        this.x = x;
-        this.y = y;
-        this._allocate();
+        const moved = String(box) !== String(this.box);
+        const resized = String(box.slice(2)) !== String(this.box?.slice(2));
+        this.needsLayout = false;
+        this.box = box;
+        this.children.forEach(child => child.layout());
+        if (moved)
+            this.emit('notify::allocation');
+        if (resized)
+            this.emit('notify::size');
     }
 
     destroy() {
-        if (this._parent)
-            this._parent.remove_child(this);
-        for (const child of [...this.children])
-            child.destroy();
-        this.source = null;
+        this._parent?.remove_child(this);
+        this.get_children().forEach(child => child.destroy());
+        if (this._source)
+            this.source = null;
         this.destroyed = true;
     }
+}
+
+// one of MetaSurfaceContainerActorWayland, MetaSurfaceActorX11
+class FakeSurface extends FakeActor {
+    static $gtype = {name: 'MetaSurfaceActorX11'};
 }
 
 class FakeWindow extends FakeSignals {
@@ -239,13 +249,12 @@ class FakeWindow extends FakeSignals {
         this._actor = actor;
         this.frame = {...frame};
         this.buffer = {...frame};
-        this.frame.contains_rect = rect => frame.x <= rect.x && frame.y <= rect.y &&
-            frame.x + frame.width >= rect.x + rect.width && frame.y + frame.height >= rect.y + rect.height;
         this.title = 'App';
         this.window_type = 0;
         this.fullscreen = false;
         this.minimized = false;
         this.customJS_ding = false;
+        this.workspace = 1;
     }
 
     get_compositor_private() {
@@ -253,7 +262,9 @@ class FakeWindow extends FakeSignals {
     }
 
     get_frame_rect() {
-        return {...this.frame};
+        const {x, y, width, height} = this.frame;
+        return {...this.frame, contains_rect: rect => x <= rect.x && y <= rect.y &&
+            x + width >= rect.x + rect.width && y + height >= rect.y + rect.height};
     }
 
     get_buffer_rect() {
@@ -273,7 +284,7 @@ class FakeWindow extends FakeSignals {
     }
 
     get_workspace() {
-        return null;
+        return this.workspace;
     }
 }
 
@@ -313,7 +324,6 @@ function squareWindowsHarness() {
     };
     const Cogl = {SnippetHook: {FRAGMENT: 0}};
     const display = new FakeSignals();
-    display.get_window_actors = () => [];
     display.sort_windows_by_stacking = windows => windows;
     const overview = new FakeSignals();
     overview.visible = false;
@@ -339,135 +349,202 @@ function squareWindowsHarness() {
         Clutter, Cogl, {SOURCE_REMOVE: false}, GObject, Graphene, Meta, Shell, {overview},
         () => () => {}, () => false, global,
     );
+    const actors = [];
+    // One frame, in Mutter's order: the laters queued before it (what they
+    // queue themselves comes with the next one), then the layout. After that
+    // Mutter warns about every actor in use that needs yet another layout.
+    const frame = () => {
+        for (const [id, callback] of [...laters]) {
+            laters.delete(id);
+            callback();
+        }
+        actors.forEach(actor => actor.layout());
+        const pending = actor => [...actor.used && actor.needsLayout ? [actor.name] : [], ...actor.children.flatMap(pending)];
+        same(actors.flatMap(pending), [], 'nothing needs a layout after the layout');
+    };
+    /** a new window of this size with its surface */
+    const open = (rect, {mapped = true} = {}) => {
+        const actor = new FakeActor({name: 'window'}), surface = new FakeSurface({name: 'surface'});
+        actor.set_size(rect.width, rect.height);
+        actor.add_child(surface);
+        if (mapped)
+            actor.map();
+        actors.push(actor);
+        const window = new FakeWindow(actor, rect);
+        display.emit('window-created', window);
+        return {actor, surface, window};
+    };
     const windows = new SquareWindows();
     windows.enable();
-    return {windows, display, laters};
+    return {windows, overview, laters, frame, open};
 }
 
 const cornerPatches = actor =>
     actor.get_children().filter(child => child.name === 'hsxSquareCornerPatch');
 
-const pendingAllocations = actor => {
-    const pending = [];
-    // Only inspect attached, mapped pairs. Pending layout is a prerequisite for
-    // a stage-view warning, not a claim that Clutter will visit a dirty view.
-    for (const patch of cornerPatches(actor).filter(p => p.mapped)) {
-        if (patch.needsAllocation)
-            pending.push(`${patch.name}`);
-        for (const child of patch.get_children()) {
-            if (child.mapped && child.needsAllocation)
-                pending.push(`${child.name}`);
-        }
-    }
-    return pending;
-};
-
+/** four patches right above `source`, laid out and drawn, each a copy of it */
 function checkCorners(actor, source, label) {
     const patches = cornerPatches(actor);
-    same(patches.length, 4, `${label}: four patches`);
-    same(patches.every(p => p.mapped && p.first_child.mapped && p.first_child.source === source),
-        true, `${label}: four mapped clones of the current surface`);
-    same(pendingAllocations(actor), [], `${label}: allocated patch/clone pairs`);
+    const at = actor.children.indexOf(source) + 1;
+    same([patches.length, actor.children.slice(at, at + 4).filter(p => patches.includes(p)).length], [4, 4], `${label}: four right above`);
+    same(patches.every(p => p.first_child.source === source), true, `${label}: copies of the window`);
+    same(patches.every(p => p.box && p.first_child.box && p.opacity === 255), true, `${label}: laid out and drawn`);
     return patches;
 }
 
 export default [
-    ['mapped child addition, replacement at fixed geometry and remap allocate all four corners', () => {
-        const {windows, display} = squareWindowsHarness();
-        const actor = new FakeActor();
-        const window = new FakeWindow(actor, {x: 0, y: 0, width: 800, height: 600});
-        actor.map();
-        display.emit('window-created', window);
-        const old = new FakeActor();
-        actor.add_child(old);
-        const patches = checkCorners(actor, old, 'surface added to mapped actor');
-        actor.remove_child(old);
-        const source = new FakeActor();
-        actor.add_child(source);
-        checkCorners(actor, source, 'source replaced without moving a patch');
-        actor._unmap();
-        same(patches.every(p => !p.mapped && !p.first_child.mapped), true, 'unmapped subtree');
-        actor.map();
-        checkCorners(actor, source, 'remapped without a size notification');
+    ['patches copy the surface and lie right above it, whatever else the window actor holds', () => {
+        const {windows, frame, open} = squareWindowsHarness();
+        const {actor, surface} = open({x: 0, y: 0, width: 800, height: 600});
+        const above = open({x: 0, y: 0, width: 800, height: 600}).window;
+        const cover = on => {
+            above.minimized = !on;
+            above.emit('notify::minimized');
+            frame();
+        };
+        cover(false);
+        checkCorners(actor, surface, 'new window');
+        // the window has left fullscreen, its client has not yet
+        const background = new FakeActor({name: 'background'});
+        actor.add_child(background);
+        actor.children.unshift(actor.children.pop());
+        frame();
+        checkCorners(actor, surface, 'with a background');
+        // GNOME's "not responding" dialog, the preview of an effect
+        const dialog = new FakeActor({name: 'dialog'});
+        actor.add_child(dialog);
+        frame();
+        checkCorners(actor, surface, 'with a dialog');
+        same(actor.last_child.name, 'dialog', 'the dialog stays over them');
+        cover(true);
+        same(cornerPatches(actor), [], 'covered with a dialog');
+        cover(false);
+        checkCorners(actor, surface, 'uncovered with a dialog');
+        const next = new FakeSurface({name: 'surface2'});
+        actor.remove_child(surface);
+        actor.add_child(next);
+        frame();
+        checkCorners(actor, next, 'another surface, added on top');
         windows.disable();
+        same(cornerPatches(actor), [], 'gone after disable');
     }],
-    ['cover detaches all pairs, uncover remaps them, destroy cleans detached patches', () => {
-        const {windows, display, laters} = squareWindowsHarness();
-        function beforeRedraw() {
-            for (const [id, callback] of [...laters]) {
-                laters.delete(id);
-                callback();
-            }
-        }
-        const actor = new FakeActor(), source = new FakeActor();
-        actor.add_child(source);
-        actor.map();
-        const window = new FakeWindow(actor, {x: 40, y: 40, width: 700, height: 500});
-        display.emit('window-created', window);
-        const patches = checkCorners(actor, source, 'uncovered');
-        const above = new FakeWindow(new FakeActor(), {x: 0, y: 0, width: 900, height: 700});
-        display.emit('window-created', above);
-        beforeRedraw();
-        same(cornerPatches(actor).length, 0, 'fully covered actor has no attached patches');
-        same(patches.every(p => !p.mapped && !p.first_child.mapped && !p.destroyed), true, 'parked');
-        actor._unmap();
-        actor.map();
-        same(cornerPatches(actor).length, 0, 'remapping a covered window keeps patches detached');
+    ['a covered window has no patches, gets the same ones back, and takes them with it', () => {
+        const {windows, laters, frame, open} = squareWindowsHarness();
+        const {actor, surface} = open({x: 40, y: 40, width: 700, height: 500});
+        frame();
+        const patches = checkCorners(actor, surface, 'uncovered');
+        const above = open({x: 0, y: 0, width: 900, height: 700}).window;
+        frame();
+        same([cornerPatches(actor).length, patches.some(p => p.destroyed)], [0, false], 'covered: taken off and kept');
         above.minimized = true;
         above.emit('notify::minimized');
-        beforeRedraw();
-        checkCorners(actor, source, 'uncover before redraw');
-        same(patches.every(p => p.get_parent() === actor), true, 'reattach the same four pairs');
+        frame();
+        same(checkCorners(actor, surface, 'uncovered again').every(p => patches.includes(p)), true, 'the same four');
         above.minimized = false;
         above.emit('notify::minimized');
-        beforeRedraw();
+        frame();
         actor.emit('destroy');
-        same(patches.every(p => p.destroyed), true, 'destroy also disposes detached patches');
+        same(patches.every(p => p.destroyed), true, 'closed while covered');
         windows.disable();
-        same(laters.size, 0, 'disable cancels pending cover');
+        same(laters.size, 0, 'disable cancels what is queued');
     }],
-    ['a mapped Overview clone keeps all four unmapped corners eligible for allocation', () => {
-        const {windows, display} = squareWindowsHarness();
-        const actor = new FakeActor(), source = new FakeActor();
-        const window = new FakeWindow(actor, {x: 0, y: 0, width: 800, height: 600});
-        actor.add_child(source);
-        const preview = new FakeActor();
-        preview.source = actor;
-        preview.map();
-        display.emit('window-created', window);
-        const patches = cornerPatches(actor);
-        same(patches.length, 4, 'four corners attached to unmapped window');
-        const pairs = patches.flatMap(p => [p, p.first_child]);
-        same(pairs.every(a => !a.mapped && a.has_mapped_clones()), true, 'preview uses the window subtree');
-        same(pairs.every(a => a.has_allocation()), true, 'allocated on attach via the ancestor clone');
-        const counts = pairs.map(a => a.allocations);
-        actor.emit('notify::size');
-        same(pairs.map(a => a.allocations), counts, 'stable sync does not allocate twice');
-        source.set_size(801, 600);
-        same(pairs.every(a => a.needsAllocation), true, 'all eight actors need layout');
-        actor.emit('notify::size');
-        same(pairs.every(a => a.has_allocation() && !a.mapped), true, 'allocated without remapping');
-        preview.destroy();
-        same(pairs.some(a => a.has_mapped_clones()), false, 'no mapped preview after destroy');
+    ['a menu, a video wallpaper and another workspace do not hide a window', () => {
+        const {windows, frame, open} = squareWindowsHarness();
+        const {actor} = open({x: 40, y: 40, width: 700, height: 500});
+        const above = open({x: 0, y: 0, width: 900, height: 700}).window;
+        const patchesUnder = changes => {
+            Object.assign(above, {window_type: 0, title: 'App', workspace: 1}, changes);
+            above.emit('position-changed');
+            frame();
+            return cornerPatches(actor).length;
+        };
+        same(patchesUnder({window_type: 8}), 4, 'a menu may be see-through');
+        same(patchesUnder({}), 0, 'a window');
+        same(patchesUnder({title: '@!0,0;BDHF'}), 4, 'a wallpaper, before it is lowered');
+        same(patchesUnder({workspace: 2}), 4, 'on another workspace');
         windows.disable();
     }],
-    ['source size changes queue clone layout even with fixed corner offsets', () => {
-        const {windows, display} = squareWindowsHarness();
-        const actor = new FakeActor(), source = new FakeActor();
-        const window = new FakeWindow(actor, {x: 0, y: 0, width: 800, height: 600});
-        source.set_size(800, 600);
-        actor.add_child(source);
-        actor.map();
-        display.emit('window-created', window);
-        actor._allocate(); // finish the initial layout before the request below
-        const patches = checkCorners(actor, source, 'initial layout');
-        const positions = patches.map(p => [p.x, p.y]);
-        source.set_size(801, 600);
-        same(patches.every(p => p.first_child.needsAllocation), true, 'source requests layout on all clones');
-        actor.emit('notify::size');
-        same(patches.map(p => [p.x, p.y]), positions, 'no frame/buffer geometry change');
-        checkCorners(actor, source, 'after sync with only a source relayout');
+    // A corner that was under another window stayed round after it had left,
+    // and after the window itself had left fullscreen.
+    ['a corner is drawn anew when less of it is hidden, and all of them after an animation', () => {
+        const {windows, overview, frame, open} = squareWindowsHarness();
+        const {actor, surface, window} = open({x: 40, y: 40, width: 700, height: 500});
+        const above = open({x: 600, y: 0, width: 300, height: 300});
+        const menu = open({x: 30, y: 30, width: 90, height: 90});
+        menu.window.window_type = 8;
+        // there all the time, and never over the window
+        open({x: 600, y: 0, width: 300, height: 300}).window.workspace = 2;
+        frame();
+        frame();
+        const patches = checkCorners(actor, surface, 'two corners hidden');
+        const redrawn = () => {
+            patches.forEach(p => (p.redraws = 0));
+            frame();
+            return patches.filter(p => p.redraws).map(p => `${p.x},${p.y}`).sort().join(' ');
+        };
+        const moveTo = (other, x, y) => {
+            Object.assign(other.window.frame, {x, y});
+            other.window.emit('position-changed');
+            return redrawn();
+        };
+        const every = '0,0 0,474 674,0 674,474';
+        same(redrawn(), '', 'nothing has changed');
+        same(moveTo(above, 610, 10), '', 'still over all of the corner');
+        same(moveTo(above, 720, 10), '674,0', 'over less of it');
+        same(moveTo(above, 717, 10), '', 'over more of it');
+        same(moveTo(above, 740, 65), '674,0', 'the corner is free');
+        same(moveTo(above, 750, 65), '', 'it was free');
+        same(moveTo(menu, 200, 200), '0,0', 'a menu has left');
+        same(moveTo(above, 600, 300), '', 'over another corner');
+        overview.visible = true;
+        overview.emit('showing');
+        same(redrawn(), '674,474', 'the overview shows all of it');
+        overview.visible = false;
+        overview.emit('hidden');
+        same(redrawn(), '', 'hidden again');
+        above.window.minimized = true;
+        above.window.emit('notify::minimized');
+        same(redrawn(), '674,474', 'the window above is minimized');
+        above.actor.emit('effects-completed');
+        same(redrawn(), every, 'its animation has ended');
+        window.emit('size-changed');
+        same(redrawn(), every, 'the window itself has changed');
         windows.disable();
+    }],
+    // The live shell drew these with an endless box: 12 assertions each time.
+    // Without a clone GNOME may still paint the window, and then not them.
+    ['a hidden window that is uncovered has its patches laid out in the next preview', () => {
+        for (const cloned of ['by a preview', 'in the overview']) {
+            const {windows, overview, frame, open} = squareWindowsHarness();
+            const {actor, surface} = open({x: 40, y: 40, width: 700, height: 500});
+            const above = open({x: 0, y: 0, width: 900, height: 700}).window;
+            frame();
+            const preview = () => {
+                const clone = new FakeActor({name: 'preview'});
+                clone.source = actor;
+                clone.map();
+                return clone;
+            };
+            actor.unmap();
+            const first = preview();
+            overview.visible = cloned === 'in the overview';
+            overview.emit('showing');
+            frame();
+            same(cornerPatches(actor).length, overview.visible ? 4 : 0, `${cloned}: the overview shows covered windows too`);
+            first.destroy();
+            overview.visible = false;
+            overview.emit('hidden');
+            frame();
+            same(cornerPatches(actor), [], `${cloned}: covered and hidden`);
+            above.frame = {x: 900, y: 0, width: 300, height: 300};
+            above.emit('position-changed');
+            frame();
+            same(cornerPatches(actor).map(p => [p.box, p.opacity]), Array(4).fill([null, 0]), `${cloned}: uncovered, no place yet`);
+            preview();
+            frame();
+            checkCorners(actor, surface, `cloned ${cloned}, uncovered, cloned again`);
+            windows.disable();
+        }
     }],
     ['rules are read through comments, strings, @media and past @keyframes', () => {
         const css = `@define-color a #fff; @import url("x.css");
@@ -513,40 +590,71 @@ export default [
         same(stripBlock(addBlock('')), '', 'a file of ours only');
         same(stripBlock(`${once}a {}\n`), `${own}a {}\n`, 'rules added after the block stay');
     }],
-    ['a new window mapped after its patches were attached leaves nothing needing allocation', () => {
-        const {windows, display} = squareWindowsHarness();
-        const actor = new FakeActor({name: 'MetaWindowActorWayland'});
-        const window = new FakeWindow(actor, {x: 100, y: 80, width: 800, height: 600});
-        display.emit('window-created', window);
-        // The surface child arrives before the window actor is mapped; #show()
-        // attaches the patches then, while Clutter cannot allocate them yet.
-        actor.add_child(new FakeActor({name: 'surface'}));
-        same(cornerPatches(actor).length, 4, 'four patches attached');
+    ['a window that opens hidden does not draw its patches before they have a place', () => {
+        const {windows, frame, open} = squareWindowsHarness();
+        const {actor, surface} = open({x: 0, y: 0, width: 800, height: 600}, {mapped: false});
+        frame();
+        same(cornerPatches(actor).map(p => [p.box, p.opacity]), Array(4).fill([null, 0]), 'hidden');
         actor.map();
-        same(pendingAllocations(actor), [], 'patches and clones allocated after map');
+        frame();
+        checkCorners(actor, surface, 'shown');
         windows.disable();
     }],
-    ['a resize after the patches are shown leaves them allocated', () => {
-        const {windows, display} = squareWindowsHarness();
-        const actor = new FakeActor({name: 'MetaWindowActorWayland'});
-        actor.map();
-        actor.add_child(new FakeActor({name: 'surface'}));
-        const window = new FakeWindow(actor, {x: 100, y: 80, width: 800, height: 600});
-        display.emit('window-created', window);
-        const patches = cornerPatches(actor);
-        same(patches.length, 4, 'four patches attached');
-        same(pendingAllocations(actor), [], 'shown without pending allocation');
+    ['a resize moves the corners and what they show', () => {
+        const {windows, frame, open} = squareWindowsHarness();
+        const {actor, window} = open({x: 100, y: 80, width: 800, height: 600});
+        frame();
         window.frame = {x: 100, y: 80, width: 1000, height: 700};
-        window.buffer = {...window.frame};
-        window.emit('size-changed', window);
-        same(pendingAllocations(actor), [], 'patches and clones allocated after resize');
-        same(patches.map(patch => [patch.x, patch.y]).join('|'), '0,0|974,0|0,674|974,674',
-            'corner positions unchanged');
-        same(patches.every(patch => patch.width === 26 && patch.height === 26), true, 'patch side');
-        same(patches.map(patch => {
-            const clone = patch.first_child;
-            return [clone.origin.x, clone.origin.y, clone.y];
-        }).join('|'), '0,0,0|974,0,0|0,674,-674|974,674,-674', 'clone geometry');
+        window.buffer = {x: 86, y: 68, width: 1028, height: 728};
+        window.emit('size-changed');
+        frame();
+        const patches = cornerPatches(actor).sort((a, b) => a.y - b.y || a.x - b.x);
+        same(patches.map(p => p.box), [[14, 12, 26, 26], [988, 12, 26, 26], [14, 686, 26, 26], [988, 686, 26, 26]], 'patches');
+        same(patches.map(({first_child: c}) => [c.x, c.y, c.origin.x, c.origin.y, c.side]),
+            [[-14, -12, 14, 12, 26], [-988, -12, 988, 12, 26], [-14, -686, 14, 686, 26], [-988, -686, 988, 686, 26]],
+            'the window in them, and the part that counts');
+        windows.disable();
+    }],
+    // A desktop icons menu is known for one only after it is mapped, so its
+    // patches have to go again. The live shell logged a warning for each menu.
+    ['patches that go when the window gets its size are off before the next layout', () => {
+        const {windows, frame, open} = squareWindowsHarness();
+        const {actor, window} = open({x: 100, y: 80, width: 200, height: 300});
+        frame();
+        frame();
+        same(cornerPatches(actor).length, 4, 'shown');
+        window.customJS_ding = true;
+        actor.set_size(220, 300);
+        frame();
+        same(cornerPatches(actor).length, 4, 'not touched inside the layout');
+        frame();
+        same(cornerPatches(actor).length, 0, 'gone with the next frame');
+        windows.disable();
+    }],
+    ['a signal that changes nothing asks for no layout and no further frame', () => {
+        const {windows, laters, frame, open} = squareWindowsHarness();
+        const {actor, window} = open({x: 0, y: 0, width: 800, height: 600});
+        actor.add_child(new FakeActor({name: 'dialog'}));
+        frame();
+        frame();
+        window.emit('size-changed');
+        for (const [id, callback] of [...laters]) {
+            laters.delete(id);
+            callback();
+        }
+        same([actor.needsLayout, laters.size], [false, 0], 'settled');
+        windows.disable();
+    }],
+    ['a window too small for a corner gets no patches until it grows', () => {
+        const {windows, frame, open} = squareWindowsHarness();
+        const {actor, window} = open({x: 0, y: 0, width: 0, height: 0});
+        const attached = [0, 11, 12, 800].map(size => {
+            window.frame = window.buffer = {x: 0, y: 0, width: size, height: size};
+            window.emit('size-changed');
+            frame();
+            return [cornerPatches(actor).length, cornerPatches(actor)[0]?.width ?? 0];
+        });
+        same(attached, [[0, 0], [0, 0], [4, 6], [4, 26]], 'patches and their side');
         windows.disable();
     }],
 ];

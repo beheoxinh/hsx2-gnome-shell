@@ -1,6 +1,10 @@
+import GLib from "gi://GLib";
+import * as Main from "resource:///org/gnome/shell/ui/main.js";
 import { InjectionManager } from "resource:///org/gnome/shell/extensions/extension.js";
 import { NotificationDestroyedReason, Source, } from "resource:///org/gnome/shell/ui/messageTray.js";
 import { NOTIFICATIONS_PER_SOURCE_DEFAULT, } from "../../utils/settings.js";
+// Sooner, GNOME can lose the NotificationClosed and `notify-send --wait` hangs.
+const DROP_DELAY_MS = 200;
 export class SourceManager {
     // One InjectionManager per manager (source, message-tray, notification-daemon,
     // window-attention) is intentional, not duplication: each manager restores only
@@ -9,6 +13,8 @@ export class SourceManager {
     settingsManager;
     injectionManager = new InjectionManager();
     addNotificationHooks = [];
+    // {notification, source, id} until drop()
+    blocked = new Set();
     constructor(settingsManager) {
         this.settingsManager = settingsManager;
     }
@@ -32,6 +38,8 @@ export class SourceManager {
 
         try {
         this.injectionManager.clear();
+        for (const entry of this.blocked)
+            this.drop(entry);
             } catch (e) {
             logError(e, 'NC-SOURCE');
         }
@@ -44,6 +52,9 @@ export class SourceManager {
         this.injectionManager.overrideMethod(Source.prototype, "addNotification", () => function (notification) {
             let handled = false;
             let blocked = false;
+            // {id, quiet} of a shown one replaced just before this call
+            const update = this.ncReplaced?.id === notification.id ? this.ncReplaced : null;
+            delete this.ncReplaced;
             const addNotification = (notificationToAdd) => {
                 handled = true;
                 manager.addNotification(this, notificationToAdd, manager.getMaximumPerSource(this, notificationToAdd));
@@ -51,11 +62,27 @@ export class SourceManager {
             for (const hook of hooks) {
                 hook(addNotification, notification, {
                     source: this,
+                    update,
                     block: () => {
                         blocked = true;
                     },
                 });
                 if (blocked) {
+                    // A shown one is only being updated. A new one goes after
+                    // this call: the daemon still answers the sender with its id.
+                    // A plain Source belongs to the Shell or an extension, whose maker
+                    // keeps the notification ('destroy' cancels a password prompt,
+                    // Time Limits shows the same object again): leave both alone.
+                    if (this.constructor !== Source && !this.notifications.includes(notification)) {
+                        const entry = { notification, source: this, id: 0 };
+                        manager.blocked.add(entry);
+                        notification.connect("destroy", () => { entry.notification = null; });
+                        entry.id = GLib.timeout_add(GLib.PRIORITY_DEFAULT, DROP_DELAY_MS, () => {
+                            entry.id = 0;
+                            manager.drop(entry);
+                            return GLib.SOURCE_REMOVE;
+                        });
+                    }
                     return;
                 }
             }
@@ -66,6 +93,22 @@ export class SourceManager {
             } catch (e) {
             logError(e, 'NC-SOURCE');
         }
+    }
+    // The daemon made a blocked notification, and maybe its source, and lets go
+    // of them only when they are destroyed.
+    drop(entry) {
+        if (entry.id)
+            GLib.source_remove(entry.id);
+        this.blocked.delete(entry);
+        const { notification, source } = entry;
+        // a later call may have shown it meanwhile
+        if (notification && !source.notifications.includes(notification))
+            notification.destroy(NotificationDestroyedReason.EXPIRED);
+        // not Main.messageTray.contains(): it never lists an app with notifications off.
+        // The source goes with its last pending one: `replaces_id` reuses notification.source
+        if (!source.notifications.length && !source._inDestruction &&
+            ![...this.blocked].some(other => other.source === source))
+            source.destroy(NotificationDestroyedReason.EXPIRED);
     }
     getMaximumPerSource(source, notification) {
 
@@ -92,7 +135,15 @@ export class SourceManager {
             const [oldestNotification] = source.notifications;
             oldestNotification.destroy(NotificationDestroyedReason.EXPIRED);
         }
-        notification.connect("destroy", source._onNotificationDestroy.bind(source));
+        notification.connect("destroy", (_notification, reason) => {
+            // read before the source lets it go: the tray drops its banner then
+            const quiet = notification.acknowledged && Main.messageTray._notification !== notification;
+            source._onNotificationDestroy(notification);
+            // The GTK daemon does this when the same id is sent again. Noted on the
+            // source: this handler outlives a lock screen, the manager does not.
+            if (reason === NotificationDestroyedReason.REPLACED)
+                source.ncReplaced = { id: notification.id, quiet };
+        });
         notification.connect("notify::acknowledged", () => {
             source.countUpdated();
             if (!notification.acknowledged) {

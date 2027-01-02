@@ -294,8 +294,6 @@ export class QuickSettingsCustomizer {
         if (!call)
             return;
         try {
-            if (typeof call.obj.is_finalized === 'function' && call.obj.is_finalized())
-                return;
             call.obj.disconnect(call.id);
         } catch (_) {}
     }

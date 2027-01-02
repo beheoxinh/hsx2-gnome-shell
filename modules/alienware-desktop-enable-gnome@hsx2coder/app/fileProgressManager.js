@@ -261,11 +261,12 @@ var FileProgressManager = class {
             || '';
         if (primary)
             bits.push(primary);
-        const detail = (typeof op._detailText === 'function' && op._detailText())
+        const cfg = this._bubbleConfig();
+        const detail = (typeof op._detailText === 'function' && op._detailText(cfg.showRate))
             || op._secondaryText || '';
         if (detail && detail !== primary)
             bits.push(detail);
-        if (!this._bubbleConfig().showElapsed)
+        if (!cfg.showElapsed)
             return bits.join('\n');
         let start = 0;
         try {
@@ -759,10 +760,10 @@ var FileProgressManager = class {
         const detailParts = [];
         if (op._secondaryText)
             detailParts.push(op._secondaryText);
-        const autoDetail = (typeof op._detailText === 'function' && op._detailText()) || '';
+        const _cfgCard = this._bubbleConfig();
+        const autoDetail = (typeof op._detailText === 'function' && op._detailText(_cfgCard.showRate)) || '';
         if (autoDetail && autoDetail !== op._secondaryText)
             detailParts.push(autoDetail);
-        const _cfgCard = this._bubbleConfig();
         const detailText = _cfgCard.showDetail ? detailParts.join(' \u2014 ') : '';
         try {
             R.detail.set_text(detailText);
@@ -967,15 +968,18 @@ var FileProgressItem = class {
         this._manager._syncUI();
     }
 
-    setProgress(currentBytes, totalBytes) {
+    /* `items`: the numbers are items, not bytes (move, trash, delete). */
+    setProgress(currentBytes, totalBytes, items = false) {
         if (this._destroyed) return;
         const mgr = this._manager;
         if (mgr._item !== this && !mgr._queue.includes(this)) return;
         mgr._stopPulse();
         const fraction = totalBytes > 0 ? Math.min(currentBytes / totalBytes, 1.0) : 0;
         this._fraction = fraction;
-        this._doneBytes = Math.max(currentBytes, 0);
-        this._totalBytes = Math.max(totalBytes, 0);
+        this._doneBytes = items ? 0 : Math.max(currentBytes, 0);
+        this._totalBytes = items ? 0 : Math.max(totalBytes, 0);
+        if (items)
+            this._completedItems = currentBytes;
         mgr._syncUI();
     }
 

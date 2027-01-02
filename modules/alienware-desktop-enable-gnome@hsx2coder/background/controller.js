@@ -524,6 +524,13 @@ export class BackgroundController {
         this._sub(Main.layoutManager, 'monitors-changed', () => {
             if (!this._enabled)
                 return;
+            // GNOME's 1 s crossfade outlives its BackgroundManager.destroy()
+            const held = new Set((Main.layoutManager._bgManagers ?? [])
+                .flatMap(m => [m.backgroundActor, m._newBackgroundActor]));
+            for (const actor of Main.layoutManager._backgroundGroup?.get_children() ?? []) {
+                if (actor instanceof Meta.BackgroundActor && !held.has(actor))
+                    actor.destroy();
+            }
             installBackgroundPatch();
             this._refreshFoldersAndSlots();
             this._armTimer();
