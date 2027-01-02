@@ -194,8 +194,7 @@ function cogl_color_from_string(colorString) {
     let [ok, color] = Cogl.Color.from_string(colorString);
     if (!ok) {
         sm_log(`Failed to parse color string (${colorString}). Falling back to red.`);
-        color = new Cogl.Color();
-        Cogl.Color.init_from_4ub(color, 255, 0, 0, 255);
+        color = new Cogl.Color({red: 255, green: 0, blue: 0, alpha: 255});
     }
     return color;
 }
@@ -323,6 +322,10 @@ function slotReadout(label) {
         return label;
     }
     slot.add_child(label);
+    // Pin a size before anything reads one (fit() measures the real one): Mutter
+    // lists a label again after such a read, and one torn down in that frame
+    // leaves a stale entry ("Spurious clutter_actor_allocate").
+    label.set_size(0, 0);
     // A child that unmaps inside a no-layout parent only redraws it
     // (clutter_actor_unmap), so the slot hides and shows with the label and
     // the box around it relayouts instead.
@@ -455,11 +458,12 @@ const CpuFreqSampler = class SystemMonitor_CpuFreqSampler {
         this._sweep(this._cancellable);
     }
     _sweep(cancellable) {
-        let total = 0, max = 0, i = 0;
+        let total = 0, max = 0, i = 0, read = 0;
         const readNext = () => {
             if (i >= this.ncpu) {
                 this._inFlight = false;
-                this.averageKHz = total / this.ncpu;
+                // over the cores that answered: one that is off has no cpufreq
+                this.averageKHz = read ? total / read : 0;
                 this.maxKHz = max;
                 this.hasSample = true;
                 return;
@@ -470,12 +474,13 @@ const CpuFreqSampler = class SystemMonitor_CpuFreqSampler {
                     const [, contents] = source.load_contents_finish(result);
                     const freq = parseInt(parse_bytearray(contents));
                     if (!isNaN(freq)) {
+                        read++;
                         total += freq;
                         max = Math.max(max, freq);
                     }
                 } catch (e) {
-                    // A core without cpufreq (offline, no driver) counts as 0 kHz
-                    // but must not end the sweep.
+                    // A core without cpufreq (offline, no driver) must not end
+                    // the sweep.
                     if (e.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.CANCELLED)) {
                         this._inFlight = false;
                         return;
@@ -1062,9 +1067,9 @@ const Graph = class SystemMonitor_Graph {
 
 const Bar = class SystemMonitor_Bar extends Graph {
     constructor(extension) {
-        // Height doesn't matter, it gets set on every draw.
-        super(extension, extension._Style.bar_width(), 100);
-        this.mounts = extension._MountsMonitor.get_mounts();
+        // The height follows the mounts, see update_mounts().
+        super(extension, extension._Style.bar_width(), 0);
+        this.update_mounts(extension._MountsMonitor.get_mounts());
         this._mountsListener = this.update_mounts.bind(this);
         extension._MountsMonitor.add_listener(this._mountsListener);
         // Started by the menu's open-state handler: a timer kept for the
@@ -1098,7 +1103,6 @@ const Bar = class SystemMonitor_Bar extends Graph {
         }
         let thickness = this.extension._Style.bar_thickness() * this.scale_factor * this.text_scaling;
         let fontsize = this.extension._Style.bar_fontsize() * this.scale_factor * this.text_scaling;
-        this.actor.set_height(this.mounts.length * (3 * thickness));
         let [width, height] = this.actor.get_surface_size();
         let cr = this.actor.get_context();
 
@@ -1169,8 +1173,13 @@ const Bar = class SystemMonitor_Bar extends Graph {
     }
     update_mounts(mounts) {
         this.mounts = mounts;
-        if (!this._actorDestroyed && this.actor)
-            this.actor.queue_repaint();
+        this.height = mounts.length * 3 * this.extension._Style.bar_thickness();
+        if (this._actorDestroyed || !this.actor)
+            return;
+        // not in _draw: a size set while painting leaves the open menu without
+        // an allocation for that frame
+        this.actor.set_height(this.height * this.scale_factor * this.text_scaling);
+        this.actor.queue_repaint();
     }
     destroy() {
         if (this._mountsListener) {
@@ -1184,8 +1193,7 @@ const Bar = class SystemMonitor_Bar extends Graph {
         this._releaseGraphSignals();
         if (this.actor && !this._actorDestroyed && !this.actor.get_parent()) {
             try {
-                if (!this.actor._isDestroyed && !this.actor.is_finalized?.())
-                    this.actor.destroy();
+                this.actor.destroy();
             } catch (_) {}
         }
         this.actor = null;
@@ -1380,8 +1388,7 @@ const Pie = class SystemMonitor_Pie extends Graph {
         this._releaseGraphSignals();
         if (this.actor && !this._actorDestroyed && !this.actor.get_parent()) {
             try {
-                if (!this.actor._isDestroyed && !this.actor.is_finalized?.())
-                    this.actor.destroy();
+                this.actor.destroy();
             } catch (_) {}
         }
         this.actor = null;
@@ -1486,6 +1493,11 @@ const TipBox = class SystemMonitor_TipBox {
         this.in_to = this.out_to = 0;
         this.actor.connect('enter-event', this.on_enter.bind(this));
         this.actor.connect('leave-event', this.on_leave.bind(this));
+        // a panel cascade disposes the actor from C, before destroy() below
+        this._actorDestroyed = false;
+        this.actor.connect('destroy', () => {
+            this._actorDestroyed = true;
+        });
     }
     set_tip(tipmenu) {
         if (this.tipmenu) {
@@ -1575,10 +1587,9 @@ const TipBox = class SystemMonitor_TipBox {
             } catch (_) {}
             this.tipmenu = null;
         }
-        if (!skipActor && this.actor) {
+        if (!skipActor && this.actor && !this._actorDestroyed) {
             try {
-                if (!this.actor._isDestroyed && !this.actor.is_finalized?.())
-                    this.actor.destroy();
+                this.actor.destroy();
             } catch (_) {}
         }
     }
@@ -1844,9 +1855,13 @@ const ElementBase = class SystemMonitor_ElementBase extends TipBox {
         }
         if (park || this.timeout)
             return;
-        this.timeout = GLib.timeout_add(
+        // Whole seconds: GLib fires all such timers on one shared offset, so
+        // the redraws of elements due in the same second share a frame.
+        const seconds = this._lastInterval % 1000 === 0;
+        const add = seconds ? GLib.timeout_add_seconds : GLib.timeout_add;
+        this.timeout = add(
             GLib.PRIORITY_DEFAULT_IDLE,
-            this._lastInterval,
+            seconds ? this._lastInterval / 1000 : this._lastInterval,
             () => {
                 // update() bails out early on several paths and can throw on a
                 // half-built graph; both used to drop the source while this.timeout
@@ -2102,8 +2117,8 @@ const ElementBase = class SystemMonitor_ElementBase extends TipBox {
                 this.text_items[0].set_style(style);
         }
     }
-    resize(schema, key) {
-        let width = this.extension._Schema.get_int(key);
+    resize() {
+        let width = this.extension._Schema.get_int(this.elt + '-graph-width');
         if (this.extension._Style.get('') === '-compact') {
             width = Math.round(width / 1.5);
         }
@@ -2336,7 +2351,8 @@ const Cpu = class SystemMonitor_Cpu extends ElementBase {
             this.max *= this.total_cores;
         }
         this.last_total = 0;
-        this.usage = [0, 0, 0, 1, 0, 0];
+        this.usage = [0, 0, 0, 0, 0, 0];
+        this._measured = false;
         // Start from a snapshot. With a zero baseline the first sample was the
         // average since boot, and it stayed in the graph for minutes.
         this._primeCounters();
@@ -2345,7 +2361,8 @@ const Cpu = class SystemMonitor_Cpu extends ElementBase {
             this.item_name += ' ' + (cpuid + 1);
         } // append cpu number to cpu name in popup
         this.current_freq_ghz = '--';
-        this.max_freq_ghz = '5.0';
+        this.max_freq_ghz = '--';
+        this._freqRead = false;
         let max_file = Gio.file_new_for_path('/sys/devices/system/cpu/cpu0/cpufreq/scaling_max_freq');
         max_file.load_contents_async(null, (source, result) => {
             try {
@@ -2392,7 +2409,10 @@ const Cpu = class SystemMonitor_Cpu extends ElementBase {
         // The all-cores total spans every core, so it is scaled by the core count
         const delta = (total - this.last_total) / (this.cpuid === -1 ? 100 * this.total_cores : 100);
 
-        if (delta > 0) {
+        // The first update comes right after the snapshot: a few clock ticks
+        // say nothing yet.
+        if (delta > 0.05) {
+            this._measured = true;
             for (let i = 0; i < 6; i++) {
                 this.usage[i] = Math.round((this.current[i] - this.last[i]) / delta);
                 this.last[i] = this.current[i];
@@ -2408,7 +2428,7 @@ const Cpu = class SystemMonitor_Cpu extends ElementBase {
 
         // The average frequency is only shown in the open menu, so it is read
         // then, plus once for a first value.
-        if (this.extension?._menuIsOpen || this.current_freq_ghz === '--')
+        if (this.extension?._menuIsOpen || !this._freqRead)
             this.refresh_freq();
     }
     refresh_freq() {
@@ -2418,12 +2438,15 @@ const Cpu = class SystemMonitor_Cpu extends ElementBase {
         if (!sampler)
             return;
         sampler.kick();
-        if (sampler.hasSample)
+        this._freqRead = sampler.hasSample;
+        if (sampler.averageKHz)
             this.current_freq_ghz = (sampler.averageKHz / 1000 / 1000).toFixed(2);
     }
     _apply() {
-        let percent = 0;
-        if (this.cpuid === -1) {
+        let percent = '--';
+        if (!this._measured) {
+            // nothing to show yet
+        } else if (this.cpuid === -1) {
             percent = Math.round(((100 * this.total_cores) - this.usage[3]) /
                 this.total_cores);
         } else {
@@ -2440,8 +2463,11 @@ const Cpu = class SystemMonitor_Cpu extends ElementBase {
         // Order matches color_name: user, system, nice, iowait, other
         this.vals = [this.usage[0], this.usage[1],
         this.usage[2], this.usage[4], Math.max(0, this.usage[5])];
+        // usage[] adds up the cores (so does the graph's max); the tooltip
+        // shows the same share as the panel
+        const cores = this.cpuid === -1 ? this.total_cores : 1;
         for (let i = 0; i < 5; i++) {
-            this.tip_vals[i] = Math.round(this.vals[i]);
+            this.tip_vals[i] = this._measured ? Math.round(this.vals[i] / cores) : '--';
         }
     }
     create_text_items() {
@@ -2527,7 +2553,7 @@ const Disk = class SystemMonitor_Disk extends ElementBase {
         this._mountsListener = this.update_mounts.bind(this);
         extension._MountsMonitor.add_listener(this._mountsListener);
         this.last = [0, 0];
-        this.usage = [0, 0];
+        this.usage = [null, null]; // MiB/s, null: not known
         this.last_time = 0;
         this.tip_format(_('MiB/s'));
         if (this.actor?.visible)
@@ -2564,16 +2590,52 @@ const Disk = class SystemMonitor_Disk extends ElementBase {
             return;
         this._readBusy = true;
 
+        // Parked since the last reading (menu closed): that rate is over, and
+        // the average since then is not the current one either.
+        if (this._isStale(GLib.get_monotonic_time() / 1000))
+            this.usage = [null, null];
+        const unknown = this.usage[0] === null;
+
         let file = Gio.file_new_for_path('/proc/diskstats');
         file.load_contents_async(null, (source, result) => {
             try {
                 this._parseDiskstats(source, result);
+                // the first rate does not wait for the next tick
+                if (unknown && this.usage[0] !== null && !this._disposed)
+                    this._apply();
+                else if (this.usage[0] === null)
+                    this._armSecondRead();
             } catch (e) {
                 // unreadable /proc entry: keep the previous rates
             } finally {
                 this._readBusy = false;
             }
         });
+    }
+    // Only a baseline so far, and a short look at the menu would end before the
+    // next tick: read once more after 1 s.
+    _armSecondRead() {
+        if (this._disposed || this._secondReadId || !(this._lastInterval > 1000))
+            return;
+        this._secondReadId = GLib.timeout_add(GLib.PRIORITY_DEFAULT_IDLE, 1000, () => {
+            this._secondReadId = 0;
+            // the gate of _syncUpdateTimer(): parked since, so stay quiet
+            if (!this.extension._monitorsOff &&
+                (this.actor.visible || (this.menu_visible && this.extension._menuIsOpen)))
+                this.refresh();
+            return GLib.SOURCE_REMOVE;
+        });
+    }
+    // destroy() and the actor's own 'destroy' both end here
+    _stopUpdates() {
+        if (this._secondReadId) {
+            GLib.Source.remove(this._secondReadId);
+            this._secondReadId = 0;
+        }
+        super._stopUpdates();
+    }
+    _isStale(time) {
+        return !this.last_time || time - this.last_time > 3 * this._lastInterval;
     }
     _parseDiskstats(source, result) {
         let accum = [0, 0];
@@ -2596,26 +2658,21 @@ const Disk = class SystemMonitor_Disk extends ElementBase {
         let time = GLib.get_monotonic_time() / 1000;
         let delta = (time - this.last_time) / 1000;
         if (delta > 0) {
+            const stale = this._isStale(time);
             for (let i = 0; i < 2; i++) {
                 // diskstats sectors are always 512 bytes: MiB = sectors / 2048
-                this.usage[i] = this.last_time
-                    ? Math.max(0, (accum[i] - this.last[i]) / delta / 2048)
-                    : 0;
+                this.usage[i] = stale
+                    ? null
+                    : Math.max(0, (accum[i] - this.last[i]) / delta / 2048);
                 this.last[i] = accum[i];
             }
         }
         this.last_time = time;
     }
     _apply() {
-        this.vals = this.usage.slice();
-        for (let i = 0; i < 2; i++) {
-            if (this.usage[i] < 10) {
-                this.usage[i] = Math.round(10 * this.usage[i]) / 10;
-            } else {
-                this.usage[i] = Math.round(this.usage[i]);
-            }
-        }
-        this.tip_vals = [this.usage[0], this.usage[1]];
+        this.vals = this.usage.map(v => v ?? 0);
+        this.tip_vals = this.usage.map(v =>
+            v === null ? '--' : v < 10 ? Math.round(10 * v) / 10 : Math.round(v));
         const read = this.tip_vals[0].toLocaleString(this.extension._Locale);
         const write = this.tip_vals[1].toLocaleString(this.extension._Locale);
         setText(this.menu_items[0], read);
@@ -2704,7 +2761,7 @@ const Freq = class SystemMonitor_Freq extends ElementBase {
             item_name: _('Freq'),
             color_name: ['freq']
         });
-        this.freq = 0;
+        this.freq = null;
         this.tip_format('MHz');
 
         extension._Schema.connect('changed::freq-display-mode', this.update.bind(this));
@@ -2723,13 +2780,13 @@ const Freq = class SystemMonitor_Freq extends ElementBase {
         // 'max' mode (0) vs 'average' mode
         const display_mode = this.extension._Schema.get_enum('freq-display-mode');
         const khz = display_mode === 0 ? sampler.maxKHz : sampler.averageKHz;
-        this.freq = Math.round(khz / 1000);
+        this.freq = khz ? Math.round(khz / 1000) : null;
     }
     _apply() {
-        let value = this.freq.toString();
+        let value = this.freq === null ? '--' : this.freq.toString();
         setText(this.text_items[0], value + ' ');
         // a number, not the string: the chart drops non-numeric readings
-        this.vals = [this.freq];
+        this.vals = [this.freq ?? 0];
         this.tip_vals[0] = value;
         if (this.extension._Style.get('') !== '-compact') {
             setText(this.menu_items[0], value);
@@ -2962,6 +3019,7 @@ const Net = class SystemMonitor_Net extends ElementBase {
         this.gtop = new GTop.glibtop_netload();
         this.last = [0, 0, 0, 0, 0];
         this.usage = [0, 0, 0, 0, 0];
+        this.kbits = [0, 0, 0, 0, 0];
         this.last_time = 0;
         this.tip_format([_('KiB/s'), '/s', _('KiB/s'), '/s', '/s']);
         this.update_units();
@@ -3015,9 +3073,9 @@ const Net = class SystemMonitor_Net extends ElementBase {
         const i = this._nmDevices.indexOf(dev);
         if (i < 0)
             return;
-        try {
-            dev.disconnect(this.NMsigID[i]);
-        } catch (_) {}
+        // not dev.disconnect(): NM.Device has its own, which takes the network
+        // device down and leaves the signal connected
+        GObject.signal_handler_disconnect(dev, this.NMsigID[i]);
         this._nmDevices.splice(i, 1);
         this.NMsigID.splice(i, 1);
     }
@@ -3059,11 +3117,14 @@ const Net = class SystemMonitor_Net extends ElementBase {
         if (!this.client)
             return;
         try {
-            const ifs = [];
-            for (const dev of this.client.get_devices()) {
-                if (dev.state === NetworkManager.DeviceState.ACTIVATED)
-                    ifs.push(dev.get_ip_iface() || dev.get_iface());
-            }
+            const up = this.client.get_devices()
+                .filter(dev => dev.state === NetworkManager.DeviceState.ACTIVATED);
+            // Loopback never leaves the machine and a tunnel's bytes pass the
+            // real device too; with no real device up, the software ones count.
+            let counted = up.filter(dev => !dev.is_software());
+            if (!counted.length)
+                counted = up.filter(dev => dev.get_device_type() !== NetworkManager.DeviceType.LOOPBACK);
+            const ifs = counted.map(dev => dev.get_ip_iface() || dev.get_iface());
             if (keepIfEmpty && !ifs.length)
                 return;
             if (ifs.join('|') !== this.ifs.join('|')) {
@@ -3099,10 +3160,17 @@ const Net = class SystemMonitor_Net extends ElementBase {
         }
         let delta = time - this.last_time;
         if (delta > 0) {
+            this.kbits = [];
             for (let i = 0; i < 5; i++) {
                 // A counter that moved backwards (driver reload, interface
                 // recreated) gives a negative rate for one tick: clamp it.
-                this.usage[i] = Math.round(Math.max(0, accum[i] - this.last[i]) / delta);
+                // delta counts 1024 a second, which makes bytes KiB/s; errors
+                // and collisions (1, 3, 4) are plain counts a second.
+                const scale = i === 1 || i === 3 || i === 4 ? 1024 : 1;
+                const rate = Math.max(0, accum[i] - this.last[i]) * scale / delta;
+                this.usage[i] = Math.round(rate);
+                // not from the whole KiB/s: that moves in steps of 8 kbit/s
+                this.kbits[i] = Math.round(rate * 8.192);
                 this.last[i] = accum[i];
                 this.vals[i] = this.usage[i];
             }
@@ -3119,6 +3187,11 @@ const Net = class SystemMonitor_Net extends ElementBase {
         return str;
     }
 
+    // three digits; toPrecision() alone writes 1010 as 1.01e+3
+    _three(number) {
+        return number < 999.5 ? number.toPrecision(3) : Math.round(number).toString();
+    }
+
     _apply() {
         const Style = this.extension._Style;
         // A copy: the unit conversion below rewrites tip_vals, and must not
@@ -3128,8 +3201,8 @@ const Net = class SystemMonitor_Net extends ElementBase {
         // compact unit from the style manager, the menu and tooltip take the
         // long name. setText skips the writes when the text has not changed.
         if (this.speed_in_bits) {
-            this.tip_vals[0] = Math.round(this.tip_vals[0] * 8.192);
-            this.tip_vals[2] = Math.round(this.tip_vals[2] * 8.192);
+            this.tip_vals[0] = this.kbits[0];
+            this.tip_vals[2] = this.kbits[2];
             if (this.tip_vals[0] < 1000) {
                 setText(this.text_items[2], Style.netunits_kbits());
                 setText(this.menu_items[1], _('kbit/s'));
@@ -3138,12 +3211,12 @@ const Net = class SystemMonitor_Net extends ElementBase {
                 setText(this.text_items[2], Style.netunits_mbits());
                 setText(this.menu_items[1], _('Mbit/s'));
                 this._setTipUnit(0, _('Mbit/s'));
-                this.tip_vals[0] = (this.tip_vals[0] / 1000).toPrecision(3);
+                this.tip_vals[0] = this._three(this.tip_vals[0] / 1000);
             } else {
                 setText(this.text_items[2], Style.netunits_gbits());
                 setText(this.menu_items[1], _('Gbit/s'));
                 this._setTipUnit(0, _('Gbit/s'));
-                this.tip_vals[0] = (this.tip_vals[0] / 1000000).toPrecision(3);
+                this.tip_vals[0] = this._three(this.tip_vals[0] / 1000000);
             }
             if (this.tip_vals[2] < 1000) {
                 setText(this.text_items[5], Style.netunits_kbits());
@@ -3153,12 +3226,12 @@ const Net = class SystemMonitor_Net extends ElementBase {
                 setText(this.text_items[5], Style.netunits_mbits());
                 setText(this.menu_items[4], _('Mbit/s'));
                 this._setTipUnit(2, _('Mbit/s'));
-                this.tip_vals[2] = (this.tip_vals[2] / 1000).toPrecision(3);
+                this.tip_vals[2] = this._three(this.tip_vals[2] / 1000);
             } else {
                 setText(this.text_items[5], Style.netunits_gbits());
                 setText(this.menu_items[4], _('Gbit/s'));
                 this._setTipUnit(2, _('Gbit/s'));
-                this.tip_vals[2] = (this.tip_vals[2] / 1000000).toPrecision(3);
+                this.tip_vals[2] = this._three(this.tip_vals[2] / 1000000);
             }
         } else {
             if (this.tip_vals[0] < 1024) {
@@ -3169,12 +3242,12 @@ const Net = class SystemMonitor_Net extends ElementBase {
                 setText(this.text_items[2], Style.netunits_mbytes());
                 setText(this.menu_items[1], _('MiB/s'));
                 this._setTipUnit(0, _('MiB/s'));
-                this.tip_vals[0] = (this.tip_vals[0] / 1024).toPrecision(3);
+                this.tip_vals[0] = this._three(this.tip_vals[0] / 1024);
             } else {
                 setText(this.text_items[2], Style.netunits_gbytes());
                 setText(this.menu_items[1], _('GiB/s'));
                 this._setTipUnit(0, _('GiB/s'));
-                this.tip_vals[0] = (this.tip_vals[0] / 1048576).toPrecision(3);
+                this.tip_vals[0] = this._three(this.tip_vals[0] / 1048576);
             }
             if (this.tip_vals[2] < 1024) {
                 setText(this.text_items[5], Style.netunits_kbytes());
@@ -3184,12 +3257,12 @@ const Net = class SystemMonitor_Net extends ElementBase {
                 setText(this.text_items[5], Style.netunits_mbytes());
                 setText(this.menu_items[4], _('MiB/s'));
                 this._setTipUnit(2, _('MiB/s'));
-                this.tip_vals[2] = (this.tip_vals[2] / 1024).toPrecision(3);
+                this.tip_vals[2] = this._three(this.tip_vals[2] / 1024);
             } else {
                 setText(this.text_items[5], Style.netunits_gbytes());
                 setText(this.menu_items[4], _('GiB/s'));
                 this._setTipUnit(2, _('GiB/s'));
-                this.tip_vals[2] = (this.tip_vals[2] / 1048576).toPrecision(3);
+                this.tip_vals[2] = this._three(this.tip_vals[2] / 1048576);
             }
         }
 
@@ -3648,11 +3721,11 @@ const Fan = class SystemMonitor_Fan extends ElementBase {
             color_name: ['fan0']
         });
         this.sensors = check_sensors("fan");
-        this.rpm = 0;
+        this.rpm = '--';
         this.display_error = true;
         this.tip_format(_('rpm'));
 
-        this.menu_rpms = [0, 0];
+        this.menu_rpms = [-1, -1];
         this.menu_labels = ['', ''];
         this._busy = {};
 
@@ -4096,10 +4169,10 @@ const Gpu = class SystemMonitor_Gpu extends ElementBase {
         const Style = this.extension._Style;
         const Locale = this.extension._Locale;
         const unit = this.useGiB ? _('GiB') : _('MiB');
-        this._setTipUnit(1, "/ " + this.total + " " + unit);
+        this._setTipUnit(1, this.total ? "/ " + this.total + " " + unit : '');
         if (this.total === 0) {
             this.vals = [0, 0];
-            this.tip_vals = [0, 0];
+            this.tip_vals = [0, '--'];
         } else {
             // we subtract percentage from memory because we do not want memory to be
             // "accumulated" in the chart with utilization; these two measures should be
@@ -4107,10 +4180,14 @@ const Gpu = class SystemMonitor_Gpu extends ElementBase {
             this.vals = [this.percentage, this.mem / this.total * 100 - this.percentage];
             this.tip_vals = [Math.round(this.vals[0]), this.mem];
         }
+        // No answer (yet), or glxinfo, which knows no usage: 0 % would read as an
+        // idle GPU. A suspended one is idle.
+        if (!this._nvSuspendedCached && (this.total === 0 || this._gpuBackend === 'glx'))
+            this.tip_vals[0] = '--';
         setText(this.text_items[0], this.tip_vals[0].toString());
         setText(this.menu_items[0], this.tip_vals[0].toLocaleString(Locale));
 
-        const memText = Style.get('') !== '-compact'
+        const memText = this.total === 0 ? '--' : Style.get('') !== '-compact'
             ? this._pad(this.mem).toLocaleString(Locale) + '  /  ' + this._pad(this.total).toLocaleString(Locale)
             : this._pad(this.mem).toLocaleString(Locale) + '/' + this._pad(this.total).toLocaleString(Locale);
         setText(this.menu_items[3], memText);
@@ -4629,7 +4706,11 @@ export default class SystemMonitorExtension extends Extension {
                 this._Style = null;
             }
 
-            const attached = Boolean(this.__sm?.tray?.get_parent());
+            // Not get_parent(): a panel button always sits in its container.
+            // Before _enableFinish() PanelHost does not know the tray, so a
+            // disable() during the build has to destroy it and the elements.
+            const attached = Boolean(this.__sm) &&
+                PanelHost.getStatusItem('system-monitor') === this.__sm.tray;
             if (this.__sm) {
                 for (let eltName in this.__sm.elts) {
                     try {

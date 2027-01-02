@@ -5,6 +5,7 @@ import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
 import Meta from 'gi://Meta';
 import Shell from 'gi://Shell';
+import * as Layout from 'resource:///org/gnome/shell/ui/layout.js';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import * as PanelMenu from 'resource:///org/gnome/shell/ui/panelMenu.js';
 import { Extension } from 'resource:///org/gnome/shell/extensions/extension.js';
@@ -33,7 +34,15 @@ const NotificationWidget = GObject.registerClass(
                 vertical: false,
                 opacity: 0,
                 visible: false,
+                x_expand: true,
+                y_expand: true,
+                x_align: Clutter.ActorAlign.END,
+                y_align: Clutter.ActorAlign.START,
             });
+            // Placed by layout: uiGroup is NO_LAYOUT, so reading this.width
+            // lists the widget for relayout again, and one destroyed in that
+            // frame warns "Spurious clutter_actor_allocate"
+            this.add_constraint(new Layout.MonitorConstraint({primary: true}));
 
             this._icon = new St.Icon({
                 icon_name: 'changes-prevent-symbolic',
@@ -59,9 +68,6 @@ const NotificationWidget = GObject.registerClass(
         showNotification(iconName, text) {
             if (this._isDestroyed)
                 return;
-            this._icon.icon_name = iconName;
-            this._label.text = text;
-
             if (this._timeoutId) {
                 GLib.source_remove(this._timeoutId);
                 this._timeoutId = 0;
@@ -73,20 +79,22 @@ const NotificationWidget = GObject.registerClass(
             this.remove_all_transitions();
 
             this.opacity = 0;
+            // Show before the new text: show() after it lists the widget twice
             this.show();
+            this._icon.icon_name = iconName;
+            this._label.text = text;
 
             this._idleId = GLib.idle_add(GLib.PRIORITY_DEFAULT, () => {
                 this._idleId = 0;
                 if (this._isDestroyed)
                     return GLib.SOURCE_REMOVE;
-                const mon = Main.layoutManager.primaryMonitor;
-                if (!mon) {
+                if (!Main.layoutManager.primaryMonitor) {
                     this.hide();
                     return GLib.SOURCE_REMOVE;
                 }
-                const x = mon.x + mon.width - this.width - 20;
-                const y = mon.y + Main.panel.height + 20;
-                this.set_position(x, y);
+                // Right to left, END is the left edge: inset the other way
+                const inset = this.get_text_direction() === Clutter.TextDirection.RTL ? 20 : -20;
+                this.set_translation(inset, Main.panel.height + 20, 0);
 
                 this.ease({
                     opacity: 255,
@@ -452,14 +460,14 @@ export default class CapsNumTouchpadExtension extends Extension {
                 PanelHost.removeStatusItem('capsnum-indicator');
             } catch (_) {}
             try {
-                if (!this._capsnumIndicator._isDestroyed && !this._capsnumIndicator.is_finalized?.())
+                if (!this._capsnumIndicator._isDestroyed)
                     this._capsnumIndicator.destroy();
             } catch (_) {}
             this._capsnumIndicator = null;
         }
         if (this._notification) {
             try {
-                if (!this._notification._isDestroyed && !this._notification.is_finalized?.())
+                if (!this._notification._isDestroyed)
                     this._notification.destroy();
             } catch (_) {}
             this._notification = null;

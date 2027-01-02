@@ -138,7 +138,9 @@ export default class AlienwareSuitePreferences extends ExtensionPreferences {
         const aboutGroup = new Adw.PreferencesGroup({title: _('About')});
         const aboutRow = new Adw.ActionRow({
             title: _('Alienware Suite'),
-            subtitle: `${this.metadata.uuid} · v${this.metadata.version}`,
+            // metadata.json has no "version": with one, extensions.gnome.org
+            // offers an update for a UUID it does not host, at every login
+            subtitle: `${this.metadata.uuid} · v${this.metadata['version-name']}`,
         });
         const aboutIcon = new Gtk.Image({
             icon_name: 'help-about-symbolic',

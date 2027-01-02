@@ -6,16 +6,24 @@ const path = 'modules/alienware-topbar@hsx2coder/subsystems/widgets/clipboard/ex
 const source = new TextDecoder().decode(GLib.file_get_contents(path)[1]);
 const fields = ['_entryItem', 'favoritesSeparator', 'historySeparator', 'clearMenuItem', 'emptyStateSection'];
 
-async function fixture(cache = []) {
+async function fixture(cache = [], settingValues = {}) {
     const invalid = [], disconnected = [], cancelled = [], reads = [], listeners = [];
-    const writes = [], timers = new Map();
+    const writes = [], timers = new Map(), intervals = new Map(), bindings = new Set();
+    let settingsChanged = null;
     class Actor {
         constructor() {
             this.handlers = new Map();
             this.children = [];
             this.destroyed = false;
             this.actor = this;
+            this.visible = true;
+            this.styles = new Set();
         }
+
+        add_style_class_name(name) { this.styles.add(name); }
+        remove_style_class_name(name) { this.styles.delete(name); }
+        has_style_class_name(name) { return this.styles.has(name); }
+        destroy_all_children() {}
 
         connect(signal, fn) {
             if (!this.handlers.has(signal))
@@ -37,9 +45,15 @@ async function fixture(cache = []) {
             invalid.push('disconnect unknown id');
         }
 
-        add_child(child) { this.children.push(child); }
-        insert_child_at_index(child, i) { this.children.splice(i, 0, child); }
+        add_child(child) { this.children.push(child); child.parent = this; }
+        insert_child_at_index(child, i) { this.children.splice(i, 0, child); child.parent = this; }
+        remove_child(child) { this.children.splice(this.children.indexOf(child), 1); child.parent = null; }
+        get_parent() { return this.parent ?? null; }
+        contains(child) { return this.children.includes(child); }
+        _getMenuItems() { return []; }
+        disconnectObject() {}
         get_clutter_text() { return this; }
+        set_text(text) { this.texts = [...this.texts ?? [], text]; }
 
         // GJS can log a critical without throwing. Record it outside the
         // indicator so that catch (_) {} cannot hide the invalid operation.
@@ -67,17 +81,40 @@ async function fixture(cache = []) {
             this.menu.addMenuItem = item => this.menu.box.add_child(item);
         }
     }
+    class Switch extends Actor {
+        constructor(_label, state) {
+            super();
+            this.state = state;
+        }
+
+        toggle() {
+            this.state = !this.state;
+            for (const fn of this.handlers.get('toggled') ?? [])
+                fn(this);
+        }
+
+        setToggleState(state) { this.state = state; }
+    }
     class Registry {
         read() { return cache; }
         write(entries) { writes.push(entries); }
     }
     const mocks = {
-        Shell: {Global: {get: () => ({display: {focusWindow: null}})}},
+        Shell: {Global: {get: () => ({display: {focusWindow: null}})}, ActionMode: {}},
         setTimeout: fn => { timers.set(42, fn); return 42; },
+        setInterval: fn => { intervals.set(43, fn); return 43; },
+        clearInterval: id => intervals.delete(id),
         GObject: {registerClass: (_meta, cls) => cls}, PanelMenu: {Button},
-        Clutter: {Actor, ActorAlign: {}}, Main: {uiGroup: new Actor()}, Registry, DialogManager: Actor,
+        PrefsFields: new Proxy({}, {get: (_target, key) => key}),
+        Meta: {KeyBindingFlags: {}},
+        Clutter: {Actor, ActorAlign: {}}, Registry, DialogManager: Actor,
+        Main: {uiGroup: new Actor(), wm: {
+            addKeybinding: name => bindings.add(name),
+            removeKeybinding: name => bindings.delete(name),
+        }},
         PopupMenu: {PopupBaseMenuItem: Actor, PopupSeparatorMenuItem: Actor, PopupMenuItem: Actor,
-            PopupMenuSection: Actor, PopupSwitchMenuItem: Actor, arrowIcon: () => new Actor()},
+            PopupMenuSection: Actor, PopupSwitchMenuItem: Switch, arrowIcon: () => new Actor(),
+            Ornament: {DOT: 1}},
         St: {Entry: Actor, ScrollView: Actor, BoxLayout: Actor, Button: Actor, Icon: Actor, Label: Actor,
             Bin: Actor, Side: {}, ClipboardType: {}},
         _: s => s, clearTimeout: id => { cancelled.push(id); timers.delete(id); },
@@ -85,20 +122,46 @@ async function fixture(cache = []) {
     const body = source.slice(source.indexOf('const CLIPBOARD_TYPE'), source.indexOf('export default class')) +
         source.slice(source.indexOf('const ClipboardIndicator ='));
     const Indicator = new Function(...Object.keys(mocks), `${body}\nreturn ClipboardIndicator;`)(...Object.values(mocks));
-    const indicator = new Indicator();
-    Object.assign(indicator, {
-        _createHistoryLabel() {}, _loadSettings() {}, _updateTopbarLayout() {},
-        _setupListener() { listeners.push('selection'); },
-        _setupHistoryIntervalClearing() { listeners.push('timer'); }, _unbindShortcuts() {},
-        _removeHistoryLabel() {}, _destroyNotifSource() {}, _closeImagePreview() {}, _keepFilesOfClosingApp() {},
-    });
-    const signals = {disconnect: id => disconnected.push(id)};
-    indicator._init({settings: signals});
+    const signals = {
+        connect: (_name, fn) => { settingsChanged = fn; return 7; },
+        disconnect: id => disconnected.push(id),
+        get_boolean: key => settingValues[key] ?? false,
+        get_int: key => settingValues[key] ?? 0,
+        set_int: (key, value) => { settingValues[key] = value; },
+        get_strv: () => [],
+    };
+    // Every call shares one evaluation of the module, like a re-enable in one
+    // Shell session does.
+    const construct = () => {
+        const instance = new Indicator();
+        Object.assign(instance, {
+            _createHistoryLabel() {}, _updateTopbarLayout() {},
+            _setupListener() { listeners.push('selection'); },
+            _setupHistoryIntervalClearing() { listeners.push('timer'); },
+            _removeHistoryLabel() {}, _destroyNotifSource() {}, _closeImagePreview() {},
+            _keepFilesOfClosingApp() {},
+        });
+        instance._init({settings: signals});
+        return instance;
+    };
+    const rebuild = async () => {
+        const next = construct();
+        await Promise.resolve();
+        await Promise.resolve();
+        return next;
+    };
+    const indicator = construct();
+    const changeSettings = values => {
+        Object.assign(settingValues, values);
+        return settingsChanged();
+    };
+    const common = {indicator, listeners, invalid, disconnected, timers, intervals, bindings,
+        writes, changeSettings, rebuild};
     // Flush the empty registry and _buildMenu().then() before ordinary teardown.
     await Promise.resolve();
     await Promise.resolve();
     if (!Array.isArray(cache))
-        return {indicator, listeners, invalid};
+        return common;
     indicator._settingsChangedId = 7;
     indicator.selection = signals;
     indicator._selectionOwnerChangedId = 8;
@@ -109,8 +172,88 @@ async function fixture(cache = []) {
         actor.name = key;
         return actor;
     });
-    return {indicator, menuActors, invalid, disconnected, cancelled, reads, writes, timers};
+    return {...common, menuActors, cancelled, reads};
 }
+
+// A registry read that stays pending until the test resolves it.
+async function buildingFixture(settingValues) {
+    let resolve;
+    const pending = new Promise(done => { resolve = done; });
+    const t = await fixture(pending, settingValues);
+    t.finishBuild = async () => {
+        resolve([]);
+        await pending;
+        await Promise.resolve();
+        await Promise.resolve();
+    };
+    return t;
+}
+
+// The two menu sections as GNOME's PopupMenuSection behaves for moving items.
+function menuSections(indicator) {
+    const section = () => {
+        const box = {
+            children: [],
+            remove_child(child) {
+                this.children.splice(this.children.indexOf(child), 1);
+                child.parent = null;
+            },
+        };
+        return {
+            box,
+            _getMenuItems: () => [...box.children],
+            disconnectObject() {},
+            addMenuItem(item, position) {
+                box.children.splice(position, 0, item);
+                item.parent = box;
+            },
+            moveMenuItem(item, position) {
+                box.remove_child(item);
+                this.addMenuItem(item, position);
+            },
+        };
+    };
+    indicator.historySection = section();
+    indicator.favoritesSection = section();
+}
+
+// Items are added oldest first, as the indicator keeps them.
+function menuItems(indicator, names) {
+    const destroyed = [];
+    const items = names.map(name => {
+        const item = {
+            entry: {name, favorite: false, isFavorite() { return this.favorite; }, isImage: () => false},
+            clipContents: name,
+            currentlySelected: false,
+            radioGroup: indicator.clipItemsRadioGroup,
+            active: false,
+            menu: {close() {}},
+            get actor() { return this; },
+            get_parent() { return this.parent; },
+            disconnectObject() {},
+            setOrnament() {},
+            destroy() { destroyed.push(name); },
+        };
+        indicator.clipItemsRadioGroup.push(item);
+        indicator.historySection.addMenuItem(item, 0);
+        return item;
+    });
+    return {items, destroyed};
+}
+
+const names = list => list.map(item => item.entry.name).join();
+
+const privateView = i => JSON.stringify({
+    switch: i.privateModeMenuItem.state,
+    style: i.hbox.has_style_class_name('private-mode'),
+    history: i.scrollViewMenuSection.actor.visible,
+    favorites: i.scrollViewFavoritesMenuSection.actor.visible,
+    topbar: i._buttonText.texts?.at(-1),
+});
+const hidden = JSON.stringify({switch: true, style: true, history: false, favorites: false,
+    topbar: '...'});
+
+const textEntry = text => ({isText: () => true, isImage: () => false, getStringValue: () => text});
 
 function mockRefresh(t) {
     const events = [];
@@ -240,6 +383,136 @@ export function run({assert, assertEqual}) {
             t.menuActors[4].dispose();
             t.indicator.dispose();
             cleaned(t);
+        }],
+        ['unit: activating an item with paste-on-select moves it first without destroying it', async () => {
+            const t = await fixture([], {PASTE_ON_SELECT: true, MOVE_ITEM_FIRST: true,
+                OPEN_AT_CURSOR: true});
+            const i = t.indicator;
+            menuSections(i);
+            const {items: [oldest], destroyed} = menuItems(i, ['a', 'b', 'c']);
+            i._showElements = () => {};
+            i._addEntry = () => {}; // a rebuild must show up as the destroy below
+            t.writes.length = 0;
+            i._onMenuItemSelectedAndMenuClose(oldest, false);
+            assertEqual(destroyed.join(), '', 'the emitting item was destroyed in its own activate');
+            assertEqual(names(i.clipItemsRadioGroup), 'b,c,a', 'history order, newest last');
+            assertEqual(names(i.historySection._getMenuItems()), 'a,c,b', 'menu order, newest first');
+            assertEqual(i._getCurrentlySelectedItem(), oldest, 'selection stays on the activated item');
+            assertEqual(t.writes.map(w => w.map(e => e.name).join()).join('|'), 'b,c,a', 'one write');
+            i.dispose();
+        }],
+        ['unit: pin and unpin hand the same item to the other section', async () => {
+            const t = await fixture([]);
+            const i = t.indicator;
+            menuSections(i);
+            const {items: [, b], destroyed} = menuItems(i, ['a', 'b', 'c']);
+            i._showElements = () => {};
+            i._addEntry = () => {}; // a rebuild must show up as the destroy below
+            i._favoriteToggle(b);
+            assertEqual(destroyed.join(), '', 'destroyed inside its own pin button emission');
+            assertEqual(names(i.favoritesSection._getMenuItems()), 'b');
+            assertEqual(names(i.historySection._getMenuItems()), 'c,a');
+            i._favoriteToggle(b);
+            assertEqual(names(i.favoritesSection._getMenuItems()), '');
+            assertEqual(names(i.historySection._getMenuItems()), 'b,c,a');
+            assertEqual(names(i.clipItemsRadioGroup), 'a,c,b');
+            i.dispose();
+        }],
+        ['unit: shortcuts and settings wait for the menu, then use the current settings', async () => {
+            const t = await buildingFixture({ENABLE_KEYBINDING: true});
+            assertEqual(t.bindings.size, 0, 'shortcut reachable before the menu exists');
+            await t.changeSettings({HISTORY_SIZE: 5});
+            assertEqual(t.writes.length, 0, 'settings change acted on a menu that is not there');
+            await t.finishBuild();
+            assertEqual(t.bindings.size, 5, 'shortcuts bound once the menu is ready');
+            t.indicator.dispose();
+            assertEqual(t.bindings.size, 0, 'shortcuts released');
+        }],
+        ['unit: shortcuts disabled during the build are never bound', async () => {
+            const t = await buildingFixture({ENABLE_KEYBINDING: true});
+            await t.changeSettings({ENABLE_KEYBINDING: false});
+            await t.finishBuild();
+            assertEqual(t.bindings.size, 0);
+            t.indicator.dispose();
+        }],
+        ['unit: disable during the build leaves no shortcut, signal, listener or timer', async () => {
+            const t = await buildingFixture({ENABLE_KEYBINDING: true, CLEAR_HISTORY_ON_INTERVAL: true});
+            t.indicator.dispose();
+            await t.finishBuild();
+            assertEqual(t.bindings.size, 0);
+            assertEqual(t.disconnected.join(), '7', 'settings signal released');
+            assertEqual(t.listeners.length, 0);
+            assertEqual(t.timers.size + t.intervals.size, 0);
+        }],
+        ['unit: Shell disposing the menu releases the shortcuts of the living indicator', async () => {
+            const t = await fixture([], {ENABLE_KEYBINDING: true});
+            assertEqual(t.bindings.size, 5);
+            t.indicator.menu.box.dispose();
+            assertEqual(t.bindings.size, 0, 'a shortcut can still reach the disposed menu');
+            t.indicator.dispose();
+        }],
+        ['unit: a menu rebuilt in private mode hides the history again', async () => {
+            const settings = {SHOW_PRIVATE_MODE: true, TOPBAR_DISPLAY_MODE_ID: 1,
+                TOPBAR_PREVIEW_SIZE: 20};
+            const t = await fixture([textEntry('kept')], settings);
+            t.indicator.privateModeMenuItem.toggle();
+            assertEqual(privateView(t.indicator), hidden, 'switched on by hand');
+            t.indicator.dispose(); // lock or disable
+            const next = await t.rebuild();
+            assertEqual(privateView(next), hidden, 'after the rebuild');
+
+            // nothing was copied since, so the top bar gets the selected entry back
+            next._ensureHistoryBuilt = next._showElements = () => {};
+            next.clipItemsRadioGroup.push({currentlySelected: true, entry: textEntry('kept')});
+            next.privateModeMenuItem.toggle();
+            assertEqual(privateView(next), JSON.stringify({switch: false, style: false,
+                history: true, favorites: true, topbar: 'kept'}), 'switched off after the rebuild');
+            next.dispose();
+        }],
+        ['unit: a rebuilt menu with empty history still marks the button private', async () => {
+            const settings = {SHOW_PRIVATE_MODE: true, TOPBAR_DISPLAY_MODE_ID: 1};
+            const t = await fixture([], settings);
+            t.indicator.privateModeMenuItem.toggle();
+            t.indicator.dispose();
+            const next = await t.rebuild();
+            assertEqual(privateView(next), hidden);
+            next.dispose();
+        }],
+        ['unit: private mode ends when its switch was hidden while there was no menu', async () => {
+            const settings = {SHOW_PRIVATE_MODE: true};
+            const t = await fixture([], settings);
+            t.indicator.privateModeMenuItem.toggle();
+            t.indicator.dispose();
+            settings.SHOW_PRIVATE_MODE = false;
+            const next = await t.rebuild();
+            assertEqual(next.privateModeMenuItem.state, false, 'no way left to switch it off');
+            assert(next.scrollViewMenuSection.actor.visible, 'history stays hidden');
+            assert(!next.hbox.has_style_class_name('private-mode'));
+            next.dispose();
+        }],
+        ['unit: countdown runs only while the built menu is open', async () => {
+            const next = Math.ceil(Date.now() / 1000) + 90;
+            const t = await buildingFixture({CLEAR_HISTORY_ON_INTERVAL: true, NEXT_HISTORY_CLEAR: next});
+            const i = t.indicator;
+            const toggle = open => i.menu.handlers.get('open-state-changed')[0](i.menu, open);
+            toggle(true);
+            i._updateIntervalTimer();
+            assertEqual(t.intervals.size, 0, 'tick scheduled before the countdown label exists');
+            toggle(false);
+            await t.finishBuild();
+            toggle(true);
+            assertEqual(t.intervals.size, 1, 'open menu must tick');
+            assert(/^1m \d+s$/.test(i.timerLabel.texts.at(-1)), 'label shows the time left');
+            toggle(false);
+            assertEqual(t.intervals.size, 0, 'closed menu must not tick');
+            const label = i.timerLabel, painted = label.texts.length;
+            i.menu.box.dispose();
+            i.clearMenuItem?.dispose();
+            i._updateIntervalTimer();
+            i._startTimerLabelInterval();
+            assertEqual(label.texts.length, painted, 'painted a disposed label');
+            assertEqual(t.intervals.size, 0);
+            i.dispose();
         }],
     ];
 }

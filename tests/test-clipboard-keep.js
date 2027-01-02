@@ -28,6 +28,101 @@ function methods(rel, names, globals) {
     return new Function(...Object.keys(globals), `return {${bodies.join(',\n').replaceAll('this.#', 'this._')}};`)(...Object.values(globals));
 }
 
+// writeEntryFile() against an in-memory disk whose cache folder is not there yet.
+function imageStore() {
+    const t = {folders: 0, writes: 0, errors: 0, stored: false};
+    t.registry = {
+        ...methods(REGISTRY, ['writeEntryFile'], {
+            GLib: {PRIORITY_DEFAULT: 0, mkdir_with_parents: () => t.folders++},
+            Gio: {
+                FileCreateFlags: {},
+                file_new_for_path: () => ({create_async: (...args) => {
+                    args.at(-1)({create_finish: () => {
+                        if (!t.folders)
+                            throw new Error('Error opening file');
+                        t.writes++;
+                    }}, null);
+                }}),
+            },
+            writeBytesAndClose: (_stream, _bytes, done) => done(true),
+            console: {error: () => t.errors++},
+        }),
+        REGISTRY_DIR: '/cache/clipboard',
+        _entryFileExists: () => t.stored,
+        getEntryFilename: () => '/cache/clipboard/1',
+    };
+    return t;
+}
+
+const PNG = [137, 80, 78, 71];
+
+// Registry and ClipboardEntry as they are, on a disk held in memory. `fail` is
+// 'write', 'short' or 'close'; with `held` a write waits until it is run.
+function disk() {
+    const t = {files: new Map(), reads: 0, errors: 0, fail: null, held: null};
+    const stream = path => {
+            let data;
+            // as GIO does it: a new file is written in place, so part of it stays
+            const created = !t.files.has(path);
+            if (created)
+                t.files.set(path, new Uint8Array());
+            return {
+                write_bytes_async: (bytes, _priority, _cancellable, done) => {
+                    data = bytes.get_data().slice();
+                    if (created)
+                        t.files.set(path, data.slice(0, 2));
+                    const finish = () => done({write_bytes_finish: () => {
+                        if (t.fail === 'write')
+                            throw new Error('No space left on device');
+                        return data.length - (t.fail === 'short' ? 1 : 0);
+                    }}, null);
+                    if (t.held)
+                        t.held.push(finish);
+                    else
+                        finish();
+                },
+                close: cancellable => {
+                    if (t.fail === 'close' || cancellable.cancelled)
+                        throw new Error('not closed');
+                    t.files.set(path, data);
+                },
+            };
+    };
+    const file = path => ({
+        // answers later, so two calls can both find no file
+        create_async: (...args) => Promise.resolve().then(() => args.at(-1)({create_finish: () => {
+            if (t.files.has(path))
+                throw new GLib.Error(Gio.IOErrorEnum, Gio.IOErrorEnum.EXISTS, 'File exists');
+            return stream(path);
+        }}, null)),
+        delete: () => {
+            if (!t.files.delete(path))
+                throw new Error('No such file');
+        },
+        load_bytes: () => {
+            t.reads++;
+            if (!t.files.has(path))
+                throw new Error('No such file');
+            return [GLib.Bytes.new(t.files.get(path)), null];
+        },
+        delete_async: () => t.files.delete(path),
+    });
+    const src = readText(REGISTRY);
+    const code = src.slice(src.indexOf('function writeBytesAndClose')).replaceAll('export ', '');
+    const {Registry, ClipboardEntry} = new Function('GLib', 'Gio', 'FileTest', 'console',
+        `${code}\nreturn {Registry, ClipboardEntry};`)(
+        {Bytes: GLib.Bytes, PRIORITY_DEFAULT: 0, get_user_cache_dir: () => '/cache',
+            mkdir_with_parents() {}, file_test: path => t.files.has(path)},
+        {File: {new_for_path: file}, file_new_for_path: file, FileCreateFlags: {},
+            IOErrorEnum: Gio.IOErrorEnum,
+            Cancellable: class { cancel() { this.cancelled = true; } }},
+        {EXISTS: 1}, {error: () => t.errors++});
+    t.registry = new Registry({settings: {}, uuid: 'clipboard'});
+    t.image = (last = null, favorite = false) =>
+        new ClipboardEntry('image/png', new Uint8Array(last === null ? PNG : [...PNG, last]), favorite);
+    return t;
+}
+
 function indicator(history) {
     const timers = new Map();
     let nextId = 1;
@@ -474,26 +569,22 @@ export function run({assert, assertEqual}) {
             assertEqual(t.deletedFiles, 1, 'deleted');
         }],
         ['an image that cannot be read is not saved as an empty file', async () => {
-            let writes = 0;
-            const registry = {
-                ...methods(REGISTRY, ['writeEntryFile'], {
-                    GLib,
-                    Gio: {
-                        FileCreateFlags: {},
-                        file_new_for_path: () => ({replace_async: (...args) => {
-                            writes++;
-                            args.at(-1)({replace_finish: () => ({})}, null);
-                        }}),
-                    },
-                    writeBytesAndClose: (_stream, _bytes, done) => done(),
-                }),
-                _entryFileExists: () => false,
-                getEntryFilename: () => '/x/1',
-            };
-            await registry.writeEntryFile({asBytes: () => new GLib.Bytes(new Uint8Array())});
-            assertEqual(writes, 0, 'empty');
-            await registry.writeEntryFile({asBytes: () => new GLib.Bytes(new Uint8Array([1]))});
-            assertEqual(writes, 1, 'with data');
+            const t = imageStore();
+            await t.registry.writeEntryFile({asBytes: () => new GLib.Bytes(new Uint8Array())});
+            assertEqual(t.writes, 0, 'empty');
+            assertEqual(t.folders, 0, 'no folder made for nothing');
+            await t.registry.writeEntryFile({asBytes: () => new GLib.Bytes(new Uint8Array([1])), keepOnDisk() {}});
+            assertEqual(t.writes, 1, 'with data');
+        }],
+        ['unit: the first image on a fresh cache folder is written', async () => {
+            const t = imageStore();
+            const entry = {asBytes: () => new GLib.Bytes(new Uint8Array([1])), keepOnDisk() {}};
+            await t.registry.writeEntryFile(entry);
+            assertEqual(t.errors, 0, 'no error');
+            assertEqual(t.writes, 1, 'written');
+            t.stored = true;
+            await t.registry.writeEntryFile(entry);
+            assertEqual(t.folders, 1, 'no folder made for a file that is there');
         }],
         ['Cancel on the copy notification goes back one copy', async () => {
             const t = clipboardUser();
@@ -666,6 +757,91 @@ export function run({assert, assertEqual}) {
             const src = readText(HELPER);
             assert(src.includes("activate_action('consumeCut'"), 'asks the extension');
             assert(!/clipboard\.(set_text|clear)\(/i.test(src), 'no direct clipboard write');
+        }],
+        ['unit: an image leaves memory once its file is written, and every use reads it again', async () => {
+            const t = disk();
+            const entry = t.image();
+            await t.registry.writeEntryFile(entry);
+            const name = entry.getStringValue();
+            assertEqual(t.reads, 0, 'its name needs no read');
+            assertEqual(entry.asBytes().get_data().join(), PNG.join(), 'the same bytes');
+            entry.asBytes();
+            assertEqual(t.reads, 2, 'not kept after a use');
+            // delete looks at the text after the file may be gone
+            t.files.clear();
+            assertEqual(entry.getStringValue(), name, 'still named');
+        }],
+        ['unit: a failed first write leaves no file, keeps the image, and the next write completes it', async () => {
+            for (const fail of ['write', 'short', 'close']) {
+                const t = disk();
+                const entry = t.image();
+                t.fail = fail;
+                await t.registry.writeEntryFile(entry);
+                assertEqual(t.files.size, 0, `no file after a failed ${fail}`);
+                assertEqual(entry.asBytes().get_data().join(), PNG.join(), `after a failed ${fail}`);
+                assertEqual(t.reads, 0, `held after a failed ${fail}`);
+                t.fail = null;
+                await t.registry.writeEntryFile(entry);
+                assertEqual([...t.files.values()].join(), PNG.join(), `complete after a failed ${fail}`);
+                entry.asBytes();
+                assertEqual(t.reads, 1, `dropped by the write after a failed ${fail}`);
+            }
+        }],
+        ['unit: of two writers at once only one writes, and the other says nothing', async () => {
+            for (const fail of [null, 'write']) {
+                const t = disk();
+                const entry = t.image();
+                t.held = [];
+                t.fail = fail;
+                const both = [t.registry.writeEntryFile(entry), t.registry.writeEntryFile(entry)];
+                for (let i = 0; i < 5; i++)
+                    await null;
+                assertEqual(t.held.length, 1, 'one writes');
+                assertEqual(t.files.size, 1, 'the other left its file alone');
+                assertEqual(t.errors, 0, 'nothing logged');
+                t.held.shift()();
+                await Promise.all(both);
+                assertEqual([...t.files.values()].join(), fail ? '' : PNG.join(), `file, fail=${fail}`);
+                assertEqual(entry.asBytes().get_data().join(), PNG.join(), `image, fail=${fail}`);
+            }
+        }],
+        ['unit: asking again while an image is being written keeps it in memory', async () => {
+            const t = disk();
+            const entry = t.image();
+            t.held = [];
+            const first = t.registry.writeEntryFile(entry);
+            await t.registry.writeEntryFile(entry);
+            entry.asBytes();
+            assertEqual(t.reads, 0, 'the file is not complete yet');
+            t.held.shift()();
+            await first;
+            entry.asBytes();
+            assertEqual(t.reads, 1, 'complete');
+        }],
+        ['unit: a pinned image outlives "clear history" and can still be put on the clipboard', async () => {
+            const t = disk();
+            const pinned = t.image(1, true);
+            const other = t.image(2, false);
+            await t.registry.writeEntryFile(pinned);
+            await t.registry.writeEntryFile(other);
+            const sent = [];
+            const group = [pinned, other].map(entry => ({entry, currentlySelected: false, destroy() {}}));
+            const self = {
+                ...methods(TOPBAR, ['_clearHistory', '_removeEntry', '_updateClipboard'],
+                    {KEEP_SELECTED_ON_CLEAR: false, NOTIFY_ON_CLEAR: false, CLIPBOARD_TYPE: 1}),
+                registry: t.registry,
+                clipItemsRadioGroup: [...group],
+                historySection: {_getMenuItems: () => [group[1]]},
+                extension: {clipboard: {set_content: (_type, mime, bytes) =>
+                    sent.push(`${mime} ${bytes.get_data().join()}`)}},
+                _ensureHistoryBuilt() {}, _updateCache() {}, _showElements() {}, _updateIndicatorContent() {},
+            };
+            self._clearHistory();
+            assertEqual(self.clipItemsRadioGroup.length, 1, 'only the pinned one is left');
+            assertEqual(t.files.size, 1, 'and only its file');
+            self._updateClipboard(self.clipItemsRadioGroup[0].entry);
+            assertEqual(sent.join(), `image/png ${[...PNG, 1].join()}`, 'put on the clipboard');
+            assertEqual(t.reads, 1, 'from its file');
         }],
     ];
 }

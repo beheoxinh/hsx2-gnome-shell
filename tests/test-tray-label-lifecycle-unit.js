@@ -120,7 +120,8 @@ export function run({assert, assertEqual}) {
             const h = tooltip();
             h.fire();
             const label = h.tip._label;
-            assert(label.animated && label.position && label.measured === 2);
+            assert(label.animated && label.measured === 2);
+            assertEqual([label.translation_x, label.translation_y].join(), '10,32');
             h.rename();
             assertEqual(label.measured, 4);
             assertEqual(label.text, 'resolved name');

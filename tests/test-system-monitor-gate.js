@@ -35,6 +35,9 @@ function unitTimer(visible, {open = false, show = true} = {}) {
             sources.set(++next, {interval, callback});
             return next;
         },
+        timeout_add_seconds(priority, seconds, callback) {
+            return timers.timeout_add(priority, seconds * 1000, callback);
+        },
         Source: {remove(id) {
             if (!sources.delete(id)) throw new Error(`stale timer: ${id}`);
         }},

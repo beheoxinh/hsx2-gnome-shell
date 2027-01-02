@@ -39,6 +39,8 @@ const CLIPBOARD_MIMETYPES = [
 ];
 
 const INDICATOR_ICON = 'edit-paste-symbolic';
+// a suspend stops a timer's clock, not the wall clock: look at the deadline again this often
+const HISTORY_CHECK_MS = 60 * 1000;
 
 let DELAYED_SELECTION_TIMEOUT = 750;
 let MAX_REGISTRY_LENGTH       = 15;
@@ -172,6 +174,7 @@ const ClipboardIndicator = GObject.registerClass({
         if (this._destroyed)
             return;
         this._destroyed = true;
+        this._menuUnavailable = true;
         if (this._menuBox) {
             this._menuBox.disconnect(this._menuBoxDestroyId);
             this._menuBox = null;
@@ -227,7 +230,8 @@ const ClipboardIndicator = GObject.registerClass({
         // Shell can dispose the menu while the panel button is still alive.
         // Finish the read race even if its provider never answers; leave any
         // writes already queued in the registry alone.
-        this._menuDisposed = true;
+        this._menuUnavailable = true;
+        this._unbindShortcuts();
         this._refreshPending = false;
         this._abandonRead?.(null);
         this._abandonRead = null;
@@ -257,8 +261,12 @@ const ClipboardIndicator = GObject.registerClass({
         this._cursorActor = new Clutter.Actor({ opacity: 0, width: 1, height: 1 });
         Main.uiGroup.add_child(this._cursorActor);
 
+        // True until _buildMenu() is done, and again once Shell disposed the
+        // menu or the indicator is torn down.
+        this._menuUnavailable = true;
+
         this.menu.connect('open-state-changed', (menu, isOpen) => {
-            if (this._destroyed || this._menuDisposed)
+            if (this._destroyed)
                 return;
             if (!isOpen)
                 this.menu.sourceActor = this;
@@ -335,12 +343,15 @@ const ClipboardIndicator = GObject.registerClass({
         });
         this.dialogManager = new DialogManager();
         this._buildMenu().then(() => {
-            if (this._destroyed || this._menuDisposed) {
+            if (this._menuUnavailable) {
                 return;
             }
             this._updateTopbarLayout();
             this._setupListener();
             this._setupHistoryIntervalClearing(true);
+            // only now: every shortcut acts on the menu
+            if (ENABLE_KEYBINDING)
+                this._bindShortcuts();
         });
     }
 
@@ -414,9 +425,12 @@ const ClipboardIndicator = GObject.registerClass({
 
     async _buildMenu () {
         const clipHistory = await this._getCache();
-        if (this._destroyed || this._menuDisposed) {
+        // torn down, or Shell disposed the menu, while the registry was read
+        if (!this._menuBox) {
             return;
         }
+        // settings changed meanwhile were ignored: there was no menu to update
+        this._fetchSettings();
         let lastIdx = clipHistory.length - 1;
 
         /* This create the search entry, which is add to a menuItem.
@@ -446,7 +460,7 @@ const ClipboardIndicator = GObject.registerClass({
         this._entryItem.add_child(this.searchEntry);
 
         this.menu.connect('open-state-changed', (self, open) => {
-            if (this._destroyed || this._menuDisposed)
+            if (this._menuUnavailable)
                 return;
             if (open)
                 this._ensureHistoryBuilt();
@@ -455,7 +469,7 @@ const ClipboardIndicator = GObject.registerClass({
             if (this._setFocusOnOpenTimeout) clearTimeout(this._setFocusOnOpenTimeout);
             this._setFocusOnOpenTimeout = setTimeout(() => {
                 this._setFocusOnOpenTimeout = null;
-                if (!open || this._destroyed || this._menuDisposed) return;
+                if (!open || this._menuUnavailable) return;
 
                 const item = this._focusItemOnOpen;
                 this._focusItemOnOpen = null;
@@ -514,7 +528,10 @@ const ClipboardIndicator = GObject.registerClass({
             this.menu.addMenuItem(this.scrollViewMenuSection);
         }
 
-        // Private mode switch
+        // Private mode switch. The mode outlives the menu, and the toggle may
+        // have been hidden while there was none to force it off.
+        if (!SHOW_PRIVATE_MODE)
+            PRIVATEMODE = false;
         this.privateModeMenuItem = new PopupMenu.PopupSwitchMenuItem(
             _("Private mode"), PRIVATEMODE, { reactive: true });
         this.privateModeMenuItem.connect('toggled',
@@ -595,12 +612,17 @@ const ClipboardIndicator = GObject.registerClass({
         this._historyBuilt = false;
         this._pendingHistory = clipHistory;
         this._pendingLastIdx = lastIdx;
-        if (lastIdx >= 0 && clipHistory[lastIdx])
+        // The mode outlives the menu, so a rebuilt one has to show it too: the
+        // switch's own handler does that (it leaves the history unbuilt).
+        if (PRIVATEMODE)
+            this._onPrivateModeSwitch();
+        else if (lastIdx >= 0 && clipHistory[lastIdx])
             this._updateIndicatorContent(clipHistory[lastIdx]);
+        this._menuUnavailable = false;
     }
 
     _ensureHistoryBuilt () {
-        if (this._historyBuilt || this._destroyed || this._menuDisposed)
+        if (this._historyBuilt)
             return;
         this._historyBuilt = true;
         const history = this._pendingHistory ?? [];
@@ -621,9 +643,6 @@ const ClipboardIndicator = GObject.registerClass({
     }
 
     _hideElements() {
-        if (this._destroyed || this._menuDisposed) {
-            return;
-        }
         if (this.menu.box.contains(this._entryItem)) this.menu.box.remove_child(this._entryItem);
         if (this.menu.box.contains(this.favoritesSeparator)) this.menu.box.remove_child(this.favoritesSeparator);
         if (this.menu.box.contains(this.historySeparator)) this.menu.box.remove_child(this.historySeparator);
@@ -633,7 +652,7 @@ const ClipboardIndicator = GObject.registerClass({
     }
 
     _showElements() {
-        if (this._destroyed || this._menuDisposed) {
+        if (this._menuUnavailable) {
             return;
         }
 
@@ -696,9 +715,6 @@ const ClipboardIndicator = GObject.registerClass({
     }
 
     _renderEmptyState () {
-        if (this._destroyed || this._menuDisposed) {
-            return;
-        }
         this._hideElements();
         this.menu.box.insert_child_at_index(this.emptyStateSection, 0);
     }
@@ -1083,6 +1099,9 @@ const ClipboardIndicator = GObject.registerClass({
     }
 
     _clearHistory (invokedAutomatically = false) {
+        // the clear timer and the confirm dialog can outlive the menu
+        if (this._menuUnavailable)
+            return;
         this._ensureHistoryBuilt();
         // Don't remove pinned items
         this.historySection._getMenuItems().forEach(mItem => {
@@ -1121,8 +1140,7 @@ const ClipboardIndicator = GObject.registerClass({
         menuItem.destroy();
         this.clipItemsRadioGroup.splice(itemIdx,1);
 
-        // Not when the entry only moves: it may not have read its image yet,
-        // and the file is the only copy then.
+        // Only a real removal ('delete', 'cancel') takes the image file with it.
         if (event && menuItem.entry.isImage()) {
             this.registry.deleteEntryFile(menuItem.entry);
         }
@@ -1132,8 +1150,6 @@ const ClipboardIndicator = GObject.registerClass({
     }
 
     _removeOldestEntries () {
-        if (this._destroyed)
-            return;
         this._ensureHistoryBuilt();
         const group = this.clipItemsRadioGroup;
         let noFavCount = 0;
@@ -1335,7 +1351,7 @@ const ClipboardIndicator = GObject.registerClass({
     }
 
     async _refreshIndicator () {
-        if (PRIVATEMODE || this._destroyed || this._menuDisposed) return;
+        if (PRIVATEMODE || this._menuUnavailable) return;
 
         const focussedWindow = Shell.Global.get().display.focusWindow;
         if (isExcludedWindow(focussedWindow)) return; // Excluded app, do not.
@@ -1359,7 +1375,7 @@ const ClipboardIndicator = GObject.registerClass({
                     this._abandonRead = resolve;
                 }),
             ]);
-            if (this._destroyed || this._menuDisposed) {
+            if (this._menuUnavailable) {
                 return;
             }
 
@@ -1397,19 +1413,40 @@ const ClipboardIndicator = GObject.registerClass({
                 clearTimeout(this._abandonReadTimeout);
             this._abandonReadTimeout = this._abandonRead = null;
             this._refreshInProgress = false;
-            if (this._refreshPending && !this._destroyed && !this._menuDisposed) {
+            if (this._refreshPending && !this._menuUnavailable) {
                 this._refreshPending = false;
                 this._refreshIndicator();
             }
         }
     }
 
+    // Makes the item the newest one. It is moved, never rebuilt: this runs
+    // inside the item's own 'activate' or pin button emission.
     _moveItemFirst (item) {
         if (this._destroyed)
             return;
-        this._removeEntry(item);
-        this._addEntry(item.entry, item.currentlySelected, false);
+        const group = this.clipItemsRadioGroup;
+        group.splice(group.indexOf(item), 1);
+        group.push(item);
+
+        const favorite = item.entry.isFavorite();
+        const section = favorite ? this.favoritesSection : this.historySection;
+        const other = favorite ? this.historySection : this.favoritesSection;
+        if (item.actor.get_parent() === other.box) {
+            // pinned or unpinned: hand the item and its signals to the other section
+            item.active = false;
+            item.disconnectObject(other);
+            other.disconnectObject(item);
+            other.box.remove_child(item.actor);
+            section.addMenuItem(item, 0);
+        } else {
+            section.moveMenuItem(item, 0);
+        }
+
+        if (item.currentlySelected)
+            this._updateIndicatorContent(item.entry);
         this._updateCache();
+        this._showElements();
     }
 
     _findItem (text) {
@@ -1490,7 +1527,7 @@ const ClipboardIndicator = GObject.registerClass({
                 this._timerIntervalId = null;
             }
             
-            const timeoutMs = Math.min(Math.max(1000, (NEXT_HISTORY_CLEAR - currentTime) * 1000), 0x7fffffff);
+            const timeoutMs = Math.min(Math.max(1000, (NEXT_HISTORY_CLEAR - currentTime) * 1000), HISTORY_CHECK_MS);
             this._historyClearTimeoutId = setTimeout(() => {
                 this._historyClearTimeoutId = null;
                 if (this._destroyed) return;
@@ -1536,7 +1573,7 @@ const ClipboardIndicator = GObject.registerClass({
 
         const currentTime = Math.ceil(new Date().getTime() / 1000);
         NEXT_HISTORY_CLEAR = currentTime + CLEAR_HISTORY_INTERVAL * 60;
-        const timeoutMs = Math.min(Math.max(1000, (NEXT_HISTORY_CLEAR - currentTime) * 1000), 0x7fffffff);
+        const timeoutMs = Math.min(Math.max(1000, (NEXT_HISTORY_CLEAR - currentTime) * 1000), HISTORY_CHECK_MS);
 
         this.extension.settings.set_int(PrefsFields.NEXT_HISTORY_CLEAR, NEXT_HISTORY_CLEAR);
 
@@ -1570,7 +1607,7 @@ const ClipboardIndicator = GObject.registerClass({
     // The 1 s tick only repaints the countdown label, which is visible only
     // while the menu is open. The clear timeout is separate and always runs.
     _startTimerLabelInterval() {
-        if (this._destroyed || this._menuDisposed || !this._menuOpen ||
+        if (this._menuUnavailable || !this._menuOpen ||
             !CLEAR_HISTORY_ON_INTERVAL || this._timerIntervalId)
             return;
         this._timerIntervalId = setInterval(() => this._updateIntervalTimer(), 1000);
@@ -1585,7 +1622,7 @@ const ClipboardIndicator = GObject.registerClass({
     }
 
     _updateIntervalTimer(skipFetch = false) {
-        if (this._destroyed || this._menuDisposed)
+        if (this._menuUnavailable)
             return;
         if (!skipFetch)
             this._fetchSettings();
@@ -1737,9 +1774,6 @@ const ClipboardIndicator = GObject.registerClass({
             this._onSettingsChange.bind(this));
 
         this._fetchSettings();
-
-        if (ENABLE_KEYBINDING)
-            this._bindShortcuts();
     }
 
     _fetchSettings () {
@@ -1786,6 +1820,8 @@ const ClipboardIndicator = GObject.registerClass({
     }
 
     async _onSettingsChange () {
+        if (this._menuUnavailable)
+            return;
         try {
             // Load the settings into variables
             this._fetchSettings();
@@ -1814,7 +1850,7 @@ const ClipboardIndicator = GObject.registerClass({
             this._updateTopbarLayout();
             const serial = this._clipboardSerial;
             const content = await this._getClipboardContent(false);
-            if (this._destroyed)
+            if (this._menuUnavailable)
                 return;
             // Only what the history knows: a copy made in private mode or in an
             // excluded app must not show up in the top bar. A newer clipboard

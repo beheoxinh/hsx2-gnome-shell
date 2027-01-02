@@ -7,6 +7,7 @@ import GLib from 'gi://GLib';
 import {isHelperCmdline, METRICS_HEADER, parseStatusFields} from '../lib/metrics.js';
 import {Thumbnails} from '../lib/filePicker/thumbnails.js';
 import {getGuardStats, logWarn} from '../lib/guard.js';
+import {resolveCaptureArgv} from '../modules/alienware-dash-to-panel@hsx2coder/visualizer/capture.js';
 
 function assert(cond, msg) {
     if (!cond)
@@ -28,6 +29,52 @@ function readText(rel) {
 
 // Shell imports are unavailable headlessly. Exercise the actual disable method
 // with independent panel actors, not just the primary panelBox.
+// The clipboard's clear timers on a fake clock. A suspend moves the wall clock
+// and stops the timers, which is what GLib timeouts do.
+function clearTimerWorld(source) {
+    const timers = new Map();
+    let wall = 1000000000, nextId = 1, clears = 0;
+    class Clock {
+        getTime() { return wall; }
+        static now() { return wall; }
+    }
+    const methods = ['_setupHistoryIntervalClearing', '_scheduleNextHistoryClear']
+        .map(name => source.match(new RegExp(`^    ${name}\\([^\\n]*\\{\\n[\\s\\S]*?^    \\}$`, 'm'))[0]);
+    const limit = source.match(/^const HISTORY_CHECK_MS = .*;$/m)?.[0] ?? '';
+    const self = new Function('Date', 'setTimeout', 'clearTimeout', 'clearInterval', 'PrefsFields', `
+        let CLEAR_HISTORY_ON_INTERVAL = true, CLEAR_HISTORY_INTERVAL = 60, NEXT_HISTORY_CLEAR = -1;
+        ${limit}
+        return {${methods.join(',\n')}};`)(
+        Clock,
+        (fn, ms) => { timers.set(nextId, {fn, left: ms}); return nextId++; },
+        id => timers.delete(id),
+        () => {},
+        {});
+    Object.assign(self, {
+        extension: {settings: {connect: () => 1, disconnect() {}, set_int() {}}},
+        _onHistoryIntervalClearSettingsChanged() {},
+        _fetchSettings() {},
+        _updateIntervalTimer() {},
+        _startTimerLabelInterval() {},
+        _stopTimerLabelInterval() {},
+        _clearHistory: () => clears++,
+    });
+    const awake = minutes => {
+        let left = minutes * 60000;
+        while (left > 0) {
+            const step = Math.min(left, 1000);
+            left -= step;
+            wall += step;
+            for (const [id, timer] of [...timers]) {
+                timer.left -= step;
+                if (timer.left <= 0 && timers.delete(id))
+                    timer.fn();
+            }
+        }
+    };
+    return {self, awake, suspend: minutes => { wall += minutes * 60000; }, clears: () => clears};
+}
+
 function checkPanelRecovery(source) {
     const method = source.match(/^    disable\(\) \{[\s\S]*?^    \}/m)?.[0];
     assert(method, 'missing suite disable()');
@@ -156,9 +203,26 @@ export function tests() {
             assert(isHelperCmdline('gjs /path/modules/alienware-desktop-enable-gnome@hsx2coder/app/ding.js -E'));
             assert(isHelperCmdline('gjs -m /path/tools/portal-picker/picker.js'));
             assert(isHelperCmdline('bash /path/gpu_reader.sh'));
+            // the recorder as the visualizer starts it; stdbuf execs it
+            for (const program of ['pw-record', 'parec']) {
+                const argv = resolveCaptureArgv(name => name === program);
+                assert(isHelperCmdline(argv.join(' ')), `counts the visualizer's ${program}`);
+            }
+            assert(!isHelperCmdline('pw-record --rate=48000 interview.wav'), "the user's own recording");
+            assert(!isHelperCmdline('parec --device=@DEFAULT_MONITOR@ --file-format=wav'), "the user's own recording");
             assert(!isHelperCmdline('gnome-shell --headless --no-x11 /path/liveWallpaper/renderer.js'));
             assert(!isHelperCmdline('/usr/bin/firefox --new-window'));
             assert(!isHelperCmdline(''));
+        }],
+
+        ['metadata: version-name only, so extensions.gnome.org has no version to compare', () => {
+            const metadata = JSON.parse(readText('metadata.json'));
+            assert(!Object.hasOwn(metadata, 'version'), 'an integer version brings a failed update at each login');
+            assert(metadata['version-name'], 'the About row shows it');
+            const read = [...readText('prefs.js').matchAll(/metadata(?:\.(\w+)|\[['"]([\w-]+)['"]\])/g)]
+                .map(m => m[1] ?? m[2]);
+            assert(read.includes('version-name'), 'the About row reads version-name');
+            assert(!read.includes('version'), 'prefs must not show an undefined version');
         }],
 
         ['guard: getGuardStats tracks totalErrors across logWarn calls', () => {
@@ -264,12 +328,31 @@ export function tests() {
                 'ElementBase updates this.colors[idx] instead of dead this.clutterColor');
 
             const clipSrc = readText('modules/alienware-topbar@hsx2coder/subsystems/widgets/clipboard/extension.js');
-            assert(clipSrc.includes('0x7fffffff') && clipSrc.includes('this._openDialogs'),
-                'ClipboardIndicator clamps 32-bit timeout and tracks open ModalDialogs');
+            assert(clipSrc.includes('this._openDialogs'), 'ClipboardIndicator tracks open ModalDialogs');
 
             const dbusUtilsSrc = readText('modules/alienware-topbar@hsx2coder/subsystems/appindicator/dbusUtils.js');
             assert(dbusUtilsSrc.includes('finally {\n        try {\n            inputStream.close_async'),
                 'AppIndicator dbusUtils closes /proc cmdline stream in finally');
+        }],
+
+        ['unit: a clipboard clear that fell due while suspended runs soon after, never before', () => {
+            const clock = clearTimerWorld(readText('modules/alienware-topbar@hsx2coder/subsystems/widgets/clipboard/extension.js'));
+            clock.self._scheduleNextHistoryClear(); // in 60 min
+            clock.awake(10);
+            clock.suspend(120);
+            clock.awake(1);
+            assertEqual(clock.clears(), 1, 'cleared within a minute of resume');
+
+            clock.awake(59);
+            assertEqual(clock.clears(), 1, 'not before the next deadline');
+            clock.awake(1);
+            assertEqual(clock.clears(), 2, 'at the deadline');
+
+            clock.suspend(-30); // the wall clock was set back
+            clock.awake(89);
+            assertEqual(clock.clears(), 2, 'a timer that fires early only re-arms');
+            clock.awake(1);
+            assertEqual(clock.clears(), 3, 'then at the deadline');
         }],
 
         ['Alt-Tab & DING: clean Overrides restore, windowMenu/inputHandler action calls, portal unmanaging, DING EOF stop', () => {

@@ -143,7 +143,10 @@ export class TrayTooltip {
             monitor.x + monitor.width - width - EDGE);
         const below = Math.round(y + h) + GAP;
         const fits = below + height <= monitor.y + monitor.height;
-        label.set_position(Math.max(monitor.x + EDGE, left),
-            fits ? below : Math.round(y - height) - GAP);
+        // Not set_position(): after the measuring above Mutter would list the
+        // label for layout a second time, and one entry outlives a label that is
+        // hidden before its first frame (7 lines in the journal each time).
+        label.translation_x = Math.max(monitor.x + EDGE, left);
+        label.translation_y = fits ? below : Math.round(y - height) - GAP;
     }
 }

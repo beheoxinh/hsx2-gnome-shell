@@ -101,7 +101,7 @@ export class StatusNotifierWatcher {
         const id = Util.indicatorId(service, busName, objPath);
 
         if (this._items?.has(id)) {
-            Util.Logger.warn(`Item ${id} is already registered`);
+            Util.Logger.debug(`Item ${id} is already registered`);
             return;
         }
 

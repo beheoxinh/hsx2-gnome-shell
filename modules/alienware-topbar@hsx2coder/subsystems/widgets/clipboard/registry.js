@@ -7,16 +7,19 @@ const FileQueryInfoFlags = Gio.FileQueryInfoFlags;
 const FileCopyFlags = Gio.FileCopyFlags;
 const FileTest = GLib.FileTest;
 
-// The stream comes from replace_async(), which writes a temp file and renames
-// it over the target on close. After a failed write the close runs cancelled:
-// GIO then drops the temp file and keeps the old one, where a plain close
-// would install the partial write. Either way the stream is closed, so its fd
-// is not left open until GC.
+// The stream comes from replace_async() or create_async(). After a failed write
+// the close runs cancelled: where replace_async() wrote a temp file, GIO then
+// drops it and keeps the old one, where a plain close would install the partial
+// write. A file that was new keeps the partial data: writeEntryFile() removes
+// it, while a partial registry stays, since with no registry at all the next
+// load would prune every image. Either way the stream is closed, so its fd is
+// not left open until GC. done() is told whether the file now holds it all.
 function writeBytesAndClose (stream, bytes, done) {
     stream.write_bytes_async(bytes, GLib.PRIORITY_DEFAULT, null, (obj, res) => {
         let failed = false;
         try {
-            obj.write_bytes_finish(res);
+            // a short write (a full disk) is a failed one
+            failed = obj.write_bytes_finish(res) < bytes.get_size();
         } catch (e) {
             console.error(e);
             failed = true;
@@ -29,8 +32,9 @@ function writeBytesAndClose (stream, bytes, done) {
             } catch (e) {
                 if (!failed)
                     console.error(e);
+                failed = true;
             }
-            done();
+            done(!failed);
         }
     });
 }
@@ -392,21 +396,41 @@ export class Registry {
         const bytes = entry.asBytes();
         if (!bytes.get_size()) return;
 
-        let file = Gio.file_new_for_path(this.getEntryFilename(entry));
+        // the first image can come before writeToFile() has made the folder
+        GLib.mkdir_with_parents(this.REGISTRY_DIR, parseInt('0775', 8));
+        const path = this.getEntryFilename(entry);
+        let file = Gio.file_new_for_path(path);
 
+        // create_async(), not replace_async(): only the call that made the file
+        // writes it, so only that call removes it after a failure. Left there,
+        // a partial file would pass for the image at every later write.
         return new Promise(resolve => {
-            file.replace_async(null, false, Gio.FileCreateFlags.NONE,
-                               GLib.PRIORITY_DEFAULT, null, (obj, res) => {
+            file.create_async(Gio.FileCreateFlags.NONE,
+                              GLib.PRIORITY_DEFAULT, null, (obj, res) => {
                 let stream;
                 try {
-                    stream = obj.replace_finish(res);
+                    stream = obj.create_finish(res);
                 } catch (e) {
-                    console.error(e);
+                    // EXISTS: another call has it
+                    if (!e.matches(Gio.IOErrorEnum, Gio.IOErrorEnum.EXISTS))
+                        console.error(e);
                     resolve();
                     return;
                 }
 
-                writeBytesAndClose(stream, bytes, resolve);
+                writeBytesAndClose(stream, bytes, written => {
+                    // Only now: a file that is there may still be being written.
+                    if (written) {
+                        entry.keepOnDisk(path);
+                    } else {
+                        try {
+                            file.delete(null);
+                        } catch (e) {
+                            console.error(e);
+                        }
+                    }
+                    resolve();
+                });
             });
         });
     }
@@ -610,12 +634,19 @@ export class ClipboardEntry {
         this.#tag = tag || null;
     }
 
+    // The file at `path` holds the image now: a screenshot is megabytes that
+    // need not stay in memory. The hash names the entry, so it is taken first.
+    keepOnDisk (path) {
+        this.bytesHash();
+        this.#cachePath = path;
+        this.#bytes = null;
+    }
+
     asBytes () {
         if (!this.#bytes && this.#cachePath) {
+            // read for this use only
             try {
-                const [success, contents] = Gio.file_new_for_path(this.#cachePath).load_contents(null);
-                if (success)
-                    this.#bytes = contents;
+                return Gio.file_new_for_path(this.#cachePath).load_bytes(null)[0];
             } catch (e) {
                 console.error(e);
             }

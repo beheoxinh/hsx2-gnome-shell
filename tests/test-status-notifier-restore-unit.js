@@ -14,7 +14,7 @@ function source(file) {
 }
 
 function setup() {
-    const pending = [], warnings = [], errors = [], icons = [], signals = [];
+    const pending = [], warnings = [], debugs = [], errors = [], icons = [], signals = [];
     const instances = [], actors = [];
     const Main = {sessionMode: {isLocked: false}};
     const session = {
@@ -51,7 +51,7 @@ function setup() {
     const idSource = source('util').match(/export function indicatorId[^]*?\n}/)[0];
     const Util = {
         indicatorId: new Function('BUS_ADDRESS_REGEX', `${idSource.slice(7)}; return indicatorId;`)(BUS_ADDRESS_REGEX),
-        Logger: {debug() {}, warn: msg => warnings.push(msg)},
+        Logger: {debug: msg => debugs.push(msg), warn: msg => warnings.push(msg)},
         waitForStartupCompletion: async () => {}, destroyDefaultTheme() {},
     };
     class Indicator {
@@ -135,7 +135,7 @@ function setup() {
         icons.length = signals.length = 0;
         return enable();
     };
-    return {pending, warnings, icons, signals, errors, timeouts, Util, enable, stop, unlock,
+    return {pending, warnings, debugs, icons, signals, errors, timeouts, Util, enable, stop, unlock,
         instances, actors, panel: mocks.IndicatorStatusIcon};
 }
 
@@ -240,7 +240,9 @@ export function run({assertEqual: eq}) {
             await register(w, A);
             eq(h.icons[0].resets, 1, 'actual client re-registration still resets');
             await w._registerItem(...A);
-            eq(h.warnings.length, 1, 'unrelated duplicate remains visible');
+            eq(h.warnings.length, 0, 'duplicate registration is not a journal warning');
+            eq(h.debugs.filter(m => m.includes('already registered')).length, 1,
+                'duplicate registration stays traceable at debug level');
         }],
         ['unit: new service owner wins over parked metadata even if old connection remains alive', async () => {
             const h = setup();

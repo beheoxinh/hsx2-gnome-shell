@@ -531,7 +531,6 @@ function stylesheetDiscoveryHarness() {
         return file;
     };
     const GioFake = {
-        DIRECTORY_QUERY_FLAGS_NONE: 0,
         FileQueryInfoFlags: {NONE: 0},
         FileType: Gio.FileType,
         File: {
@@ -551,8 +550,145 @@ function stylesheetDiscoveryHarness() {
     };
 }
 
+// ---------------------------------------------------------- one relayout entry
+// An actor under a NO_LAYOUT parent must be listed for relayout once per frame,
+// or tearing it down in that frame leaves a stale entry
+// ("Spurious clutter_actor_allocate").
+const SUBSYSTEMS = 'modules/alienware-topbar@hsx2coder/subsystems';
+
+/** The source from `start` up to and including `end`, evaluated on `fakes`. */
+function evaluate(file, start, end, fakes) {
+    const src = readText(`${SUBSYSTEMS}/${file}`);
+    const from = src.indexOf(start);
+    const code = src.slice(from, src.indexOf(end, from) + end.length);
+    return new Function(...Object.keys(fakes), `return (${code});`)(...Object.values(fakes));
+}
+
+/**
+ * The Caps/Num Lock notification on a stage that keeps the relayout list the
+ * way a headless shell showed it: a relayout lists the actor unless it is
+ * listed already, show() always lists it, and a size read unlists it.
+ */
+function notificationHarness(direction = 'LTR') {
+    const idles = [];
+    class Box {
+        constructor() {
+            this.entries = 0;
+            this.listed = false;
+            this.visible = false;
+            this._init();
+        }
+        _init() {}
+        relayout() {
+            if (!this.listed)
+                this.entries++;
+            this.listed = true;
+        }
+        show() {
+            if (this.visible)
+                return;
+            this.visible = true;
+            this.listed = false;
+            this.relayout();
+        }
+        hide() {
+            this.visible = false;
+            this.relayout();
+        }
+        get width() {
+            this.listed = false;
+            return 192;
+        }
+        set_position() {
+            this.relayout();
+        }
+        set_translation(x, y) {
+            this.translation = [x, y];
+        }
+        get_text_direction() {
+            return direction;
+        }
+        add_child(child) {
+            child.parent = this;
+        }
+        add_constraint(constraint) {
+            this.constraint = constraint;
+        }
+        connect() {}
+        remove_all_transitions() {}
+        ease() {}
+    }
+    class Child {
+        set icon_name(_name) {
+            this.parent?.relayout();
+        }
+        set text(_text) {
+            this.parent?.relayout();
+        }
+    }
+    const Widget = evaluate('capsnum-touchpad/extension.js', 'class NotificationWidget extends', '\n    }', {
+        St: {BoxLayout: Box, Icon: Child, Label: Child},
+        Clutter: {ActorAlign: {}, AnimationMode: {}, TextDirection: {LTR: 'LTR', RTL: 'RTL'}},
+        GLib: {
+            PRIORITY_DEFAULT: 0,
+            SOURCE_REMOVE: false,
+            idle_add: (_priority, fn) => idles.push(fn),
+            timeout_add: () => 1,
+            source_remove() {},
+        },
+        Layout: {MonitorConstraint: class {
+            constructor(props) {
+                Object.assign(this, props);
+            }
+        }},
+        Main: {uiGroup: {add_child() {}}, layoutManager: {primaryMonitor: {x: 0, y: 0, width: 1920}}, panel: {height: 28}},
+    });
+    return {widget: new Widget(), frame: () => idles.splice(0).forEach(fn => fn())};
+}
+
+/** A readout label put in its slot, before it was ever styled. */
+function unstyledReadout() {
+    const label = {
+        visible: true,
+        sizes: [],
+        set_size: (width, height) => label.sizes.push([width, height]),
+        peek_theme_node: () => null,
+        bind_property() {},
+        connect() {},
+        connect_after() {},
+    };
+    evaluate('system-monitor/extension.js', 'function slotReadout(label) {', '\n}', {
+        Clutter: {Actor: class {
+            set_no_layout() {}
+            add_child() {}
+            connect() {}
+        }},
+        GObject: {BindingFlags: {}},
+    })(label);
+    return label;
+}
+
 export function run({assert, assertEqual}) {
     return [
+        ['unit: a lock in the frame of a Caps Lock notification leaves one relayout entry', () => {
+            const {widget, frame} = notificationHarness();
+            widget.showNotification('caps-lock-symbolic', 'Caps Lock ON');
+            frame();
+            widget.hide();
+            assertEqual(widget.entries, 1, 'entries the teardown has to drop');
+            assertEqual(String(widget.translation), '-20,48', 'inset from the top right corner');
+            assertEqual(widget.constraint?.primary, true, 'on the primary monitor');
+        }],
+        ['unit: right to left, the Caps Lock notification is inset from the mirrored corner', () => {
+            const {widget, frame} = notificationHarness('RTL');
+            widget.showNotification('caps-lock-symbolic', 'Caps Lock ON');
+            frame();
+            assertEqual(String(widget.translation), '20,48', 'into the screen, not out of it');
+        }],
+        ['unit: a system monitor readout label has a size before anything reads one', () => {
+            assertEqual(JSON.stringify(unstyledReadout().sizes), '[[0,0]]', 'pinned when it enters the slot');
+        }],
+
         // R1: parked stylesheets survive lock only while the suite can return;
         // a real uninstall after unlock-without-reenable must unload them.
         ['unit R1: locked teardown parks and uninstalling without re-enable unloads parked stylesheets', () => {
