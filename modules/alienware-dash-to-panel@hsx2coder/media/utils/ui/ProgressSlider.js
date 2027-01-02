@@ -24,6 +24,7 @@ export const ProgressSlider = GObject.registerClass(
 
       this._updateInterval = null;
       this._resumeTimeout = null;
+      this._stepTimeout = null;
       this._sliderDragging = false;
       this._currentPosition = 0;
       this._trackLength = 0;
@@ -47,6 +48,7 @@ export const ProgressSlider = GObject.registerClass(
       this.connect('destroy', () => {
         this._isDestroyed = true;
         this.stopPositionUpdate();
+        this._dropStep();
         if (this._resumeTimeout) {
           GLib.source_remove(this._resumeTimeout);
           this._resumeTimeout = null;
@@ -82,39 +84,33 @@ export const ProgressSlider = GObject.registerClass(
       this._sliderChangedId = this._positionSlider.connect(
         "notify::value",
         () => {
-          if (this._sliderDragging) this._onDragMove();
+          this._onDragMove();
+          if (!this._trackLength || (this._sliderDragging && !this._stepTimeout))
+            return;
+          // The wheel or an arrow key (our own writes block this handler): a
+          // drag that ends when the steps stop, so that they send one seek.
+          this._dropStep();
+          this._sliderDragging = true;
+          this._stepTimeout = GLib.timeout_add(
+            GLib.PRIORITY_DEFAULT,
+            150,
+            () => {
+              this._stepTimeout = null;
+              this._endDrag();
+              return GLib.SOURCE_REMOVE;
+            },
+          );
         },
       );
 
       this._positionSlider.connect("drag-begin", () => {
+        this._dropStep();
         this._sliderDragging = true;
         this.stopPositionUpdate();
         this.emit("drag-begin");
       });
 
-      this._positionSlider.connect("drag-end", () => {
-        if (!this._sliderDragging) return;
-        this._sliderDragging = false;
-        const pos = this._positionSlider.value * this._trackLength;
-        this.emit("seek", pos / 1_000_000);
-        this.emit("drag-end");
-        this._saveCacheForCurrentPlayer();
-
-        if (this._resumeTimeout) {
-          GLib.source_remove(this._resumeTimeout);
-          this._resumeTimeout = null;
-        }
-        this._resumeTimeout = GLib.timeout_add(
-          GLib.PRIORITY_DEFAULT,
-          200,
-          () => {
-            this._resumeTimeout = null;
-            if (!this._isDestroyed && this._isPlaying)
-              this.startPositionUpdate();
-            return GLib.SOURCE_REMOVE;
-          },
-        );
-      });
+      this._positionSlider.connect("drag-end", () => this._endDrag());
 
       sliderContainer.add_child(this._positionSlider);
       this.add_child(sliderContainer);
@@ -142,9 +138,47 @@ export const ProgressSlider = GObject.registerClass(
       this.add_child(timeBox);
     }
 
+    _endDrag() {
+      if (!this._sliderDragging) return;
+      this._sliderDragging = false;
+      // not before the player has had time to move: it would answer the old position
+      this.stopPositionUpdate();
+      const pos = this._positionSlider.value * this._trackLength;
+      this._sentPosition = pos;
+      this.emit("seek", pos / 1_000_000);
+      this.emit("drag-end");
+      this._saveCacheForCurrentPlayer();
+
+      if (this._resumeTimeout) {
+        GLib.source_remove(this._resumeTimeout);
+        this._resumeTimeout = null;
+      }
+      this._resumeTimeout = GLib.timeout_add(
+        GLib.PRIORITY_DEFAULT,
+        200,
+        () => {
+          this._resumeTimeout = null;
+          if (!this._isDestroyed && this._isPlaying)
+            this.startPositionUpdate();
+          return GLib.SOURCE_REMOVE;
+        },
+      );
+    }
+
+    // Forget steps that have not been sent; true if there were some.
+    _dropStep() {
+      if (!this._stepTimeout) return false;
+      GLib.source_remove(this._stepTimeout);
+      this._stepTimeout = null;
+      this._sliderDragging = false;
+      return true;
+    }
+
     setPlayerName(name) {
       if (this._playerName === name) return;
       if (this._isDestroyed) return;
+      // do not keep a position that was never sent in the old player's snapshot
+      if (this._dropStep()) this._applyPosition(this._currentPosition);
       this._saveCacheForCurrentPlayer();
       this._playerName = name;
       this._loggedPositionWarn = false;
@@ -165,6 +199,8 @@ export const ProgressSlider = GObject.registerClass(
       }
 
       if (metadata) {
+        // the steps were meant for the track they were made on
+        if ((metadata["mpris:trackid"] || null) !== this._trackId) this._dropStep();
         this._trackLength = metadata["mpris:length"] || 0;
         this._trackId = metadata["mpris:trackid"] || null;
         this._totalTimeLabel.text = this._formatTime(
@@ -184,8 +220,14 @@ export const ProgressSlider = GObject.registerClass(
         this.visible = true;
       }
 
-      if (isPlaying) this.startPositionUpdate();
-      else this.stopPositionUpdate();
+      if (isPlaying) {
+        this.startPositionUpdate();
+      } else {
+        // No timer while paused, and MPRIS does not announce positions: ask
+        // once, this can be another player or track than before.
+        this.stopPositionUpdate();
+        if (this.is_mapped()) this._updateSliderPosition();
+      }
     }
 
     startPositionUpdate() {
@@ -222,8 +264,12 @@ export const ProgressSlider = GObject.registerClass(
 
     onSeeked(position) {
       if (this._isDestroyed) return;
+      // until the player has had time to move after our seek, only the answer
+      // to that seek counts: an older one would move the bar back
+      if (this._resumeTimeout && Math.abs(position - this._sentPosition) > 1_000_000) return;
       this._currentPosition = position;
-      if (!this._sliderDragging) {
+      // a closed popup asks for the position when it opens
+      if (!this._sliderDragging && this.is_mapped()) {
         this._applyPosition(position);
         this._saveCacheForCurrentPlayer();
       }
@@ -234,9 +280,7 @@ export const ProgressSlider = GObject.registerClass(
       this._currentPosition = 0;
       this._sliderDragging = false;
 
-      this._positionSlider.block_signal_handler(this._sliderChangedId);
-      this._positionSlider.value = 0;
-      this._positionSlider.unblock_signal_handler(this._sliderChangedId);
+      this._showRatio(0);
 
       this._currentTimeLabel.text = "0:00";
       this._totalTimeLabel.text = "0:00";
@@ -272,6 +316,15 @@ export const ProgressSlider = GObject.registerClass(
       } catch (_) {console.warn('[dash-to-panel] _emitRatio: ' + ((_ && _.message) ? _.message : _)) }
     }
 
+    // Move the handle without seeking. Shell's Slider adds the next step to
+    // the last value the user set, not to this one, unless that is cleared.
+    _showRatio(ratio) {
+      this._positionSlider.block_signal_handler(this._sliderChangedId);
+      this._positionSlider.value = ratio;
+      this._positionSlider._unsnappedValue = null;
+      this._positionSlider.unblock_signal_handler(this._sliderChangedId);
+    }
+
     _saveCacheForCurrentPlayer() {
       if (!this._playerName) return;
       this._playerCache.set(this._playerName, {
@@ -288,9 +341,7 @@ export const ProgressSlider = GObject.registerClass(
       if (c) {
         this._currentPosition = c.position;
         this._trackLength = c.length;
-        this._positionSlider.block_signal_handler(this._sliderChangedId);
-        this._positionSlider.value = c.sliderValue;
-        this._positionSlider.unblock_signal_handler(this._sliderChangedId);
+        this._showRatio(c.sliderValue);
         this._currentTimeLabel.text = c.currentTimeText;
         this._totalTimeLabel.text = c.totalTimeText;
         // Sync vinyl rotation to restored position immediately
@@ -330,8 +381,12 @@ export const ProgressSlider = GObject.registerClass(
           this._pendingPositionCall = false;
           // A reply for a player the user has since switched away from must not
           // land in the current player's snapshot or set its lost flag.
-          if (this._isDestroyed || this._sliderDragging ||
-              askedPlayer !== this._playerName || askedTrackId !== this._trackId) return;
+          if (this._isDestroyed || this._sliderDragging) return;
+          if (askedPlayer !== this._playerName || askedTrackId !== this._trackId) {
+            // while paused no timer asks for the current one
+            if (!this._isPlaying && this.is_mapped()) this._updateSliderPosition();
+            return;
+          }
           try {
             const reply = conn.call_finish(result);
             const pos = reply.recursiveUnpack()[0];
@@ -359,9 +414,7 @@ export const ProgressSlider = GObject.registerClass(
       position = Math.max(0, Math.min(position, this._trackLength));
       const ratio = this._trackLength > 0 ? position / this._trackLength : 0;
 
-      this._positionSlider.block_signal_handler(this._sliderChangedId);
-      this._positionSlider.value = ratio;
-      this._positionSlider.unblock_signal_handler(this._sliderChangedId);
+      this._showRatio(ratio);
 
       this._currentTimeLabel.text = this._formatTime(position / 1_000_000);
 
@@ -385,6 +438,7 @@ export const ProgressSlider = GObject.registerClass(
       this._cancellable?.cancel();
       this._cancellable = null;
       this.stopPositionUpdate();
+      this._dropStep();
 
       if (this._resumeTimeout) {
         GLib.source_remove(this._resumeTimeout);

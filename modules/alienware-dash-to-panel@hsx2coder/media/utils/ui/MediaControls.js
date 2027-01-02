@@ -257,9 +257,9 @@ export const MediaControls = GObject.registerClass(
       status,
       textStyle,
     ) {
-      // Slots can be Clutter-disposed by a cascade destroy while our JS object
-      // still looks alive; touching them throws "has been already disposed".
-      if (!slot || slot.is_finalized?.() || this._isDestroyed) return existing ?? null;
+      // The slots are disposed with us, and touching them then throws; our
+      // 'destroy' handler marks _isDestroyed before that happens.
+      if (!slot || this._isDestroyed) return existing ?? null;
 
       if (!enabled) {
         if (existing && existing._destroyed !== true) existing.destroy();
@@ -339,7 +339,7 @@ export const MediaControls = GObject.registerClass(
     }
 
     _stopTitleLabel() {
-      if (this._isDestroyed || this._titleSlot?.is_finalized?.()) {
+      if (this._isDestroyed) {
         this._titleScrollLabel = null;
         return;
       }
@@ -351,7 +351,7 @@ export const MediaControls = GObject.registerClass(
     }
 
     _stopArtistLabel() {
-      if (this._isDestroyed || this._artistSlot?.is_finalized?.()) {
+      if (this._isDestroyed) {
         this._artistScrollLabel = null;
         return;
       }
@@ -364,7 +364,7 @@ export const MediaControls = GObject.registerClass(
 
     update(info, playerName, manager) {
       if (!info) return;
-      if (this._isDestroyed || this.is_finalized?.() || !this.get_stage()) return;
+      if (this._isDestroyed || !this.get_stage()) return;
       // The MPRIS proxies outlive this widget: MediaController.disable()
       // destroys the indicator while MprisManager keeps delivering
       // PropertiesChanged for one more idle. Every actor below is gone by

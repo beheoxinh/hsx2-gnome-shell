@@ -21,6 +21,9 @@ export class MprisPlayer {
     // "<call>:<bus name>" keys already logged; a player that keeps failing
     // on every reconnect would otherwise repeat the same journal line.
     this._warnedKeys = new Set();
+    // dir path -> bus names waiting for that folder's cover lookup
+    this._coverScans = new Map();
+    this._coverCancellable = new Gio.Cancellable();
   }
 
   _warnOnce(key, message) {
@@ -101,15 +104,16 @@ export class MprisPlayer {
       );
       signals.set("properties", propSignalId);
 
-      const seekSignalId = proxy.connectSignal(
-        "Seeked",
-        (proxy, sender, [position]) => {
-          if (this._manager._operationsPaused) return;
+      // A proxy made without interface info never fires connectSignal():
+      // the bus signals of the player arrive as g-signal.
+      const seekSignalId = proxy.connect(
+        "g-signal",
+        (_proxy, _sender, signal, params) => {
+          if (signal !== "Seeked" || this._manager._operationsPaused) return;
 
+          const [position] = params.deepUnpack();
           this._manager._playerPositions.set(name, position);
-          if (!this._manager._operationsPaused) {
-            this._manager._onSeeked?.(name, position);
-          }
+          this._manager._onSeeked?.(name, position);
         },
       );
       signals.set("seeked", seekSignalId);
@@ -290,14 +294,9 @@ export class MprisPlayer {
     const proxy = this._manager._proxies.get(name);
 
     if (signals && proxy) {
-      for (const [signalType, signalId] of signals) {
-        // "seeked" comes from proxy.connectSignal(): a GJS-side id (1, 2...)
-        // that must go through disconnectSignal(). Passing it to the GObject
-        // disconnect() logged "has no handler with id '1'" on every player
-        // removal and left the Seeked handler (and its closure) alive.
+      for (const signalId of signals.values()) {
         try {
-          if (signalType === "seeked") proxy.disconnectSignal(signalId);
-          else proxy.disconnect(signalId);
+          proxy.disconnect(signalId);
         } catch (_e) {}
       }
       this._manager._proxySignals.delete(name);
@@ -384,7 +383,7 @@ export class MprisPlayer {
     const xesamUrl = MprisUtils.getString(meta["xesam:url"]);
     const artUrl =
       MprisUtils.getString(meta["mpris:artUrl"]) ||
-      this._localCoverFor(xesamUrl);
+      this._localCoverFor(xesamUrl, name);
     const trackId = MprisUtils.getString(meta["mpris:trackid"]) || "/";
 
     let currentPosition = 0;
@@ -430,8 +429,10 @@ export class MprisPlayer {
   /**
    * Cover file sitting next to a local track (cover.jpg, folder.jpg, ...).
    * Cached per directory, so the filesystem is probed once per album folder.
+   * The probe is asynchronous (the folder may be on a slow mount): an unknown
+   * folder answers null and reports the player as changed once a cover is found.
    */
-  _localCoverFor(fileUrl) {
+  _localCoverFor(fileUrl, name) {
     if (!fileUrl || !fileUrl.startsWith("file://")) return null;
 
     const trackPath = Gio.File.new_for_uri(fileUrl).get_path();
@@ -441,19 +442,54 @@ export class MprisPlayer {
     const cache = this._manager._localArtCache;
     if (cache.has(dirPath)) return cache.get(dirPath);
 
-    let found = null;
+    const waiting = this._coverScans.get(dirPath);
+    if (waiting) {
+      waiting.add(name);
+    } else {
+      this._coverScans.set(dirPath, new Set([name]));
+      this._scanCover(dirPath);
+    }
+    return null;
+  }
+
+  async _scanCover(dirPath) {
+    const cancellable = this._coverCancellable;
     const dir = Gio.File.new_for_path(dirPath);
+    let found = null;
+    // One name at a time, so the first hit is also the preferred one.
     for (const candidate of LOCAL_COVER_NAMES) {
       const file = dir.get_child(candidate);
-      if (file.query_exists(null)) {
+      const exists = await new Promise(resolve => {
+        file.query_info_async("standard::type", Gio.FileQueryInfoFlags.NONE,
+          GLib.PRIORITY_LOW, cancellable, (source, result) => {
+            try {
+              source.query_info_finish(result);
+              resolve(true);
+            } catch (_e) {
+              resolve(false);
+            }
+          });
+      });
+      if (cancellable.is_cancelled()) return;
+      if (exists) {
         found = file.get_uri();
         break;
       }
     }
 
+    const names = this._coverScans.get(dirPath);
+    this._coverScans.delete(dirPath);
+    const cache = this._manager._localArtCache;
     if (cache.size >= LOCAL_ART_CACHE_MAX) cache.clear();
     cache.set(dirPath, found);
-    return found;
+    if (!found) return;
+
+    for (const name of names) {
+      // The player may have changed track or vanished while the disk answered.
+      if (this.getPlayerInfo(name)?.artUrl !== found) continue;
+      this._updateInstanceMetadata(name);
+      this._manager._onPlayerChanged?.(name);
+    }
   }
 
   _queryPositionAsync(name) {
@@ -545,6 +581,9 @@ export class MprisPlayer {
   }
 
   destroy() {
+    this._coverCancellable.cancel();
+    this._coverScans.clear();
+
     // Remove cleanup timeouts
     if (this._cleanupProcessTimeout) {
       GLib.source_remove(this._cleanupProcessTimeout);

@@ -30,7 +30,7 @@ import {
 import { AudioCapture, missingPrograms } from './capture.js'
 import { OutputWatch } from './output.js'
 import { STYLES } from './shaders.js'
-import { clearPipelines, VisualizerView } from './view.js'
+import { VisualizerView } from './view.js'
 
 const PREFIX = 'audio-visualizer-'
 // keys that change nothing about what is on screen
@@ -42,6 +42,8 @@ const STALE_US = 150000
 // no audible sample for this long: the clock may stop
 const QUIET_US = 500000
 const COVER_CHECK_US = 400000
+// no audible sample for this long: read the recorder less often
+const SLOW_READ_US = 2e6
 // an audible chunk, of 32767 (about -60 dB)
 const LOUD = 33
 const FADE_MS = 250
@@ -181,7 +183,6 @@ export class AudioVisualizer {
     this._power = null
 
     this._clearViews()
-    clearPipelines()
     this._capture = null
   }
 
@@ -536,12 +537,14 @@ export class AudioVisualizer {
 
   _onSamples(pcm) {
     // what is recorded before the volume applies is not heard
-    if (!this._output.audible) return
+    if (!this._output.audible) return true
     const now = GLib.get_monotonic_time()
     this._samplesAt = now
     this._retryMs = 0
     this._spectrum.push(pcm)
-    if (peakOf(pcm) <= LOUD) return
+    // true: nothing heard for a while and the picture lies still, the recorder
+    // may be read less often (sound below LOUD can still move the bars)
+    if (peakOf(pcm) <= LOUD) return !this._clock && now - this._loudAt > SLOW_READ_US
     this._loudAt = now
     // windows that move away raise no signal of their own
     if (!this._options.above && this._options.pauseCovered && now - this._coverAt > COVER_CHECK_US) {

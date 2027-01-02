@@ -365,6 +365,9 @@ export class IndicatorEventHandlers {
           this._menuJustOpened
         )
           return;
+        // the bar and the buttons take the focus: the keyboard is still here
+        const focus = global.stage.get_key_focus();
+        if (focus && this._indicator.menu.actor.contains(focus)) return;
         this._indicator.menu.close(false);
       },
       this,

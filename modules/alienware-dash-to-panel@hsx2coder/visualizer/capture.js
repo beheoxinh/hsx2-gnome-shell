@@ -20,6 +20,11 @@ const STREAM = [
   'application.icon-name=audio-speakers-symbolic',
 ]
 
+// how long a quiet pipe is left to fill: 10 wake-ups a second instead of 50
+const QUIET_READ_MS = 100
+// more than the recorder writes in that time
+const READ_BYTES = 16384
+
 // stdbuf disables stdio 4 KB buffering (~43 ms lag) when available
 const withStdbuf = (argv, hasProgram) =>
   hasProgram('stdbuf') ? ['stdbuf', '-o0', ...argv] : argv
@@ -63,7 +68,8 @@ export const missingPrograms = (hasProgram = (name) => Boolean(GLib.find_program
 
 export class AudioCapture {
   /**
-   * @param {(pcm: Int16Array) => void} onSamples
+   * @param {(pcm: Int16Array) => boolean|void} onSamples true when nothing
+   *   was heard for a while: the recorder may then be read less often
    * @param {() => void} onStopped the recorder ended by itself
    */
   constructor(onSamples, onStopped) {
@@ -72,6 +78,7 @@ export class AudioCapture {
     this._process = null
     this._stdout = null
     this._cancellable = null
+    this._readId = 0
   }
 
   get running() {
@@ -98,6 +105,8 @@ export class AudioCapture {
   }
 
   stop() {
+    if (this._readId) GLib.source_remove(this._readId)
+    this._readId = 0
     this._cancellable?.cancel()
     this._cancellable = null
     const stdout = this._stdout
@@ -113,7 +122,7 @@ export class AudioCapture {
 
   // carry: the first byte of a sample the last chunk cut in two
   _read(stream, cancellable, carry) {
-    stream.read_bytes_async(16384, GLib.PRIORITY_DEFAULT, cancellable, (source, result) => {
+    stream.read_bytes_async(READ_BYTES, GLib.PRIORITY_DEFAULT, cancellable, (source, result) => {
       let bytes = null
       try {
         bytes = source.read_bytes_finish(result)
@@ -136,9 +145,17 @@ export class AudioCapture {
       const samples = data.length >> 1
       const rest = data.length & 1 ? data[data.length - 1] : null
       if (data.byteOffset & 1) data = data.slice()
-      if (samples) this._onSamples(new Int16Array(data.buffer, data.byteOffset, samples))
+      const quiet = samples && this._onSamples(new Int16Array(data.buffer, data.byteOffset, samples))
       // the callback may have stopped the recorder
-      if (!cancellable.is_cancelled()) this._read(stream, cancellable, rest)
+      if (cancellable.is_cancelled()) return
+      // a full chunk: the shell hung, and older sound is still in the pipe
+      const behind = bytes.get_size() === READ_BYTES
+      if (!quiet || behind) return this._read(stream, cancellable, rest)
+      this._readId = GLib.timeout_add(GLib.PRIORITY_DEFAULT, QUIET_READ_MS, () => {
+        this._readId = 0
+        this._read(stream, cancellable, rest)
+        return GLib.SOURCE_REMOVE
+      })
     })
   }
 }

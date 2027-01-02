@@ -10,7 +10,9 @@ import GObject from 'gi://GObject'
 
 import { COLOR_MODES, fragmentFor, LAYOUTS, PEAK_STYLES } from './shaders.js'
 
-// one compiled pipeline per style; views paint with copies of it
+// One compiled pipeline per style; views paint with copies of it. Kept while the
+// visualizer is off, as at every lock: Cogl tells shaders apart by snippet
+// object, so a new template is a new program to compile.
 const templates = new Map()
 
 function pipelineFor(style) {
@@ -32,8 +34,6 @@ function pipelineFor(style) {
   }
   return template.copy()
 }
-
-export const clearPipelines = () => templates.clear()
 
 export const VisualizerView = GObject.registerClass(
   { GTypeName: 'HsxAudioVisualizerView' },

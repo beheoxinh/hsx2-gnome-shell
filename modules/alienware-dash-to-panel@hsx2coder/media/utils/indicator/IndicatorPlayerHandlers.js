@@ -26,12 +26,11 @@ export class IndicatorPlayerHandlers {
 
     // Only auto-promote the new player when auto-switch is not blocked
     if (!this._indicator._state.autoSwitchBlocked) {
+      // it is the only one playing, else auto-switch would be blocked
       if (info && info.status === "Playing") {
-        if (!this._indicator._state._currentPlayer) {
-          this._indicator._state._currentPlayer = name;
-          this._indicator._uiUpdater.updateUI();
-          this._indicator._uiUpdater.updateVisibility();
-        }
+        this._indicator._state._currentPlayer = name;
+        this._indicator._uiUpdater.updateUI();
+        this._indicator._uiUpdater.updateVisibility();
       } else if (!this._indicator._state._currentPlayer) {
         this._indicator._state._currentPlayer = name;
         this._indicator._uiUpdater.updateUI();

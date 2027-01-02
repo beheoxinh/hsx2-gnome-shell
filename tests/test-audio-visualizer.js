@@ -80,14 +80,24 @@ function unitController() {
         workspace_manager: emitter, window_manager: emitter,
     };
     const main = {overview: emitter, layoutManager: emitter};
-    const Controller = new Function('global', 'Main', 'GLib', 'Meta', 'St', 'missingPrograms',
-        'AudioCapture', 'OutputWatch', 'isShellClosing', 'clearPipelines', 'peakOf', 'touches', 'isCovered',
+    // no more than Clutter.Timeline really has: it cannot be destroyed
+    const timelines = [];
+    class Timeline {
+        constructor(props) { Object.assign(this, props, {running: false}); timelines.push(this); }
+        connect(signal, callback) { this[signal] = callback; return 1; }
+        disconnect() {}
+        start() { this.running = true; }
+        stop() { this.running = false; }
+    }
+    const Controller = new Function('Clutter', 'global', 'Main', 'GLib', 'Meta', 'St', 'missingPrograms',
+        'AudioCapture', 'OutputWatch', 'isShellClosing', 'peakOf', 'touches', 'isCovered',
         `${source.slice(source.indexOf('const PREFIX =')).replace('export class', 'class')}\nreturn AudioVisualizer;`)(
-        shell, main, {get_monotonic_time: () => 1e6, SOURCE_REMOVE: false},
+        {Timeline}, shell, main, {get_monotonic_time: () => 1e6, SOURCE_REMOVE: false},
         {WindowType: {}, LaterType: {BEFORE_REDRAW: 1}}, {ThemeContext: {get_for_stage: () => emitter}},
         () => [], class {start() {} stop() {}}, class {audible = true; destroy() {}},
-        () => false, () => {}, peakOf, touches, isCovered);
+        () => false, peakOf, touches, isCovered);
     const controller = new Controller(emitter);
+    const wake = () => Controller.prototype._wake.call(controller);
     controller._watchPower = controller._rebuild = controller._fade = controller._wake = () => {};
     controller.enable();
     controller._options = {above: false, pauseCovered: true};
@@ -97,7 +107,7 @@ function unitController() {
         pending.clear();
         for (const callback of callbacks) callback();
     };
-    return {controller, signals, pending, flush};
+    return {controller, signals, pending, flush, timelines, wake};
 }
 
 export function run() {
@@ -171,6 +181,20 @@ export function run() {
             signals.restacked();
             flush();
             same(scans, 1, 'no scan after disable');
+        }],
+        ['unit: with no frame limit the timeline stops, and a later wake gets a new one', () => {
+            const {controller, timelines, wake} = unitController();
+            const view = {visible: true};
+            controller._views = [{index: 0, view, destroyed: false}];
+            controller._options = {fps: 0, saveBattery: false};
+            wake();
+            wake();
+            same(timelines.length, 1, 'one clock, however often it is woken');
+            ok(timelines[0].running && timelines[0].actor === view, 'runs on the view');
+            controller._stopClock();
+            ok(!timelines[0].running && controller._clock === null, 'stopped');
+            wake();
+            ok(timelines.length === 2 && timelines[1].running, 'runs again');
         }],
         ['FFT agrees with a plain DFT', () => {
             const size = 64;

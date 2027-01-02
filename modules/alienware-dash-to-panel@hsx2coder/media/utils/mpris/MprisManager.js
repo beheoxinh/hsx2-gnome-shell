@@ -516,8 +516,9 @@ export class MprisManager {
 
     return new Promise((resolve, reject) => {
       try {
-        // Async call: call_sync blocks the shell main loop, and the slider
-        // fires this on every drag event.
+        // Async call: call_sync blocks the shell main loop. Not a short
+        // timeout: a timeout counts as a player error, and a player that is
+        // only slow to answer would lose its tab.
         this._bus.call(
           name,
           "/org/mpris/MediaPlayer2",
@@ -526,7 +527,7 @@ export class MprisManager {
           new GLib.Variant("(ox)", [trackIdStr, positionUs]),
           null,
           Gio.DBusCallFlags.NONE,
-          50,
+          MprisConstants.DBUS_TIMEOUT,
           null,
           (conn, res) => {
             try {

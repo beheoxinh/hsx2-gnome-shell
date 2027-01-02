@@ -12,13 +12,12 @@ const tick = () => new Promise(resolve => GLib.idle_add(GLib.PRIORITY_DEFAULT_ID
 
 function fakeProxy(owner = ':1.42') {
     const signals = new Map();
+    let last = 0;
     return {
         g_name_owner: owner, signals,
         get_cached_property: () => null,
-        connect(name, cb) { signals.set(42, cb); return 42; },
-        connectSignal(name, cb) { signals.set(7, cb); return 7; },
+        connect(name, cb) { signals.set(++last, cb); return last; },
         disconnect(id) { signals.delete(id); },
-        disconnectSignal(id) { signals.delete(id); },
     };
 }
 
@@ -380,7 +379,12 @@ export function run({assertEqual: eq}) {
         ['unit: failed second signal wiring detaches the first and drops pending', async () => {
             const h = fixture();
             const proxy = fakeProxy();
-            proxy.connectSignal = () => { throw new Error('cannot wire Seeked'); };
+            const {connect} = proxy;
+            proxy.connect = (name, cb) => {
+                if (name === 'g-signal')
+                    throw new Error('cannot wire Seeked');
+                return connect(name, cb);
+            };
             h.player._createProxy = async () => proxy;
             await h.add({Identity: text('Example')});
             eq(proxy.signals.size, 0);

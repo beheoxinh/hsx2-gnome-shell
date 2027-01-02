@@ -140,7 +140,7 @@ export const AlbumArt = GObject.registerClass(
       this.connect("notify::mapped", () => {
         if (this._isDestroyed) return;
         if (!this.mapped) this._stopRotationInterval();
-        else if (this._isRotating && this._vinylMode) this._startSpin();
+        else if (this._isRotating) this._startSpin();
       });
 
       // Resize every UI element when the user changes popup-width
@@ -560,12 +560,8 @@ export const AlbumArt = GObject.registerClass(
     //  Rotation
 
     startRotation(isPlaying = true) {
+      if (this._isDestroyed) return;
       this._isPlaying = isPlaying;
-
-      if (!this._vinylMode) {
-        this._stopRotationInterval();
-        return;
-      }
 
       if (!isPlaying) {
         this.pauseRotation();
@@ -599,6 +595,9 @@ export const AlbumArt = GObject.registerClass(
         duration: seconds * 1000,
         repeat_count: -1,
         progress_mode: Clutter.AnimationMode.LINEAR,
+        // without one, the whole numbers below make it an int interval, which
+        // turns the disc in steps of a degree
+        interval: new Clutter.Interval({ value_type: GObject.TYPE_DOUBLE }),
       });
       spin.set_from(from);
       spin.set_to(from + 360);
@@ -607,19 +606,18 @@ export const AlbumArt = GObject.registerClass(
     }
 
     stopRotation() {
-      this._isPlaying = false;
-      this._isRotating = false;
-      this._stopRotationInterval();
-      if (this._vinylMode) this._tonearm.moveToParked();
+      if (this._isDestroyed) return;
+      this.pauseRotation();
       this._rotationAngle = 0;
       if (this._rotatingContainer) this._rotatingContainer.rotation_angle_z = 0;
     }
 
     pauseRotation() {
+      if (this._isDestroyed) return;
       this._isPlaying = false;
       this._isRotating = false;
       this._stopRotationInterval();
-      if (this._vinylMode) this._tonearm.moveToParked();
+      this._tonearm.moveToParked();
     }
 
     _stopRotationInterval() {
@@ -639,8 +637,7 @@ export const AlbumArt = GObject.registerClass(
      * @param {number} ratio  0.0–1.0  currentPosition / trackLength
      */
     syncRotationToPosition(ratio) {
-      if (this._isDestroyed || !this._vinylMode || !this._rotatingContainer)
-        return;
+      if (this._isDestroyed || !this._rotatingContainer) return;
 
       // Only override the angle while the user is actively scrubbing
       if (this._isRotating) return;
@@ -667,7 +664,8 @@ export const AlbumArt = GObject.registerClass(
         this._downloadCancellable = null;
       }
 
-      this.stopRotation();
+      // only the spin: the tonearm goes away below, so it is not parked
+      this._stopRotationInterval();
 
       if (this._sizeChangedId) {
         this._settings.disconnect(this._sizeChangedId);

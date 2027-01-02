@@ -275,7 +275,7 @@ function albumHarness() {
             _coverCache: new Map(), _currentArtUrl: null, _pendingCoverUrl: null,
             _downloadRequest: null, _downloadCancellable: new Cancellable(),
             _setCoverImage(url) { shown.push(url.split('/').pop()); },
-            setDefaultCover() {}, stopRotation() {},
+            setDefaultCover() {}, _stopRotationInterval() {},
         });
         return art;
     };
