@@ -3,6 +3,7 @@
 // this guarantees every GObject class in the tree is registered through the
 // patched function.
 import {guardClass} from './lib/guard.js';
+import {unnestForeachTransient} from './lib/foreachTransient.js';
 import {installPanelKeeper, uninstallPanelKeeper} from './lib/panelKeeper.js';
 import {Metrics} from './lib/metrics.js';
 import {watchWMClassHelper} from './lib/wmClassHelper.js';
@@ -18,6 +19,8 @@ import {Extension} from 'resource:///org/gnome/shell/extensions/extension.js';
 
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import * as Lightbox from 'resource:///org/gnome/shell/ui/lightbox.js';
+import * as WorkspaceAnimation from 'resource:///org/gnome/shell/ui/workspaceAnimation.js';
+import * as WorkspaceSwitcherPopup from 'resource:///org/gnome/shell/ui/workspaceSwitcherPopup.js';
 
 import TopbarExtension from './modules/alienware-topbar@hsx2coder/extension.js';
 import DashToPanelExtension from './modules/alienware-dash-to-panel@hsx2coder/extension.js';
@@ -48,8 +51,9 @@ const CLASS_REGISTRY = {
 
 /**
  * Run `fn` with the shell chrome unmapped: every visible child of uiGroup
- * except the lock screen, the window groups, the modal dialog group and the
- * on-screen keyboard. Unmapped means visible = false, set back afterwards.
+ * except the lock screen, the window groups, the modal dialog group, the
+ * on-screen keyboard and GNOME's short-lived popups. Unmapped means
+ * visible = false, set back afterwards.
  *
  * Tearing the modules down adds and removes style classes on uiGroup and
  * unloads stylesheets, and St restyles every *mapped* widget under it
@@ -67,9 +71,15 @@ function withChromeUnmapped(fn) {
     const keep = new Set([lm.screenShieldGroup, lm.modalDialogGroup, lm.keyboardBox]);
     const hidden = [];
     for (const child of lm.uiGroup.get_children()) {
-        // the screen shield's black-out lightbox may be up (lock teardown)
+        // the screen shield's black-out lightbox may be up (lock teardown).
+        // GNOME destroys the workspace popup, the switch strip and the size
+        // shown in a keyboard resize by itself: shown again here and gone
+        // before the next layout, they log "Spurious allocate".
         if (!child.visible || keep.has(child) || child instanceof Meta.WindowGroup ||
-            child instanceof Lightbox.Lightbox)
+            child instanceof Lightbox.Lightbox ||
+            child instanceof WorkspaceSwitcherPopup.WorkspaceSwitcherPopup ||
+            child instanceof WorkspaceAnimation.MonitorGroup ||
+            child === Main.wm._resizePopup)
             continue;
         child.hide();
         const entry = {child, id: 0, touched: false};
@@ -247,6 +257,7 @@ export default class AlienwareSuiteExtension extends Extension {
         // lock/unlock fades; they stay installed across a locked disable()
         installShieldFx();
         setSuiteActive(true);
+        this._restoreForeachTransient ??= unnestForeachTransient(Meta.Window.prototype);
         // stays across a lock that keeps the modules loaded; _teardown() removes it
         installPanelKeeper(Main.panel, Main.sessionMode);
         // The lock's disable() announced this rebuild to the unlock fade. With
@@ -912,6 +923,8 @@ export default class AlienwareSuiteExtension extends Extension {
     }
 
     disable() {
+        this._restoreForeachTransient?.();
+        this._restoreForeachTransient = null;
         this._stopNotePlacement?.();
         this._stopNotePlacement = null;
         this._stopWMClassHelper?.();
@@ -1242,7 +1255,7 @@ export default class AlienwareSuiteExtension extends Extension {
         const modulesDir = this.dir.get_child('modules');
         let names = null;
         try {
-            names = modulesDir.enumerate_children('standard::name', Gio.DIRECTORY_QUERY_FLAGS_NONE, null);
+            names = modulesDir.enumerate_children('standard::name', Gio.FileQueryInfoFlags.NONE, null);
             let info;
             while ((info = names.next_file(null)) !== null) {
                 const child = modulesDir.get_child(info.get_name());
