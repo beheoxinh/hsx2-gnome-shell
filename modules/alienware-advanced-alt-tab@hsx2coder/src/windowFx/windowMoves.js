@@ -6,6 +6,7 @@
  * costs one signal handler and no offscreen rendering.
  */
 
+import GLib from 'gi://GLib';
 import Meta from 'gi://Meta';
 import St from 'gi://St';
 
@@ -79,6 +80,16 @@ export class WindowMoves {
         }
     }
 
+    // Not in the middle of a layout: it may have come to the window by way of a
+    // picture of the trail, which Clutter goes on with after the signal.
+    _dropSoon(actor, entry) {
+        global.compositor.get_laters().add(Meta.LaterType.BEFORE_REDRAW, () => {
+            if (this._tracked.get(actor) === entry)
+                this.drop(actor);
+            return GLib.SOURCE_REMOVE;
+        });
+    }
+
     _begin(window, op) {
         // dash-to-panel emits this signal by hand with no window
         if (!window || !isMove(op) || window.fullscreen ||
@@ -132,7 +143,7 @@ export class WindowMoves {
             if (entry.effect?.windowResized)
                 entry.effect.windowResized(width, height);
             else if (entry.effect)
-                this.drop(actor);
+                this._dropSoon(actor, entry);
             return;
         }
         if (!dx && !dy)

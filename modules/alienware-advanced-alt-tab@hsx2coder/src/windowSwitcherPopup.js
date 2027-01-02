@@ -852,7 +852,7 @@ export const WindowSwitcherPopup = {
         // a child of the actor at this point.
         if (this._switcherList) {
             try {
-                if (!this._switcherList._isDestroyed && !this._switcherList.is_finalized?.())
+                if (!this._switcherList._isDestroyed)
                     this._switcherList.destroy();
             } catch (_) {}
             this._switcherList = null;
@@ -1574,31 +1574,6 @@ export const WindowSwitcherPopup = {
                 secondRun = true;
             }
         }
-    },
-
-    _getNextApp() {
-        let stableSequence = opt.WIN_SORTING_MODE === Enum.SortingMode.STABLE_SEQUENCE;
-        let apps = this._listProvider.getRunningAppsIds(stableSequence);
-
-        if (apps.length === 0)
-            return null;
-
-        let currentIndex = apps.indexOf(this._singleApp.id);
-        if (currentIndex < 0)
-            return null;
-
-        let targetIndex;
-        if (_shiftPressed()) {
-            targetIndex = currentIndex + 1;
-            if (targetIndex > (apps.length - 1))
-                targetIndex = 0;
-        } else {
-            targetIndex = currentIndex - 1;
-            if (targetIndex < 0)
-                targetIndex = apps.length - 1;
-        }
-
-        return apps[targetIndex];
     },
 
     _toggleSingleAppMode(switchOn = false) {

@@ -15,7 +15,8 @@ import St from 'gi://St';
 
 import * as Enum from './enum.js';
 import { ListProvider } from './listProvider.js';
-const _match = ListProvider.prototype._match;
+// _match() calls other methods of its class
+const _match = (...args) => ListProvider.prototype._match(...args);
 
 
 export function showSearchCaption(text, wsp, opt) {

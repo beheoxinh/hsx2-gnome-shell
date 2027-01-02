@@ -200,7 +200,7 @@ export default class AATWS extends Extension {
 
     _updateSettings(settings, key) {
         // Option 3 - Show Window has been removed, switch to option 2 - Show Preview
-        const previewMode = this._opt.get('switcherPopupPreviewSelected');
+        const previewMode = this._opt.get('switcherPopupPreviewSelected', true);
         if (previewMode === 3)
             this._opt.set('switcherPopupPreviewSelected', 2);
 
@@ -335,7 +335,7 @@ export default class AATWS extends Extension {
             const x1 = geometry.x + offset;
             const x2 = geometry.x + geometry.width - offset;
             let y = position === 1 ? geometry.y : geometry.y + geometry.height;
-            y -= !Meta.is_wayland_compositor || Meta.is_wayland_compositor() ? 1 : 0;
+            y = Math.max(y - (!Meta.is_wayland_compositor || Meta.is_wayland_compositor() ? 1 : 0), 0);
 
             let horizontalBarrier;
             // GS 46+ replaced the Meta.Barrier.display property with backend

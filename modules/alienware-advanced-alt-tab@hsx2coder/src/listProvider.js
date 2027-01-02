@@ -225,7 +225,9 @@ export class ListProvider {
         } else if (this._currentMonitorFirst) {
             const currentWorkspace = this._workspace ?? global.workspace_manager.get_active_workspace();
             // windows from the active workspace and monitor first
-            const isCurrent = w => w.get_workspace()?.index() === currentWorkspace.index() && w.get_monitor() === this._monitorIndex;
+            // this._monitorIndex is only set while filtering by monitor
+            const monitorIndex = this._wsp._monitorIndex;
+            const isCurrent = w => w.get_workspace()?.index() === currentWorkspace.index() && w.get_monitor() === monitorIndex;
             winList.sort((a, b) => (isCurrent(a) ? 0 : 1) - (isCurrent(b) ? 0 : 1));
         } else if (this._groupByApps) {
             // let apps = _getAppList(winList);
@@ -442,13 +444,14 @@ export class ListProvider {
     }
 
     // remove diacritics and accents from letters, fold to lower case
+    // (đ is a letter of its own, NFD leaves it as it is)
     _fold(string) {
-        return string.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+        return string.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replaceAll('đ', 'd');
     }
 
     // allows to use multiple exact search words separated by space in arbitrary order
     _queryWords(searchQuery) {
-        return searchQuery.toLowerCase().split(/ +/);
+        return this._fold(searchQuery).split(/ +/);
     }
 
     _match(string, searchQuery) {
@@ -461,9 +464,9 @@ export class ListProvider {
     _isMoreRelevant(stringA, stringB, searchQuery) {
         // the names are folded to lower case, so the query has to be too,
         // otherwise any capital letter in the query ranks every result as 2
-        const query = searchQuery.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+        const query = this._fold(searchQuery);
         const rank = str => {
-            const words = (str || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().split(/[^a-zA-Z\d]/);
+            const words = this._fold(str || '').split(/[^a-zA-Z\d]/);
             if (words[0].startsWith(query))
                 return 0;
             return words.some(w => w.startsWith(query)) ? 1 : 2;

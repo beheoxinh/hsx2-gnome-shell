@@ -169,7 +169,7 @@ export const SwitcherList = GObject.registerClass({
                 Main.overview.toggle();
                 return Clutter.EVENT_STOP;
             } else if (btn === Clutter.BUTTON_MIDDLE) {
-                this._wsp._openPrefsWindow();
+                this._wsp._actions.openPrefsWindow();
                 return Clutter.EVENT_STOP;
             }
             return Clutter.EVENT_PROPAGATE;
@@ -215,7 +215,7 @@ export const SwitcherList = GObject.registerClass({
 
         for (let i = 0; i < this._items.length; i++) {
             const item = this._items[i];
-            if (!item || item._isDestroyed || item.is_finalized?.())
+            if (!item || item._isDestroyed)
                 continue;
             try {
                 let [childMin, childNat] = item.get_preferred_height(-1);
